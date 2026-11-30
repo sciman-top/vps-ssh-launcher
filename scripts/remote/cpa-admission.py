@@ -93,16 +93,8 @@ def filter_upstream_request_headers(
     SDK headers on that lane so CPA falls back to its built-in Codex defaults
     instead of leaking foreign agent identities (`claude-cli`, `antigravity`,
     `curl`, `python-httpx`, `undici`) to `chatgpt.com/backend-api/codex`.
-
-    When an official Codex client connects over HTTP (`supports_websockets=false`),
-    it omits `X-OpenAI-Internal-Codex-Responses-Lite: true`. Injecting that header
-    for official Codex requests on `chatgpt-oauth` lets CPA recognize the request
-    as native (`IsNativeCodexRequest=true`), preventing synthetic empty
-    `"instructions": ""` injection and preserving the native Responses-Lite route.
     """
     headers: dict[str, str] = {}
-    has_official_codex_identity = False
-    has_responses_lite_header = False
     for key, value in raw_headers.items():
         lower = key.lower()
         if (
@@ -115,21 +107,12 @@ def filter_upstream_request_headers(
         if lane_name == "chatgpt-oauth":
             if lower.startswith(_CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES):
                 continue
-            if lower in {"user-agent", "originator"}:
-                if not _is_official_codex_header_value(value):
-                    continue
-                has_official_codex_identity = True
-            elif lower.startswith("x-codex-"):
-                has_official_codex_identity = True
-            elif lower == "x-openai-internal-codex-responses-lite":
-                has_responses_lite_header = True
+            if lower in {
+                "user-agent",
+                "originator",
+            } and not _is_official_codex_header_value(value):
+                continue
         headers[key] = value
-    if (
-        lane_name == "chatgpt-oauth"
-        and has_official_codex_identity
-        and not has_responses_lite_header
-    ):
-        headers["X-OpenAI-Internal-Codex-Responses-Lite"] = "true"
     return headers
 
 
@@ -3432,66 +3415,138 @@ def normalize_antigravity_developer_context(
 
     stripped_skills_parts = 0
     deduped_parts = 0
-    seen_tags: set[str] = set()
-    kept_tail_rev: list[Any] = []
+    kept_tail: list[Any] = []
 
-    for item in reversed(items[first_conv_index:]):
-        if not (
-            isinstance(item, dict)
-            and item.get("role") == "developer"
-            and item.get("type") in (None, "message")
-        ):
-            kept_tail_rev.append(item)
-            continue
-        content = item.get("content")
-        if isinstance(content, str):
-            if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
-                stripped_skills_parts += 1
-                continue
-            tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
-            if tag is not None:
-                norm = content.strip()
-                if tag in seen_tags or norm in prefix_tag_texts.get(tag, ()):
-                    deduped_parts += 1
-                    seen_tags.add(tag)
-                    continue
-                seen_tags.add(tag)
-            kept_tail_rev.append(item)
-            continue
-        if not isinstance(content, list):
-            kept_tail_rev.append(item)
-            continue
-
-        kept_parts_rev: list[Any] = []
-        item_changed = False
-        for part in reversed(content):
-            if (
-                isinstance(part, dict)
-                and part.get("type") == "input_text"
-                and isinstance(part.get("text"), str)
+    if lane_name == "chatgpt-oauth":
+        # OpenAI Responses API caches by strict leading prefix and natively
+        # supports mid-conversation `role="developer"` items. Backward
+        # deduplication (dropping an earlier turn's block when a later turn
+        # appends a new one) mutates historical `input` positions on every new
+        # user turn and collapses `usage_cached` back to the ~3.7K system
+        # prefix, forcing a >100K uncached token prefill on long threads.
+        # Use monotonic forward content deduplication on `chatgpt-oauth`:
+        # strip exact duplicate blocks whose normalized text has already
+        # appeared in the leading prefix or an earlier turn, while preserving
+        # the first occurrence and any genuinely changed block in place.
+        seen_tag_texts: dict[str, set[str]] = {
+            tag: set(texts) for tag, texts in prefix_tag_texts.items()
+        }
+        for item in items[first_conv_index:]:
+            if not (
+                isinstance(item, dict)
+                and item.get("role") == "developer"
+                and item.get("type") in (None, "message")
             ):
-                text = part["text"]
-                if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
+                kept_tail.append(item)
+                continue
+            content = item.get("content")
+            if isinstance(content, str):
+                if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
                     stripped_skills_parts += 1
-                    item_changed = True
                     continue
-                tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+                tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
                 if tag is not None:
-                    norm = text.strip()
+                    norm = content.strip()
+                    if norm in seen_tag_texts.get(tag, ()):
+                        deduped_parts += 1
+                        continue
+                    seen_tag_texts.setdefault(tag, set()).add(norm)
+                kept_tail.append(item)
+                continue
+            if not isinstance(content, list):
+                kept_tail.append(item)
+                continue
+
+            kept_parts: list[Any] = []
+            item_changed = False
+            for part in content:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "input_text"
+                    and isinstance(part.get("text"), str)
+                ):
+                    text = part["text"]
+                    if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
+                        stripped_skills_parts += 1
+                        item_changed = True
+                        continue
+                    tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+                    if tag is not None:
+                        norm = text.strip()
+                        if norm in seen_tag_texts.get(tag, ()):
+                            deduped_parts += 1
+                            item_changed = True
+                            continue
+                        seen_tag_texts.setdefault(tag, set()).add(norm)
+                kept_parts.append(part)
+
+            if not kept_parts:
+                continue
+            if item_changed:
+                item = dict(item)
+                item["content"] = kept_parts
+            kept_tail.append(item)
+    else:
+        seen_tags: set[str] = set()
+        kept_tail_rev: list[Any] = []
+        for item in reversed(items[first_conv_index:]):
+            if not (
+                isinstance(item, dict)
+                and item.get("role") == "developer"
+                and item.get("type") in (None, "message")
+            ):
+                kept_tail_rev.append(item)
+                continue
+            content = item.get("content")
+            if isinstance(content, str):
+                if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
+                    stripped_skills_parts += 1
+                    continue
+                tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+                if tag is not None:
+                    norm = content.strip()
                     if tag in seen_tags or norm in prefix_tag_texts.get(tag, ()):
                         deduped_parts += 1
                         seen_tags.add(tag)
-                        item_changed = True
                         continue
                     seen_tags.add(tag)
-            kept_parts_rev.append(part)
+                kept_tail_rev.append(item)
+                continue
+            if not isinstance(content, list):
+                kept_tail_rev.append(item)
+                continue
 
-        if not kept_parts_rev:
-            continue
-        if item_changed:
-            item = dict(item)
-            item["content"] = list(reversed(kept_parts_rev))
-        kept_tail_rev.append(item)
+            kept_parts_rev: list[Any] = []
+            item_changed = False
+            for part in reversed(content):
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "input_text"
+                    and isinstance(part.get("text"), str)
+                ):
+                    text = part["text"]
+                    if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
+                        stripped_skills_parts += 1
+                        item_changed = True
+                        continue
+                    tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+                    if tag is not None:
+                        norm = text.strip()
+                        if tag in seen_tags or norm in prefix_tag_texts.get(tag, ()):
+                            deduped_parts += 1
+                            seen_tags.add(tag)
+                            item_changed = True
+                            continue
+                        seen_tags.add(tag)
+                kept_parts_rev.append(part)
+
+            if not kept_parts_rev:
+                continue
+            if item_changed:
+                item = dict(item)
+                item["content"] = list(reversed(kept_parts_rev))
+            kept_tail_rev.append(item)
+        kept_tail = list(reversed(kept_tail_rev))
 
     stats: dict[str, int] = {}
     if promoted_bundles:
@@ -3503,7 +3558,7 @@ def normalize_antigravity_developer_context(
     if not stats:
         return body, {}
 
-    payload["input"] = [*items[:first_conv_index], *reversed(kept_tail_rev)]
+    payload["input"] = [*items[:first_conv_index], *kept_tail]
     out = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     _body_parse_state.entry = (out, payload)
     return out, stats

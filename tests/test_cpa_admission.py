@@ -4645,9 +4645,64 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
         "<tools>deferred-tools</tools>",
     ]
 
-    # Other /responses lanes also benefit from displaced bundle promotion and dedupe.
+    # On chatgpt-oauth, monotonic forward content deduplication strips exact
+    # duplicate blocks (7 duplicates) while preserving earlier distinct blocks
+    # (like t1 before t2) in place so historical prefix positions never shift.
     cleaned_lane, stats_lane = normalize("/v1/responses", raw, "chatgpt-oauth")
-    assert cleaned_lane == cleaned and stats_lane == stats
+    assert stats_lane == {
+        "promoted_bundles": 1,
+        "stripped_skills_parts": 2,
+        "deduped_parts": 7,
+    }
+    inp_lane = json.loads(cleaned_lane)["input"]
+    mid_devs_lane = [item for item in inp_lane[2:] if item.get("role") == "developer"]
+    assert len(mid_devs_lane) == 3
+    assert (
+        mid_devs_lane[0]["content"][0]["text"]
+        == "<codex_apps_client_time_context>t1</codex_apps_client_time_context>"
+    )
+    assert (
+        mid_devs_lane[1]["content"][0]["text"]
+        == "<codex_apps_client_time_context>t2</codex_apps_client_time_context>"
+    )
+    assert [p["text"] for p in mid_devs_lane[2]["content"]] == [
+        "<multi_agent_role>role-1</multi_agent_role>",
+        "<multi_agent_mode>mode-1</multi_agent_mode>",
+        "<tools>deferred-tools</tools>",
+    ]
+    # Appending a new turn with updated time context t3 on chatgpt-oauth must leave
+    # every prior item in inp_lane byte-identical (100% prefix cache preservation).
+    raw_turn_next_obj = json.loads(raw)
+    raw_turn_next_obj["input"].extend(
+        [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "<codex_apps_client_time_context>t3</codex_apps_client_time_context>",
+                    },
+                    {
+                        "type": "input_text",
+                        "text": "<multi_agent_role>role-1</multi_agent_role>",
+                    },
+                ],
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "next turn"}],
+            },
+        ]
+    )
+    cleaned_next, _ = normalize(
+        "/v1/responses",
+        json.dumps(raw_turn_next_obj).encode("utf-8"),
+        "chatgpt-oauth",
+    )
+    inp_next = json.loads(cleaned_next)["input"]
+    assert inp_next[: len(inp_lane)] == inp_lane
     # Non-responses path must stay byte-identical.
     unchanged_path, stats_path = normalize(
         "/v1/chat/completions", raw, "antigravity-oauth"
@@ -5672,21 +5727,18 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
     assert "Accept-Encoding" not in filtered_wb
 
     # Official Codex Desktop / CLI headers pass through verbatim on chatgpt-oauth
-    # and receive X-OpenAI-Internal-Codex-Responses-Lite: true when absent so
-    # CPA preserves native Codex request shape without injecting empty instructions.
+    # without injecting X-OpenAI-Internal-Codex-Responses-Lite (which requires
+    # reasoning.context="all_turns" and otherwise triggers upstream HTTP 400).
     codex_raw = {
         "Authorization": "Bearer local-cpa-key",
         "Originator": "Codex Desktop",
         "User-Agent": "Codex Desktop/0.116.0 (Windows 10.0.26100; x86_64)",
         "Session_id": "019a0000-0000-7000-8000-000000000001",
     }
-    assert filter_headers(codex_raw, "chatgpt-oauth") == {
-        **codex_raw,
-        "X-OpenAI-Internal-Codex-Responses-Lite": "true",
-    }
+    assert filter_headers(codex_raw, "chatgpt-oauth") == codex_raw
     explicit_lite_raw = {
         **codex_raw,
-        "x-openai-internal-codex-responses-lite": "false",
+        "x-openai-internal-codex-responses-lite": "true",
     }
     assert filter_headers(explicit_lite_raw, "chatgpt-oauth") == explicit_lite_raw
 
@@ -5761,7 +5813,7 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
         assert "x-openai-internal-codex-responses-lite" not in captured_headers[0]
         assert captured_headers[1]["originator"] == "codex_cli_rs"
         assert captured_headers[1]["user-agent"].startswith("codex_cli_rs/0.116.0")
-        assert captured_headers[1]["x-openai-internal-codex-responses-lite"] == "true"
+        assert "x-openai-internal-codex-responses-lite" not in captured_headers[1]
     finally:
         for service in (server, upstream):
             service.shutdown()
