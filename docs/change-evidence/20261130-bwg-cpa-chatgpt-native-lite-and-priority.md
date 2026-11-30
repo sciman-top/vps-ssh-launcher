@@ -35,6 +35,30 @@
 
 ## 4. 边界与回滚
 
+### 后续容量故障复核（2026-11-30 14:35 UTC 左右）
+
+- 本节为后续只读复核，不改变上文部署时的历史回执。上表 `live_accepted`
+  的成功样本只覆盖 WorkBuddy；`chatgpt-oauth` 零冷却待命不构成 GPT 生成验收。
+- `scripts/cpa_natural_traffic_audit.py --ssh-profile bwg --hours 4` 和限定时间的
+  admission journal 复核确认：北京时间 21:20–21:40（UTC 13:20–13:40）内，
+  `gpt-6.1-sol` 完成 4 条、容量失败 3 条。失败时间为 UTC 13:24:38、13:31:55、
+  13:38:05，均为 `status=200 capacity=true protocol_result=capacity`，
+  `waited_ms` 分别为 4、2、3；该窗口的失败不能归因为网关排队超时。
+- UTC 12:58 起至本次复核，GPT journal 记录为：`gpt-6.1-sol` 完成 5 条、
+  容量失败 5 条；`gpt-6-luna` 完成 1 条、容量失败 4 条。前缀与槽位修复已经
+  部署，但不能据此宣称上游容量问题消失。原始错误转储仅保留最新 5 个文件，
+  未保留的事件不能仅凭 journal 计数追认具体错误文案或错误码。
+- 原文“约 100K uncached-TPM 窗口”属于当时因果推断，没有官方配额证据；
+  缓存失配与容量拒绝的时间关联不证明固定阈值，也不证明长前缀是唯一原因。
+- 本次 `cpa_bwg_guardrails.ps1 -Profile bwg` 返回 `DOCTOR_CONTRACT_OK`，
+  admission 哈希仍为 `de8e05ac92d3f49753305edc2711e4bfa2b0e5204bbbf2c365c240b014588765`，
+  受管文件投影全部 MATCH，ChatGPT 车道 OPEN。有限保留日志内封禁信号为零；
+  这些结果不构成上游接受度或长期账号安全证明。
+- `gpt-6-astra` 在当前客户端目录中合法存在，并通过独立 OpenAI-compatible
+  路由提供；其成功不能作为 ChatGPT OAuth 车道恢复的证据。
+- 本次没有更改运行参数、账号、冷却或服务，也没有发起模型探测请求。
+  客户端请求级重试为 0；保持现有冷却与有界排队，停止无因果依据的调参。
+
 - **远端回滚入口**：
   1. 在维护锁与请求排空锁下，从 `/opt/cliproxyapi/backups/20261130T124123.600827159Z-admission-nativelite-20261130` 还原 `cpa-admission.py`、`cpa_request_guard.py`、`cpa-admission.sha256` 并重启 `cpa-admission.service`。
   2. 从 `/root/cpa-guardrails-backup-20261130T125802.883480172Z` 还原受管配置文件，并复跑 `cpa_bwg_guardrails.ps1 -Profile bwg` 核验 `DOCTOR_CONTRACT_OK`。
