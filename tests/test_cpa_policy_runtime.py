@@ -350,17 +350,8 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn('entry["thinking"] = {"levels": thinking_levels}', apply_source)
 
-    def test_safe_bootstrap_retry_is_pinned_once(self) -> None:
-        """A dead pre-first-byte stream must be retried once, not by the client.
-
-        Upstream defaults `requests.streaming.bootstrap-retries` to 0. Leaving it
-        unpinned meant every pre-first-byte failure surfaced to the client, which
-        then re-issued the same turn itself -- an extra upstream spend against a
-        shared account for a turn the gateway could have replayed safely. The
-        value stays 1: bootstrap retries stop as soon as a byte reaches the
-        client, and `routing.retry.request-retry` stays 0, so this cannot turn
-        into a retry loop.
-        """
+    def test_stream_bootstrap_replay_is_disabled(self) -> None:
+        """An outer ExecuteStream retry must not reset the credential cap."""
         import runpy
 
         repo_root = Path(__file__).resolve().parents[1]
@@ -369,8 +360,12 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             policy["EXPECTED_CONFIG_PATHS"][
                 ("requests", "streaming", "bootstrap-retries")
             ],
-            1,
+            0,
         )
+        apply_source = (
+            repo_root / "scripts" / "remote" / "cpa-guardrail-apply.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('requests_streaming_after["bootstrap-retries"] = 0', apply_source)
 
     def test_gemini_capacity_marker_is_lane_scoped(self) -> None:
         """RESOURCE_EXHAUSTED must cool the Antigravity lane, and only it.

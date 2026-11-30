@@ -5,8 +5,8 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 不让用户等字等到放弃。**
 
 本页是**判读与操作手册**（什么信号说明什么、该动哪一层），不替代证据台账：
-实际值以 [20261116 复审](../change-evidence/20261116-bwg-cpa-multi-account-risk-review.md)
-与现场只读探针为准。工具与判据边界见
+历史基线见 [20261116 复审](../change-evidence/20261116-bwg-cpa-multi-account-risk-review.md)，
+当前实际值以现场只读探针为准；2026-11-30 的观察见本页末尾。工具与判据边界见
 [cpa-admission-risk-audit](cpa-admission-risk-audit.md)、
 [cpa-failure-triage](cpa-failure-triage.md)、
 [cpa-context-speed-budget](cpa-context-speed-budget.md)。
@@ -97,9 +97,10 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
   如果上游版本或配置回退到多凭据回退，一旦 Antigravity 收到
   Google WAF/内容过滤返回的**裸 `429 RESOURCE_EXHAUSTED`（无 `details`）**，CPA 默认会当成配额
   冷却首号并把同一标红 payload 重放到兄弟账号。本栈通过 `oauth.request-scoped-errors.antigravity`
-  （正则 `(?s)"status"\s*:\s*"RESOURCE_EXHAUSTED"\s*\}\s*\}\s*$`，`action: "stop"`）在首号立即止损、
-  不冷却不换号，同时保留 `cpa-admission` 的 60 s 车道退避；带 `details`（`ErrorInfo`/`RetryInfo`）
-  的真实配额 429 不受影响，仍正常换号。
+  （正则 `(?s)"status"\s*:\s*"RESOURCE_EXHAUSTED"\s*\}\s*\}\s*$`，`action: "stop-and-cooldown"`）在首号立即止损，
+  冷却该凭据且不在同一请求中换号，同时保留 admission 退避。裸 429 也可能是真实账号/模型
+  配额耗尽，不能只据响应形状判为内容过滤。后续独立请求的资格由凭据冷却和亲和规则决定；
+  带 `details`（`ErrorInfo`/`RetryInfo`）的配额 429 同样受单请求单凭据上限约束。
 - `oauth.request-scoped-errors.codex` 同步匹配单账号 Codex 车道偶发的裸
   `{"detail":"Rate limit exceeded"}` 429（`action: "stop"`），避免误触发 CPA 指数配额冷却锁死整号，
   同时不影响携带 `usage_limit_reached` / `resets_in_seconds` 的真实配额模型级冷却。
@@ -108,11 +109,11 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 
 ## 3. 降智面：只观测，不改写
 
-医生台的 `model_substitution` 记录"请求的名字"与"上游回显的名字"。已知且已审查的等价对：
+医生台的 `model_substitution` 记录"请求的名字"与"上游回显的名字"。已审查的名字变体对：
 `gemini-3.8-flash(-n) <== gemini-3.8-flash-high`、`gemini-4-hydrogen <== gemini-4-hydrogen-xhigh`、
 `gemini-4-carbon <== gemini-4-carbon-high`、`gemini-4-argon(-trial) <== gemini-4-argon-high`、
 `gemini-4-neon <== gemini-4-neon-xhigh`、`hy4-flash-free <== hy4flash-free`
-（上游把 `-high`/`-xhigh` 拆入 `thinkingLevel` 后只回显基础名或 `-n`/`-trial` 后缀，**不是降级**；历史行 `hy4-free <== hy4free`
+（上游把 `-high`/`-xhigh` 拆入 `thinkingLevel` 后可能只回显基础名或 `-n`/`-trial` 后缀；名字差异本身不能证明降级或质量等价，须核对实际预算和输出；历史行 `hy4-free <== hy4free`
 属于 2026-11-17 更名前退役的上游）。
 
 出现**未知**变体对时：先看该名字的 `first_text_ms` 与输出长度分布是否同步劣化，
@@ -126,7 +127,7 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 | 可动项 | 条件 | 手段 |
 |---|---|---|
 | 排队时延 | `waited_ms` p90 > 50 ms 且 `pending` 常年非零 | 调整 inflight/queue 预算（属契约变更，需与测试同提交） |
-| 首字前失败重放 | 首字节前失败被当成"死轮" | `requests.streaming.bootstrap-retries = 1`（本栈已钉住） |
+| 首字前失败 | 上游已接收请求，但首字节前断流 | 关闭隐式重放：目标 `requests.streaming.bootstrap-retries = 0`；未收到输出不能证明上游尚未执行 |
 | 连接复用与压缩 | 大请求体（1 MB+）上传占满首字预算、或每轮新建跨海 TLS 握手 | Codex `upstream-request-compression`；`api-keys.openai-compatibility` 的 `connection-pool: {}`；Antigravity 每凭据隔离 `oauth.providers.antigravity.connection-pool`（`enabled: true`、`idle-conn-timeout: "30s"`、`max-idle-conns-per-host: 2`，按 `auth.ID` 严格隔离、不跨号共享连接）；`requests.tls-handshake-timeout-seconds: 15` |
 | 子任务缓存与账号扩散 | 多子任务共享父会话前缀、却分落到不同凭据 | `session-affinity=true`、TTL `6h`、`session-affinity-subagents=true` 均已在 bwg 加载；仍缺独立自然子任务 A/B。保持模型不变，新工作流另开父会话 |
 
@@ -143,9 +144,9 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 
 | 渠道类型 | 典型 | 风险特征 | 建议 |
 |---|---|---|---|
-| 消费级 OAuth（订阅） | ChatGPT Plus、Google AI Pro、WorkBuddy、Claude 订阅 | 账号是**唯一**资源，封号不可逆；并发与频率是主要触发面 | 单 lane 小并发（1–3）、每请求凭据数 ≤ 3、长期限制立刻停手 |
+| 消费级 OAuth（订阅） | ChatGPT Plus、Google AI Pro、WorkBuddy、Claude 订阅 | 账号、政策和用途约束不能由网关消除；具体封禁原因和可申诉性由供应商决定 | 保持当前按 lane 审核的小并发、每请求凭据数 = 1、长期限制立刻停手 |
 | Coding Plan | 智谱 GLM Coding Plan | 协议限制（`developer` 角色 400/1214）、并发按套餐 | 保持协议兼容层（payload.override），不越套餐并发 |
-| 官方/中转 API key | input.im、自有官方 API 项目、自建 bridge | 无消费级订阅封号风险，仍有账单、组织/项目配额和 relay 条款风险 | 作为经授权的**备份路由**与重负载通道；不要与订阅模型共用裸名。第三方 relay 的信任与数据边界仍需单独评审 |
+| 官方/中转 API key | input.im、自有官方 API 项目、自建 bridge | 官方 API 项目仍可因政策、账单或配额受限；中转 key 不证明其背后使用官方 API 计费 | 作为经授权的**备份路由**与重负载通道；不要与订阅模型共用裸名。第三方 relay 的信任、上游身份与数据边界仍需单独评审 |
 
 **裸名归属纪律**：一个裸名只能有一个"主"承载者；确有池化时必须在清单
 `pooled_aliases` 登记，由审计器的 `alias-multi-slot-pooled` 保留可见性。未登记的裸名
@@ -163,4 +164,85 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
    “可避免的缓存丢失”；`warm_to_cold` 也只是现场 census，不是 cache reset 的因果证明。
 5. `scripts/cpa_natural_traffic_audit.py --ssh-profile bwg --hours 24` —— 分 lane 的压力画像。
 
-四者不可互相替代：**绿灯不代表上游健康，归因全绿不代表配置自洽**。
+这些工具不可互相替代：**绿灯不代表上游健康，归因全绿不代表配置自洽**。
+
+## 7. 2026-11-30 深审：观测、修复与剩余边界
+
+只读 doctor 于 `2026-11-30T15:39Z` 开始，返回 `DOCTOR_CONTRACT_OK`。
+运行镜像为 `v8.1.8-gemini-raw-daily-cap-authiso-sigiso`；受管投影与当时仓库 HEAD
+一致。ChatGPT OAuth 1 枚、Antigravity 2 枚；WorkBuddy CN 9 枚、INTL 7 枚均禁用且
+插件未安装；Claude OAuth 0 枚、路由退役。本次不恢复退役渠道，不更改凭据、出口或冷却，
+不发送生成探针。doctor 的零封禁信号仅覆盖保留容器日志，容器重建会截断该窗口。
+
+24 小时 natural-traffic 审计快照截至约 `15:40Z`（北京时间 23:40）。请求数按
+`natural_requests` 计，完成要求协议终态；延迟和缓存使用有对应字段的样本。
+
+| 路由 | 请求 / 完成 | 容量失败 / 其他上游错误 | 缓存读取占输入 | 首文本 p50 / p90（含排队，秒） | E2E p50 / p90（秒） | 输出 tokens/s p50 |
+|---|---|---|---|---|---|---|
+| ChatGPT / gpt-6-luna | 41 / 23 | 8 / 8 | 36.0% | 8.35 / 27.11 | 5.77 / 40.80 | 41.3 |
+| ChatGPT / gpt-6.1-sol | 18 / 9 | 9 / 0 | 64.7% | 8.98 / 17.96 | 19.28 / 99.10 | 20.6 |
+| ChatGPT / gpt-6.2-sol | 15 / 5 | 4 / 6 | 37.6% | 21.28 / 21.28 | 20.05 / 27.38 | 11.4 |
+| API relay / gpt-6-astra | 431 / 406 | 0 / 10 | 87.0% | 7.55 / 16.11 | 11.28 / 18.93 | 122.4 |
+| WorkBuddy / glm-5.3-flash-wb | 699 / 697 | 0 / 0 | 97.6% | 4.77 / 26.75 | 5.52 / 19.63 | 65.0 |
+
+ChatGPT 三行首文本有效样本分别仅 11、2、1 条，WorkBuddy 为 100 条，API relay 为
+103 条。工具调用终态不一定有文本，故首文本与 E2E 使用的样本集不同；TPS 是流窗口
+估算，不能作为不同模型的公平基准。WorkBuddy 的排队 p90 为 8.97 秒；提高并发需要套餐
+与账号预算证据，本次不因长尾直接放宽。其他未完成请求包含客户端断开。
+`gpt-6.1-terra` 另有 5 条上游错误，该名字不在当前受管路由中；不据此复活模型。
+Antigravity、ZCode、智谱官方套餐、Claude 在该快照没有对应生成样本，性能未验证。
+
+`gpt-6-luna` 同模型续轮候选的加权命中率为 90.6%（13 条），不能由 36.0% 聚合值
+推断会话亲和丢失。`gpt-6.2-sol` 同模型候选只有 4 条、命中 44.7%，尚无足够证据区分
+压缩、前缀变化、上游缓存驱逐和账号因素。WorkBuddy 的同模型大前缀候选仅 1 条，
+97.6% 聚合命中率本身比该单候选更有解释力。6h 亲和 TTL 不保证上游缓存也保留 6h。
+
+本次修复目标：
+
+- developer 状态去重须保留 `A → B → A` 回切。ChatGPT 按前向的当前状态比较，保留
+  历史前缀和每次状态变化；其他车道的最新状态即便与 leading prefix 相同，也须覆盖中间 B。
+- 流式风险合并允许后到的 `account_restricted` 升级先到的认证失败；两种顺序和逐字节
+  分块均应保留封禁原因。旧实现两者都会停流，但会把 TOS 限制误导为重新登录问题。
+- `requests.streaming.bootstrap-retries` 从 1 收敛为 0。v8.1.8
+  `sdk/api/handlers/handlers_stream.go` 的 `bootstrapEligible` 对若干网络、鉴权和容量失败
+  可进入第二次 `ExecuteStream`；quota gate 和 request-stop 能阻止部分情况，不能证明
+  所有首字前失败均零重放。`request-retry=0` 与单次调用的凭据上限不能替代该开关。
+  代价是首字前失败直接返回，调用端也应禁自动重试并尊重返回等待。
+
+上述修复是仓库目标；本次未进行远端 Apply，因此线上仍为审查前版本。部署应先审阅
+diff 和 Full 门禁，在维护锁、请求排空锁及完整性 pin 约束下预演、备份、原子换代；
+policy 与 apply 也须一并投影。回滚使用该次事务备份，不能用 Git 回滚代替远端恢复。
+
+提示词清理按语义层处理：
+
+| 层 | 保留与约束 |
+|---|---|
+| System / Developer | 保留授权、安全要求和状态变化；仅处理已复现的协议不兼容或明确重复；不要全局删厂商词、工具定义或规则 |
+| User | 保留任务、引用、代码和路径；身份句兼容规则不是隐私脱敏，不能保证移除业务数据 |
+| Assistant / tool | 保留结果、调用 ID、参数、角色和顺序；工具调用无可见文本不算空回答；不通过改写结果提高命中率 |
+| Reasoning | 保持供应商原生签名/加密块与绑定关系；跨模型历史只做已有兼容约束；不伪造签名或用可见摘要冒充隐藏推理 |
+| Headers / Metadata | 保留真实客户端协议与会话连续性；跨生态头按已验证作用域过滤，不随机化设备、UA、IP；删除 metadata 前先确认不参与亲和和工具连续性 |
+
+现有兼容策略还有两个有损边界：历史图片在后续 assistant/reasoning/tool-call 项之后
+可能被替换成占位文字，跨轮识图追问可能失去原图；user 内引用的身份句也可能被中和，
+不能用于要求逐字保真的日志/代码取证。两者属于已有显式策略，本次未扩大或删除该行为。
+
+账号控制优先于清洗：TOS/停用信号停流并人工复核；配额与过载保留模型/凭据/lane
+作用域和 Retry-After；使用有界排队、单请求单凭据和已有日上限。正则替换不能改变
+服务授权，也没有长期防封证明。第三方 OAuth 桥和 relay 的上游身份不能由 CPA 绿灯证明。
+ZCode 的 HTTP 段是 Docker bridge 到宿主 `172.17.0.1:18082`，doctor 确认无公网监听；
+仍有宿主/同网段容器的明文边界，不能误写成整段公网明文，也不能视为 TLS。
+
+质量排查应固定任务、模型、effort、输出预算、工具 schema 和上下文，比较正确率、工具
+参数有效率、截断率和终态；经授权后才做有限配对试验。本次保留错误样本包括
+`Invalid apply_patch tool arguments received from upstream.` 后续包装成 `auth_unavailable`
+的 503，以及 `server_is_overloaded`；未查看请求正文。它们说明协议错误与容量错误
+需要分别归因，尚不能证明模型替换或质量下降。日志仅保留最新 5 个错误文件。
+
+官方参考（本次读取；API 产品文档不自动适用于消费级 OAuth 桥）：
+
+- [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)：前缀、最小长度、breakpoint 和保留策略按模型/设置区分；本栈未自动添加新字段或套用 API 计费。
+- [Claude prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)：`cache_control` 与模型对应最小长度，5 分钟/1 小时 TTL；不能把 OpenAI 的缓存字段原样塞入 Claude。
+- [Claude rate limits](https://platform.claude.com/docs/en/api/rate-limits)：支出上限拒绝可能没有 `retry-after`，重试不能解除限制；需按具体错误判断。
+- Gemini 文档入口本次重定向到 [AI Studio caching](https://aistudio.google.com/docs/caching)，未获取足够正文；本次不据此对 Antigravity 的隐式/显式缓存作兼容承诺。
+- [CLIProxyAPI v8.1.8](https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.8)：本地只读参考 HEAD `dbe641f286a489ecb39e3c041c554371e6add864`，用于核对 bootstrap 重放路径；不执行外置仓构建或变更。

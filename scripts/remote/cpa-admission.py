@@ -2548,7 +2548,10 @@ class StreamErrorProbe:
                         hold, delay = oauth_risk_signal(
                             lane_name, self.status, payload, self.known_retry
                         )
-                        self.hold_reason = self.hold_reason or hold
+                        # A later standing restriction outranks an earlier
+                        # authentication failure, regardless of event order.
+                        if hold == "account_restricted" or self.hold_reason is None:
+                            self.hold_reason = hold
                         if delay is not None:
                             self.retry_after = max(self.retry_after or 0, delay)
                     scope = capacity_scope(self.status, payload, None, self.lane)
@@ -3397,7 +3400,7 @@ def normalize_antigravity_developer_context(
         if isinstance(content, str):
             tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
             if tag is not None:
-                prefix_tag_texts.setdefault(tag, set()).add(content.strip())
+                prefix_tag_texts[tag] = {content.strip()}
         elif isinstance(content, list):
             for part in content:
                 if (
@@ -3409,9 +3412,7 @@ def normalize_antigravity_developer_context(
                         part["text"], _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS
                     )
                     if tag is not None:
-                        prefix_tag_texts.setdefault(tag, set()).add(
-                            part["text"].strip()
-                        )
+                        prefix_tag_texts[tag] = {part["text"].strip()}
 
     stripped_skills_parts = 0
     deduped_parts = 0
@@ -3425,9 +3426,9 @@ def normalize_antigravity_developer_context(
         # user turn and collapses `usage_cached` back to the ~3.7K system
         # prefix, forcing a >100K uncached token prefill on long threads.
         # Use monotonic forward content deduplication on `chatgpt-oauth`:
-        # strip exact duplicate blocks whose normalized text has already
-        # appeared in the leading prefix or an earlier turn, while preserving
-        # the first occurrence and any genuinely changed block in place.
+        # strip blocks equal to the latest effective value for that tag,
+        # preserving every state transition in place, including A -> B -> A.
+        # Historical membership alone cannot establish a redundant update.
         seen_tag_texts: dict[str, set[str]] = {
             tag: set(texts) for tag, texts in prefix_tag_texts.items()
         }
@@ -3450,7 +3451,7 @@ def normalize_antigravity_developer_context(
                     if norm in seen_tag_texts.get(tag, ()):
                         deduped_parts += 1
                         continue
-                    seen_tag_texts.setdefault(tag, set()).add(norm)
+                    seen_tag_texts[tag] = {norm}
                 kept_tail.append(item)
                 continue
             if not isinstance(content, list):
@@ -3477,7 +3478,7 @@ def normalize_antigravity_developer_context(
                             deduped_parts += 1
                             item_changed = True
                             continue
-                        seen_tag_texts.setdefault(tag, set()).add(norm)
+                        seen_tag_texts[tag] = {norm}
                 kept_parts.append(part)
 
             if not kept_parts:

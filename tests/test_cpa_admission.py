@@ -696,6 +696,60 @@ def test_antigravity_account_restriction_survives_later_sse_auth_error(
     assert antigravity_risk_signal(200, body) == ("account_restricted", None)
 
 
+@pytest.mark.parametrize("restricted_first", [False, True])
+@pytest.mark.parametrize("chunk_size", [1, 4096])
+def test_stream_probe_preserves_strongest_account_signal(
+    restricted_first: bool, chunk_size: int
+) -> None:
+    auth = b'data: {"error":{"code":401}}\n\n'
+    restricted = b'data: {"error":{"code":403,"reason":"TOS_VIOLATION"}}\n\n'
+    body = restricted + auth if restricted_first else auth + restricted
+    probe = StreamErrorProbe(262144, lane(config(), "antigravity-oauth"))
+    for offset in range(0, len(body), chunk_size):
+        probe.feed(body[offset : offset + chunk_size])
+    probe.finish()
+    assert probe.hold_reason == "account_restricted"
+
+
+@pytest.mark.parametrize("lane_name", ["chatgpt-oauth", "antigravity-oauth"])
+@pytest.mark.parametrize("array_content", [False, True])
+def test_developer_context_preserves_state_reversion(
+    lane_name: str, array_content: bool
+) -> None:
+    def message(mode: str) -> dict[str, Any]:
+        text = f"<collaboration_mode>{mode}</collaboration_mode>"
+        return {
+            "role": "developer",
+            "content": [{"type": "input_text", "text": text}]
+            if array_content
+            else text,
+        }
+
+    items = [
+        message("Default"),
+        {"role": "user", "content": "start"},
+        message("Plan"),
+        {"role": "user", "content": "plan"},
+        message("Default"),
+        {"role": "user", "content": "implement"},
+    ]
+    normalize = MODULE["normalize_antigravity_developer_context"]
+    first, _ = normalize(
+        "/v1/responses", json.dumps({"input": items}).encode(), lane_name
+    )
+    result = json.loads(first)["input"]
+    modes = [item for item in result if item.get("role") == "developer"]
+    assert modes[-1] == message("Default")
+    if lane_name == "chatgpt-oauth":
+        assert modes == [message("Default"), message("Plan"), message("Default")]
+        second, _ = normalize(
+            "/v1/responses",
+            json.dumps({"input": [*items, message("Default")]}).encode(),
+            lane_name,
+        )
+        assert json.loads(second)["input"] == result
+
+
 def test_gemini_resource_exhausted_cools_the_lane() -> None:
     """Google's own quota verdict must reach the ladder before the exemptions.
 

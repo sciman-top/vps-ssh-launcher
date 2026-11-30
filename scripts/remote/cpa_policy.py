@@ -72,15 +72,11 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # slow upstream costs a warm wait instead of a client abort plus a retry.
     ("requests", "streaming", "keepalive-seconds"): 15,
     ("requests", "streaming", "send-keepalive-before-ft"): True,
-    # Safe bootstrap retry: upstream resends a turn whose stream failed before
-    # the first byte reached the client. It is exactly the "never show a dead
-    # turn" behaviour that keeps a client from re-issuing the same request
-    # itself (each client retry is a fresh upstream spend against a shared
-    # account). Upstream default is 0/disabled; 1 is the value its own example
-    # config documents, so this is not a new posture -- it is the reviewed one
-    # written down. Complements the absence of `request-retry` (0) at the lane
-    # level: bootstrap retries stop once bytes are on the wire.
-    ("requests", "streaming", "bootstrap-retries"): 1,
+    # First-byte absence does not prove the upstream did no work. The outer
+    # stream bootstrap loop calls ExecuteStream again with a fresh credential
+    # attempt budget, independently of request-retry/max-retry-credentials.
+    # Disable that implicit replay; surface the failure and preserve cooldown.
+    ("requests", "streaming", "bootstrap-retries"): 0,
     # Bound upstream uTLS ClientHello handshakes (Codex Chrome transport and
     # Claude Code Anthropic transport). Upstream defaults to 0 (no timeout),
     # which allows a stalled TLS handshake to pin an OAuth max_inflight slot

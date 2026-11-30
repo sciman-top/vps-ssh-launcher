@@ -2332,18 +2332,14 @@ server_after = config_after.setdefault("server", {})
 if not isinstance(server_after, dict):
     raise SystemExit("REFUSE server must be a mapping")
 server_after["shutdown-timeout"] = 15
-# Safe bootstrap retry for streaming turns. Upstream defaults this to 0, so a
-# stream that failed before its first byte reached the client surfaced as a dead
-# turn and the client re-issued it -- a second upstream spend against a shared
-# account for work the gateway could have replayed itself. 1 is the value
-# upstream documents; it never fires after a byte is on the wire, and
-# routing.retry.request-retry stays 0 so this cannot become a retry loop.
+# No implicit pre-first-byte replay: ExecuteStream bootstrap retries reset the
+# inner credential attempt budget even with request-retry=0 and cap=1.
 requests_streaming_after = requests_after.setdefault("streaming", {})
 if not isinstance(requests_streaming_after, dict):
     raise SystemExit("REFUSE requests.streaming must be a mapping")
 requests_streaming_after["keepalive-seconds"] = 15
 requests_streaming_after["send-keepalive-before-ft"] = True
-requests_streaming_after["bootstrap-retries"] = 1
+requests_streaming_after["bootstrap-retries"] = 0
 # Bound upstream uTLS ClientHello handshakes so a stalled cross-ocean TLS
 # handshake cannot hold an OAuth max_inflight slot for 300s.
 requests_after["tls-handshake-timeout-seconds"] = 15
