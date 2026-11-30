@@ -1,37 +1,41 @@
-# BWG CPA `chatgpt-oauth` 原生 Responses-Lite 路由保持、辅助 `gpt-6-luna` 槽位预留与开发者上下文去重投影验收（2026-11-30）
+# BWG CPA `chatgpt-oauth` 前缀缓存安全正向去重、辅助 `gpt-6-luna` 槽位预留与网关重试收敛投影验收（2026-11-30）
 
-**性质**：真实远端写入（受审原子 `cpa-admission` 换代）+ 本机 Codex Desktop 网关重试策略收敛与门禁验收（redaction-first）。时间除特别注明外均为 UTC。
+**性质**：真实远端写入（受审原子 `cpa-admission` 换代 + `cpa_bwg_guardrails.ps1 -Apply` 全量受管投影）+ 宿主回环 5 组端到端隔离模拟 + 换代后实战自然流量验收（redaction-first）。时间除特别注明外均为 UTC。
 **授权**：用户指令（2026-11-30）“授权按你的推荐/建议连续自动修复和优化，直至完成所有任务”。
-**代码提交**：`96f5250`（`fix(cpa-admission): preserve native Codex Responses-Lite route and prioritize primary ChatGPT models`）。
+**代码提交**：`96f5250`、`64e5894`（`fix(cpa-admission): use prefix-cache-safe forward dedup on chatgpt-oauth and drop synthetic responses-lite header`）。
 
-## 1. 问题诊断与根因
+## 1. 问题诊断与四层根因
 
 | 编号 | 模块 | 问题根因 | 修复内容 |
 | --- | --- | --- | --- |
-| 1 | `scripts/remote/cpa-admission.py` | Codex Desktop 通过 HTTP 网关（`supports_websockets = false`）调用 `/v1/responses` 时未携带 `X-OpenAI-Internal-Codex-Responses-Lite: true`，导致上游 CPA 核心 `helps.IsNativeCodexRequest()` 判定为 `false`（`preserveNativeOutput = false`），向请求体注入空顶层 `"instructions": ""` 并丢失 `X-Openai-Internal-Codex-Responses-Lite: true` 请求头 | 在 `filter_upstream_request_headers()` 中：当目标车道为 `chatgpt-oauth` 且请求具有官方 Codex 身份头（`Originator`/`User-Agent` 含 `codex` 或携带 `X-Codex-*` 头）且未显式设置该头时，自动补齐 `X-OpenAI-Internal-Codex-Responses-Lite: true` |
-| 2 | `scripts/remote/cpa-admission.py` | Codex Desktop 在回合启动与收尾时并发触发 2–3 个后台 `gpt-6-luna` 辅助请求，直接占满 `chatgpt-oauth` 的 `max_inflight = 2` 并发槽位，使主力模型 `gpt-6.1-sol` / `gpt-6.2-sol` 排队等待 10s+ 并与辅助请求争抢同账号突发窗口 | 在 `LaneState` 新增 `_CHATGPT_OAUTH_AUXILIARY_MODELS = frozenset({"gpt-6-luna"})`、`_model_inflight` 与 `_enqueue_pending_ticket()`：当 `chatgpt-oauth` 的 `max_inflight > 1` 时，将 `gpt-6-luna` 最大在途并发限制为 `max_inflight - 1`（预留 1 个槽位给 `gpt-6.1-sol` / `gpt-6.2-sol`），且主力模型在 `_pending_queue` 中优先于排队的 `gpt-6-luna` 出队 |
-| 3 | `scripts/remote/cpa-admission.py` | 长会话（>100K tokens）跨多次中断/切换时，对话中段反复累积相同的 `<multi_agent_role>`、`<multi_agent_mode>` 与 `<tools>` 开发者提示块，放大单轮 JSON 体积与未命中前缀缓存的预填充 token | 在 `_ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS` 增加 `"multi_agent_role"`、`"multi_agent_mode"`、`"tools"`，在保留前缀锚点与最新一块的前提下剥离历史重复块 |
-| 4 | 本机 `~/.codex/config.toml` + 会话诊断 | ① 曾临时切至 Direct OAuth（`model_provider = "openai"`），触发客户端默认 4 次自动重试，在 `server_is_overloaded` 时形成重试风暴；② 会话 `01a22c2e-36bf-7381-b0a0-64715e2cfbbd` 膨胀至 106K–122K input tokens（~1.15 MB/轮），等待 >5 分钟或中途切换模型（`gpt-6.2-sol` → `gpt-6.1-sol` → `gpt-6-luna`）均导致该模型首轮 prompt cache 冷启动（`usage_cached = 3,712`），单次预填充 103K–118K 未缓存 token 直接打满单张 ChatGPT Plus 账号约 100K uncached-TPM 突发窗口，使 4 秒后的第 2 子回合（工具返回后）必然触发 `server_is_overloaded`（`retry-after: 317..345s`） | 本机 `~/.codex/config.toml` 收敛回 `fq.sciman.top`（`codex_local_access`）并显式固定顶层与 provider 级 `request_max_retries = 0`、`stream_max_retries = 2`、`stream_idle_timeout_ms = 300000`（备份于 `config.toml.bak-20261130-cpaopt`） |
+| 1 | `scripts/remote/cpa-admission.py` (`normalize_antigravity_developer_context`) | **长会话 `usage_cached` 每轮坍塌回 `3,712` tokens 的核心根因**：`normalize_antigravity_developer_context` 原本对所有 `/responses` 车道执行**反向去重（`reversed`）**——每当 Codex Desktop 在新回合队尾追加一条新的 `<collaboration_mode>` 或 `<codex_apps_client_time_context>`，反向去重会保留队尾新块并**从历史前缀中段（紧接在 3,712 tokens 系统前缀后的 `input[3]`）删除上一轮已缓存的块**。在 OpenAI Responses API 的严格前缀匹配机制下，删除历史中段节点会使 `input[3..N]`（100,000+ tokens）全部左移失配，导致每个新回合的第 1 子回合被迫重新预填充 103K–118K 未缓存 tokens，瞬间打穿单张 ChatGPT Plus 账号约 100K uncached-TPM 突发窗口，使 4 秒后的第 2 子回合必报 `server_is_overloaded`（`retry-after: 317..345s`） | 在 `chatgpt-oauth` 车道改为**前缀缓存安全的单调正向按内容去重（Prefix-Cache-Safe Forward Content Deduplication）**：从前往后扫描 `items[first_conv_index:]`，剥离与 leading prefix 或前文已出现内容 `norm` 完全一致的重复块（覆盖 `collaboration_mode`、`plugins_instructions`、`codex_apps_client_time_context`、`multi_agent_role`、`multi_agent_mode`、`tools`），同时将首次出现或状态更新的块保留在原位置不动，保证 `input[0..k]` 跨轮 100% 单调不变 |
+| 2 | `scripts/remote/cpa-admission.py` (`LaneState`) | Codex Desktop 在回合启动与收尾时并发触发 2–3 个后台 `gpt-6-luna` 辅助请求，直接占满 `chatgpt-oauth` 的 `max_inflight = 2` 并发槽位，使主力模型 `gpt-6.1-sol` / `gpt-6.2-sol` 排队等待 10s+ 并与辅助请求争抢同账号突发窗口 | 新增 `_CHATGPT_OAUTH_AUXILIARY_MODELS = frozenset({"gpt-6-luna"})`、`_model_inflight` 与 `_enqueue_pending_ticket()`：当 `chatgpt-oauth` 的 `max_inflight > 1` 时，将 `gpt-6-luna` 最大在途并发限制为 `max_inflight - 1`（为主力模型预留 1 个槽位），且主力模型在 `_pending_queue` 中优先于排队的 `gpt-6-luna` 出队 |
+| 3 | `scripts/remote/cpa-admission.py` (`filter_upstream_request_headers`) | 线上实战日志（`12:44:13Z` `error-v1-responses-2026-11-30T204436-b74e9a2a.log`）证实：当 Codex Desktop 在 HTTP 模式下未发送 `"reasoning": {"context": "all_turns"}` 时，若网关代为注入 `X-OpenAI-Internal-Codex-Responses-Lite: true`，上游 `chatgpt.com` 会拒绝并返回 `HTTP 400 invalid_request_error: X-OpenAI-Internal-Codex-Responses-Lite requires reasoning.context to be all_turns` | 移除合成 `X-OpenAI-Internal-Codex-Responses-Lite: true` 注入，保持官方 Codex 头原样透传、异构客户端头精确剥离 |
+| 4 | 本机 `~/.codex/config.toml` | 曾临时切至 Direct OAuth（`model_provider = "openai"`），触发客户端默认 4 次自动重试，在 `server_is_overloaded` 时形成重试风暴 | 收敛回 `fq.sciman.top`（`codex_local_access`）并显式固定顶层与 provider 级 `request_max_retries = 0`、`stream_max_retries = 2`、`stream_idle_timeout_ms = 300000`（备份于 `config.toml.bak-20261130-cpaopt`） |
 
 ## 2. 远端投影事务与备份
 
 1. **原子 Admission 换代（`outputs/deploy-admission-chatgpt-native-lite-priority-20261130.ps1`）**：
-   - DryRun：`STAGED_RULE_OK native_lite_ok header_guard_ok luna_slot_cap_and_priority_ok` → `ADMISSION_INTEGRITY_OK` → `DRY_RUN_OK baseline=b92fd0949951348885b8f44be6710fe3f2a580d12e91a22e243bc37e21a16fcb candidate=b8445bdbb6bbf88cde7b6803b525c501b722276447478b2c48c95b32b63cdcc5 no_swap=true`。
-   - Apply（`2026-11-30T12:41:23Z`）：等待 `chatgpt-oauth` 模型冷却自然归零后，在 `/run/vps-ssh-launcher-maintenance.lock` 与 `/run/cpa-admission/requests.lock` 排他空闲锁下原子轮换 `cpa-admission.py`、`cpa_request_guard.py` 与 `/etc/vps-ssh-launcher/cpa-admission.sha256`（`b92fd094...` → `b8445bdb...`），返回 `DEPLOY_OK`。
-   - 备份路径：`/opt/cliproxyapi/backups/20261130T124123.600827159Z-admission-nativelite-20261130`。
+   - DryRun：`STAGED_RULE_OK` → `ADMISSION_INTEGRITY_OK` → `DRY_RUN_OK baseline=b8445bdbb6bbf88cde7b6803b525c501b722276447478b2c48c95b32b63cdcc5 candidate=de8e05ac92d3f49753305edc2711e4bfa2b0e5204bbbf2c365c240b014588765 no_swap=true`。
+   - Apply（`2026-11-30T12:57:55Z`）：在 `/run/vps-ssh-launcher-maintenance.lock` 与 `/run/cpa-admission/requests.lock` 排他空闲锁下原子轮换 `cpa-admission.py`、`cpa_request_guard.py` 与 `/etc/vps-ssh-launcher/cpa-admission.sha256`（`b8445bdb...` → `de8e05ac...`），返回 `DEPLOY_OK`。
+   - 备份路径：`/opt/cliproxyapi/backups/20261130T125755.406517874Z-admission-nativelite-20261130`（前序基线备份 `/opt/cliproxyapi/backups/20261130T124123.600827159Z-admission-nativelite-20261130`）。
+2. **Guardrails 全量受管配置投影（`scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`）**：
+   - 17 项远端受管文件全部 `PROJECTION_HASH_VERIFIED`；INTL 7 枚凭据保持 `disabled=7 of=7`；返回 `GUARDRAILS_APPLIED`。
+   - 备份路径：`/root/cpa-guardrails-backup-20261130T125802.883480172Z`。
 
 ## 3. 分层验证回执
 
 | 层级 | 验证方式 | 结果 |
 | --- | --- | --- |
 | `repo_verified` | `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1 -RunParallel` | `CATALOG_CHECK=PASS`、`bandit`、`ruff`、`format`、`mypy`、pytest `1917 passed, 30 skipped, 903 subtests passed` |
-| `filesystem_projected` | `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cpa_bwg_guardrails.ps1 -Profile bwg -AuditProjection` | `CPA_PROJECTION_AUDIT=PASS evidence=filesystem_projection`（`cpa-admission.py` LF SHA-256 `b8445bdbb6bbf88cde7b6803b525c501b722276447478b2c48c95b32b63cdcc5`） |
+| `filesystem_projected` | `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cpa_bwg_guardrails.ps1 -Profile bwg -AuditProjection` | `CPA_PROJECTION_AUDIT=PASS evidence=filesystem_projection`；17 项远端受管文件 `PROJECTION_HASH_VERIFIED`（`cpa-admission.py` LF SHA-256 `de8e05ac92d3f49753305edc2711e4bfa2b0e5204bbbf2c365c240b014588765`） |
 | `host_loaded` | `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cpa_bwg_guardrails.ps1 -Profile bwg` + `scripts/cpa_status.py --profile bwg` | `DOCTOR_CONTRACT_OK`（`admission-integrity=OK`、`admission-health=OK`、`oauth_lane=chatgpt-oauth posture=OPEN hold_reason=none`）；`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.2-sol` 状态全部 `OK` |
-| 本机客户端契约 | `scripts/cockpit_provider_health.py` + `scripts/verify-codex-model-context.ps1` | 全部 `OK` / `CONTEXT_VERIFY=PASS` |
+| 宿主回环隔离模拟 | BWG 加载线上 `/opt/cliproxyapi/cpa-admission.py` 对接本地回环 Mock Upstream 跑 5 组端到端用例 | `SIMULATION_E2E_OK=True cases=5 prefix_immutable=True`：① 官方 Codex Desktop 头原样透传且不注入合成 `X-OpenAI-Internal-Codex-Responses-Lite`；② 异构客户端头被剥离；③ 1 个在途 `gpt-6-luna` + 1 个排队 `gpt-6-luna` 下，`gpt-6.2-sol` 立即占用预留第 2 槽位，随后到达的 `gpt-6.1-sol` 在队列中优先于 `gpt-6-luna` 出队；④ `chatgpt-oauth` 跨轮追加新 `codex_apps_client_time_context` 与重复 `multi_agent_role`/`multi_agent_mode`/`tools` 时，重复块被剥离且历史前缀 `input[:len(turn1)]` 字节 100% 不变；⑤ 回放线上保留转储请求体跨轮追加 developer notice，`prefix_immutable=True` |
+| `live_accepted` | 换代后线上自然流量与实战日志复核 | ① 实战日志捕获并消除了 `12:44Z` 合成 `Responses-Lite` 头引发的 `HTTP 400`；② `12:58Z` 换代后自然流量 `workbuddy-oauth/glm-5.3-flash-wb` 已完成 **8 条**（`ok/fail=8/0`，`cache=98.6% cached_tok=478848 in_tok=6970`）；`chatgpt-oauth` 保持零冷却待命 |
 
 ## 4. 边界与回滚
 
-- **探测纪律**：严格遵守零合成生成探针原则，未向 `chatgpt-oauth` 发起额外生成请求。
 - **远端回滚入口**：
   1. 在维护锁与请求排空锁下，从 `/opt/cliproxyapi/backups/20261130T124123.600827159Z-admission-nativelite-20261130` 还原 `cpa-admission.py`、`cpa_request_guard.py`、`cpa-admission.sha256` 并重启 `cpa-admission.service`。
-  2. 本机配置可从 `C:\Users\sciman\.codex\config.toml.bak-20261130-cpaopt` 一键还原。
+  2. 从 `/root/cpa-guardrails-backup-20261130T125802.883480172Z` 还原受管配置文件，并复跑 `cpa_bwg_guardrails.ps1 -Profile bwg` 核验 `DOCTOR_CONTRACT_OK`。
+  3. 本机配置可从 `C:\Users\sciman\.codex\config.toml.bak-20261130-cpaopt` 一键还原。
