@@ -471,7 +471,11 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
             "model": "gpt-6.2-astra",
             "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
         }
-        request = mock.Mock(side_effect=[catalog, ok_astra])
+        ok_astra_bare = {
+            "model": "gpt-6-astra",
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+        }
+        request = mock.Mock(side_effect=[catalog, ok_astra, ok_astra_bare])
         self.assertEqual(check({}, "relay-soft", request, mock.Mock()), 0)
         disabled_request = mock.Mock()
         self.assertEqual(

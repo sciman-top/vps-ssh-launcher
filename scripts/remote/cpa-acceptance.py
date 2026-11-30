@@ -589,6 +589,7 @@ def main():
                 "api-key-entries": [{"api-key": "fixture-ai-input-im"}],
                 "models": [
                     {"name": "gpt-6.2-astra", "alias": "gpt-6.2-astra"},
+                    {"name": "gpt-6-astra", "alias": "gpt-6-astra"},
                 ],
             },
             {

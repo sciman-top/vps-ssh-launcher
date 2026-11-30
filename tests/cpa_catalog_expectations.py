@@ -145,8 +145,10 @@ ADMISSION_MODEL_LANES = frozenset().union(*ADMISSION_LANE_MODELS.values())
 # then remaining provider aliases in manifest order.
 PROVIDER_MATRIX_TAIL = [
     # gpt-6.2-astra promoted to active 2026-11-18 (user directive);
-    # gpt-6-astra and gpt-5.6-terra retired 2026-11-18.
+    # gpt-6-astra and gpt-5.6-terra retired 2026-11-18; gpt-6-astra
+    # re-opened on slot-1 2026-11-30 (user directive).
     "gpt-6.2-astra",
+    "gpt-6-astra",
     # gpt-6.1-sol-input retired 2026-11-11 (user directive). The bare name
     # stays in oauth_exclusions and codex_api_key_exclusions as a tombstone,
     # so an accidental re-registration fails the readiness catalog gate.

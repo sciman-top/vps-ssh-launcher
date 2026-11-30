@@ -180,7 +180,6 @@ def test_local_policy_retires_names_withdrawn_from_the_gateway() -> None:
         "gpt-reserve",
         "gpt-6.1-terra",
         "gpt-6.1-sol-input",
-        "gpt-6-astra",
         "gpt-5.6-terra",
         "gpt-5.6-luna",
         "deepseek-v4.1-flash-oc",

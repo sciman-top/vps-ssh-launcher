@@ -36,12 +36,16 @@
           "name": "gpt-6.2-astra",
           "alias": "gpt-6.2-astra",
           "max-context-length": 272000
+        },
+        {
+          "name": "gpt-6-astra",
+          "alias": "gpt-6-astra",
+          "max-context-length": 272000
         }
       ],
       "optional_models": [],
       "retired_models": [
-        "gpt-6.1-sol-input",
-        "gpt-6-astra"
+        "gpt-6.1-sol-input"
       ]
     },
     {
