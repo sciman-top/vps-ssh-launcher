@@ -59,6 +59,26 @@
 - 本次没有更改运行参数、账号、冷却或服务，也没有发起模型探测请求。
   客户端请求级重试为 0；保持现有冷却与有界排队，停止无因果依据的调参。
 
+### 后续隔离模拟与单发受控验收（2026-11-30）
+
+- 用户追问投影及模拟/受控实战验收后，另行执行本节检查；前节“没有发起模型
+  探测”仅描述前一次只读复核。没有新增运行代码或运行配置改动。
+- `pwsh -NoProfile -File scripts/cpa_bwg_guardrails.ps1 -Profile bwg -AuditProjection`
+  返回 `CPA_PROJECTION_AUDIT=PASS evidence=filesystem_projection`；复用已加载的
+  相同运行版本，不重复执行远端 Apply 或重启。
+- 隔离模拟命令：`.venv/Scripts/python.exe -m pytest tests/test_cpa_admission.py tests/test_stream_acceptance.py -q -k "codex_overload or reserves_slot_and_prioritizes or model_capacity_verdict_parks or explicit_retry_after_is_capped or prefix or stream_acceptance"`。
+  退出 0，`22 passed, 386 deselected, 22 subtests passed`；覆盖流内过载等待、
+  模型冷却隔离、辅助模型槽位优先级及所选前缀与 SSE 验收用例。
+- 受控请求前，实时 healthz 确认 ChatGPT 车道 `inflight=0/pending=0`、
+  无 hold、无模型或车道冷却；获取现有 `health-probe.lock` 排他锁。
+  单次请求从 VPS 回环 8318 admission 进入 CPA，使用现有 client key，
+  指定 `gpt-6.1-sol`、stream=true、reasoning effort=low、1024 输出预算，
+  要求只返回 `CPA_ACCEPT_OK`。不自动重试，不切凭据或模型。
+- 回执：`attempts=1 http_status=200 terminal_completed=true capacity_marker=false
+  exact_output=true events=11 reported_model=gpt-6.1-sol duration_seconds=9.06`，
+  退出 0。仅证明该模型此刻的短请求达到 `controlled_live`；未覆盖桌面客户端、
+  公网 nginx 路径、长上下文或持续负载，不证明频繁容量故障已长期消失。
+
 - **远端回滚入口**：
   1. 在维护锁与请求排空锁下，从 `/opt/cliproxyapi/backups/20261130T124123.600827159Z-admission-nativelite-20261130` 还原 `cpa-admission.py`、`cpa_request_guard.py`、`cpa-admission.sha256` 并重启 `cpa-admission.service`。
   2. 从 `/root/cpa-guardrails-backup-20261130T125802.883480172Z` 还原受管配置文件，并复跑 `cpa_bwg_guardrails.ps1 -Profile bwg` 核验 `DOCTOR_CONTRACT_OK`。
