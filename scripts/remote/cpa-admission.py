@@ -77,6 +77,9 @@ def _is_official_codex_header_value(value: str) -> bool:
     return "codex" in value.lower()
 
 
+_CHATGPT_OAUTH_AUXILIARY_MODELS = frozenset({"gpt-6-luna"})
+
+
 def filter_upstream_request_headers(
     raw_headers: Any, lane_name: str | None
 ) -> dict[str, str]:
@@ -90,8 +93,16 @@ def filter_upstream_request_headers(
     SDK headers on that lane so CPA falls back to its built-in Codex defaults
     instead of leaking foreign agent identities (`claude-cli`, `antigravity`,
     `curl`, `python-httpx`, `undici`) to `chatgpt.com/backend-api/codex`.
+
+    When an official Codex client connects over HTTP (`supports_websockets=false`),
+    it omits `X-OpenAI-Internal-Codex-Responses-Lite: true`. Injecting that header
+    for official Codex requests on `chatgpt-oauth` lets CPA recognize the request
+    as native (`IsNativeCodexRequest=true`), preventing synthetic empty
+    `"instructions": ""` injection and preserving the native Responses-Lite route.
     """
     headers: dict[str, str] = {}
+    has_official_codex_identity = False
+    has_responses_lite_header = False
     for key, value in raw_headers.items():
         lower = key.lower()
         if (
@@ -104,12 +115,21 @@ def filter_upstream_request_headers(
         if lane_name == "chatgpt-oauth":
             if lower.startswith(_CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES):
                 continue
-            if lower in {
-                "user-agent",
-                "originator",
-            } and not _is_official_codex_header_value(value):
-                continue
+            if lower in {"user-agent", "originator"}:
+                if not _is_official_codex_header_value(value):
+                    continue
+                has_official_codex_identity = True
+            elif lower.startswith("x-codex-"):
+                has_official_codex_identity = True
+            elif lower == "x-openai-internal-codex-responses-lite":
+                has_responses_lite_header = True
         headers[key] = value
+    if (
+        lane_name == "chatgpt-oauth"
+        and has_official_codex_identity
+        and not has_responses_lite_header
+    ):
+        headers["X-OpenAI-Internal-Codex-Responses-Lite"] = "true"
     return headers
 
 
@@ -3103,6 +3123,9 @@ _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS = (
     "collaboration_mode",
     "plugins_instructions",
     "codex_apps_client_time_context",
+    "multi_agent_role",
+    "multi_agent_mode",
+    "tools",
 )
 
 _ANTIGRAVITY_RETRY_ONLY_USER_TEXTS = frozenset({"continue", "retry", "resume", "继续"})
@@ -3971,6 +3994,8 @@ class LaneState:
         self._failure_generation = 0
         self._reset_probe_not_before = 0.0
         self._pending_queue: deque[object] = deque()
+        self._ticket_models: dict[object, str | None] = {}
+        self._model_inflight: dict[str, int] = {}
         # Per-model cooldowns for capacity signals that name a model. They are
         # deliberately separate from the lane-wide breaker: the shared
         # credential's concurrency budget is still lane-wide (max_inflight),
@@ -4534,6 +4559,28 @@ class LaneState:
         with self._condition:
             self._quota_checks += 1
 
+    def _is_auxiliary_model(self, model: str | None) -> bool:
+        return (
+            self._lane_name == "chatgpt-oauth"
+            and model in _CHATGPT_OAUTH_AUXILIARY_MODELS
+        )
+
+    def _enqueue_pending_ticket(self, ticket: object, model: str | None) -> None:
+        """Insert a waiter ticket, placing primary chatgpt-oauth models ahead of auxiliary ones."""
+        self._ticket_models[ticket] = model
+        if (
+            self._lane_name == "chatgpt-oauth"
+            and model is not None
+            and model not in _CHATGPT_OAUTH_AUXILIARY_MODELS
+        ):
+            for idx, existing in enumerate(self._pending_queue):
+                if self._ticket_models.get(existing) in _CHATGPT_OAUTH_AUXILIARY_MODELS:
+                    self._pending_queue.insert(idx, ticket)
+                    self.pending += 1
+                    return
+        self._pending_queue.append(ticket)
+        self.pending += 1
+
     def _quota_retry_after(self, model: str | None, now: float) -> int:
         if not self._antigravity_models:
             return 0
@@ -4573,6 +4620,8 @@ class LaneState:
                         "operator_review_required",
                         300,
                     )
+            if admitted and model is not None:
+                self._model_inflight[model] = self._model_inflight.get(model, 0) + 1
             return Lease(
                 admitted,
                 reason,
@@ -4623,8 +4672,26 @@ class LaneState:
                         return lease(
                             False, "queue_timeout", self._shed_retry_after(now)
                         )
-                    queue_turn = not self._pending_queue or (
-                        queued and self._pending_queue[0] is ticket
+                    auxiliary_slot_capped = (
+                        self._is_auxiliary_model(model)
+                        and self._max_inflight >= 2
+                        and model is not None
+                        and self._model_inflight.get(model, 0) >= self._max_inflight - 1
+                    )
+                    queue_turn = (
+                        not self._pending_queue
+                        or (queued and self._pending_queue[0] is ticket)
+                        or (
+                            self._lane_name == "chatgpt-oauth"
+                            and model is not None
+                            and not self._is_auxiliary_model(model)
+                            and all(
+                                self._is_auxiliary_model(
+                                    self._ticket_models.get(existing)
+                                )
+                                for existing in self._pending_queue
+                            )
+                        )
                     )
                     if model is not None and now < self._model_server_not_before.get(
                         model, 0.0
@@ -4658,8 +4725,7 @@ class LaneState:
                         if not queued:
                             if self.pending >= self._max_pending:
                                 return lease(False, "busy", self._shed_retry_after(now))
-                            self._pending_queue.append(ticket)
-                            self.pending += 1
+                            self._enqueue_pending_ticket(ticket, model)
                             queued = True
                         remaining = deadline - now
                         if remaining <= 0:
@@ -4741,8 +4807,7 @@ class LaneState:
                             # refuse instead of holding an unserviceable turn.
                             if self.pending >= self._max_pending:
                                 return lease(False, "busy", self._shed_retry_after(now))
-                            self._pending_queue.append(ticket)
-                            self.pending += 1
+                            self._enqueue_pending_ticket(ticket, model)
                             queued = True
                         if queued:
                             remaining = deadline - now
@@ -4773,6 +4838,7 @@ class LaneState:
                                 self._model_server_not_before.get(model, 0.0),
                             )
                             and self.inflight < self._max_inflight
+                            and not auxiliary_slot_capped
                             and queue_turn
                             and model not in self._model_probe_inflight
                         ):
@@ -4792,7 +4858,11 @@ class LaneState:
                             "model_cooldown",
                             self._model_retry_after(model, now),
                         )
-                    if self.inflight < self._max_inflight and queue_turn:
+                    if (
+                        self.inflight < self._max_inflight
+                        and not auxiliary_slot_capped
+                        and queue_turn
+                    ):
                         if self.open_until:
                             self.probe_inflight = True
                             self.inflight += 1
@@ -4824,8 +4894,7 @@ class LaneState:
                                             "rate_limited",
                                             self._rpm_retry_after(now),
                                         )
-                                    self._pending_queue.append(ticket)
-                                    self.pending += 1
+                                    self._enqueue_pending_ticket(ticket, model)
                                     queued = True
                                 remaining = deadline - now
                                 if remaining <= 0:
@@ -4848,8 +4917,7 @@ class LaneState:
                     if not queued:
                         if self.pending >= self._max_pending:
                             return lease(False, "busy", self._shed_retry_after(now))
-                        self._pending_queue.append(ticket)
-                        self.pending += 1
+                        self._enqueue_pending_ticket(ticket, model)
                         queued = True
                     remaining = deadline - now
                     if remaining <= 0:
@@ -4862,6 +4930,7 @@ class LaneState:
             finally:
                 if queued:
                     self._pending_queue.remove(ticket)
+                    self._ticket_models.pop(ticket, None)
                     self.pending -= 1
                     self._condition.notify_all()
 
@@ -4925,6 +4994,12 @@ class LaneState:
             if quota_check:
                 self._quota_checks -= 1
             self.inflight = max(0, self.inflight - 1)
+            if lease.model is not None:
+                remaining_model = self._model_inflight.get(lease.model, 0) - 1
+                if remaining_model > 0:
+                    self._model_inflight[lease.model] = remaining_model
+                else:
+                    self._model_inflight.pop(lease.model, None)
             if lease.probe and not lease.model_probe:
                 self.probe_inflight = False
             if lease.model_probe and lease.model is not None:

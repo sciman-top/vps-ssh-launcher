@@ -4572,6 +4572,36 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
                             "type": "input_text",
                             "text": "<plugins_instructions>plugins</plugins_instructions>",
                         },
+                        {
+                            "type": "input_text",
+                            "text": "<multi_agent_role>role-1</multi_agent_role>",
+                        },
+                        {
+                            "type": "input_text",
+                            "text": "<multi_agent_mode>mode-1</multi_agent_mode>",
+                        },
+                        {
+                            "type": "input_text",
+                            "text": "<tools>deferred-tools</tools>",
+                        },
+                    ],
+                },
+                {
+                    "type": "message",
+                    "role": "developer",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<multi_agent_role>role-1</multi_agent_role>",
+                        },
+                        {
+                            "type": "input_text",
+                            "text": "<multi_agent_mode>mode-1</multi_agent_mode>",
+                        },
+                        {
+                            "type": "input_text",
+                            "text": "<tools>deferred-tools</tools>",
+                        },
                     ],
                 },
                 {
@@ -4587,7 +4617,7 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
     assert stats == {
         "promoted_bundles": 1,
         "stripped_skills_parts": 2,
-        "deduped_parts": 5,
+        "deduped_parts": 8,
     }
     parsed = json.loads(cleaned)
     inp = parsed["input"]
@@ -4602,13 +4632,18 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
     )
     assert inp[2]["role"] == "user"
     assert inp[2]["content"][0]["text"] == "early user prompt 1"
-    # Only the latest time context survives in the mid-conversation tail.
+    # Only the latest time context and the single deduplicated multi_agent/tools block survive.
     mid_devs = [item for item in inp[2:] if item.get("role") == "developer"]
-    assert len(mid_devs) == 1
+    assert len(mid_devs) == 2
     assert (
         mid_devs[0]["content"][0]["text"]
         == "<codex_apps_client_time_context>t2</codex_apps_client_time_context>"
     )
+    assert [p["text"] for p in mid_devs[1]["content"]] == [
+        "<multi_agent_role>role-1</multi_agent_role>",
+        "<multi_agent_mode>mode-1</multi_agent_mode>",
+        "<tools>deferred-tools</tools>",
+    ]
 
     # Other /responses lanes also benefit from displaced bundle promotion and dedupe.
     cleaned_lane, stats_lane = normalize("/v1/responses", raw, "chatgpt-oauth")
@@ -5636,14 +5671,24 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
     assert filtered_wb["anthropic-version"] == "2023-06-01"
     assert "Accept-Encoding" not in filtered_wb
 
-    # Official Codex Desktop / CLI headers pass through verbatim on chatgpt-oauth.
+    # Official Codex Desktop / CLI headers pass through verbatim on chatgpt-oauth
+    # and receive X-OpenAI-Internal-Codex-Responses-Lite: true when absent so
+    # CPA preserves native Codex request shape without injecting empty instructions.
     codex_raw = {
         "Authorization": "Bearer local-cpa-key",
         "Originator": "Codex Desktop",
         "User-Agent": "Codex Desktop/0.116.0 (Windows 10.0.26100; x86_64)",
         "Session_id": "019a0000-0000-7000-8000-000000000001",
     }
-    assert filter_headers(codex_raw, "chatgpt-oauth") == codex_raw
+    assert filter_headers(codex_raw, "chatgpt-oauth") == {
+        **codex_raw,
+        "X-OpenAI-Internal-Codex-Responses-Lite": "true",
+    }
+    explicit_lite_raw = {
+        **codex_raw,
+        "x-openai-internal-codex-responses-lite": "false",
+    }
+    assert filter_headers(explicit_lite_raw, "chatgpt-oauth") == explicit_lite_raw
 
     captured_headers: list[dict[str, str]] = []
 
@@ -5713,8 +5758,10 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
         assert "user-agent" not in captured_headers[0]
         assert "anthropic-beta" not in captured_headers[0]
         assert "x-stainless-runtime" not in captured_headers[0]
+        assert "x-openai-internal-codex-responses-lite" not in captured_headers[0]
         assert captured_headers[1]["originator"] == "codex_cli_rs"
         assert captured_headers[1]["user-agent"].startswith("codex_cli_rs/0.116.0")
+        assert captured_headers[1]["x-openai-internal-codex-responses-lite"] == "true"
     finally:
         for service in (server, upstream):
             service.shutdown()
@@ -11227,3 +11274,80 @@ def test_antigravity_credential_switch_429_does_not_park_model_or_arm_repeat_rej
                 client.close()
     finally:
         MODULE["reset_antigravity_repeat_reject_state"]()
+
+
+def test_chatgpt_oauth_reserves_slot_and_prioritizes_primary_models_over_auxiliary_luna() -> (
+    None
+):
+    """Background gpt-6-luna title/suggestion bursts must not starve gpt-6.1-sol/gpt-6.2-sol."""
+    loaded = dict(lane(config(), "chatgpt-oauth"))
+    loaded["queue_timeout_seconds"] = 2
+    state = LaneState(loaded)
+    assert loaded["max_inflight"] == 2
+
+    # First auxiliary gpt-6-luna takes slot 1.
+    luna_1 = state.acquire(model="gpt-6-luna")
+    assert luna_1.admitted
+    assert state.inflight == 1
+
+    # Second auxiliary gpt-6-luna queues so slot 2 remains available for a primary model.
+    admitted_order: list[str] = []
+    order_lock = threading.Lock()
+    held_leases: dict[str, Any] = {}
+
+    def worker(tag: str, model_name: str) -> None:
+        lease = state.acquire(model=model_name)
+        assert lease.admitted
+        with order_lock:
+            admitted_order.append(tag)
+            held_leases[tag] = lease
+
+    t_luna_2 = threading.Thread(target=worker, args=("luna_2", "gpt-6-luna"))
+    t_luna_3 = threading.Thread(target=worker, args=("luna_3", "gpt-6-luna"))
+    t_luna_2.start()
+    deadline = time.monotonic() + 2
+    while state.pending < 1 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    t_luna_3.start()
+    while state.pending < 2 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert state.inflight == 1
+    assert state.pending == 2
+
+    # Primary gpt-6.2-sol arrives while 2 auxiliary luna requests are queued
+    # and immediately claims the reserved 2nd slot without waiting behind luna_2/luna_3.
+    sol_1 = state.acquire(model="gpt-6.2-sol")
+    assert sol_1.admitted
+    assert sol_1.waited_ms < 200
+    assert state.inflight == 2
+    assert state.pending == 2
+
+    # Another primary gpt-6.1-sol arrives while both slots are full (1 luna + 1 sol);
+    # it queues ahead of luna_2 and luna_3 so it is admitted first on the next release.
+    t_sol_2 = threading.Thread(target=worker, args=("sol_2", "gpt-6.1-sol"))
+    t_sol_2.start()
+    while state.pending < 3 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert state.pending == 3
+
+    # Release sol_1 -> sol_2 must be admitted ahead of luna_2 and luna_3.
+    state.release(sol_1, capacity_error=False, retry_after=None)
+    t_sol_2.join(timeout=2)
+    assert not t_sol_2.is_alive()
+    assert admitted_order == ["sol_2"]
+
+    # Release luna_1 -> luna_2 is now admitted (since no luna is in flight).
+    state.release(luna_1, capacity_error=False, retry_after=None)
+    t_luna_2.join(timeout=2)
+    assert not t_luna_2.is_alive()
+    assert admitted_order == ["sol_2", "luna_2"]
+
+    # Release sol_2 and luna_2 -> luna_3 is admitted.
+    state.release(held_leases["sol_2"], capacity_error=False, retry_after=None)
+    state.release(held_leases["luna_2"], capacity_error=False, retry_after=None)
+    t_luna_3.join(timeout=2)
+    assert not t_luna_3.is_alive()
+    assert admitted_order == ["sol_2", "luna_2", "luna_3"]
+    state.release(held_leases["luna_3"], capacity_error=False, retry_after=None)
+    assert state.inflight == 0
+    assert state.pending == 0
