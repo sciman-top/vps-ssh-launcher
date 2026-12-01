@@ -97,3 +97,12 @@
 - 插件：`workbuddy-provider.so` 回拷备份 `20261201T062158.700656456Z` 内版本（`b8f27c15`）+
   force-recreate；仓库 doctor 钉回 0.21.33 后 -Apply。
 - WSL：`/root/build-v819/repo`（pristine-v819 tag + 合并提交 `9b7f24b`）。
+
+## 上游协同与残留补丁审计（同日补记）
+
+- **上游 issue 已提交**（router-for-me/CLIProxyAPI，均脱敏、纯技术事实）：
+  - [#8644](https://github.com/router-for-me/CLIProxyAPI/issues/8644)：tag v8.1.9 在纯净 checkout 上自带 46 处测试红（nocopy 不变量 + executor 26 处，均给出最小复现与完整名单）；dev `61b0632` 同命令全绿——建议切 tag 加 `go test ./...` 门禁并考虑 follow-up patch tag。
+  - [#8645](https://github.com/router-for-me/CLIProxyAPI/issues/8645)：`cmd/server init()` 用未钉默认值覆盖 `internal/buildinfo`，只钉 buildinfo 的 ldflags 静默变 `dev`（本代换芯首次回滚的实际根因）；dev `61b0632` 未修，附最小复现与三种修法。
+  - daily-cap/sig-iso **未提交**：前者泛化成通用 PR 会暴露多账号运营姿态（用户未裁决则不动）；后者上游已以 #7846 实现覆盖（见下）。
+- **残留叠层审计结论**（为下代摘除做预备，本代不动生产）：sig-iso 残留（`antigravity_signature_auth_isolation.go` 229 行 + 3 调用点 + 响应侧索引）与上游 v8.1.9 scope 制签名归属机制触发条件现已一致（都只在跨账号 failover 生效），上游 failover-scrub 测试在纯净树上即通过，覆盖含"未注册外来源签名"情形。**下代摘除候选确认**；摘除清单=该文件+隔离调用点+响应侧录制器+我方审计测试（81 行），验收=全量测试+上游 scrub 测试+五发探针。envelope-effort 适配层与 daily-cap 无上游对应物，保留。
+- **清理**：WSL `/root/work/pristine-verify`（pristine 验证 worktree）、`/root/work/dev-verify`（dev 对照克隆）、scratch 文件、Windows 侧 `%TEMP%/cpa-dev-verify` 均已删除；保留 `/root/build-v819/repo`（源锚）与 `/root/work/CLIProxyAPI-v819-fork{,.xz}`（构建产物）。
