@@ -106,3 +106,15 @@
   - daily-cap/sig-iso **未提交**：前者泛化成通用 PR 会暴露多账号运营姿态（用户未裁决则不动）；后者上游已以 #7846 实现覆盖（见下）。
 - **残留叠层审计结论**（为下代摘除做预备，本代不动生产）：sig-iso 残留（`antigravity_signature_auth_isolation.go` 229 行 + 3 调用点 + 响应侧索引）与上游 v8.1.9 scope 制签名归属机制触发条件现已一致（都只在跨账号 failover 生效），上游 failover-scrub 测试在纯净树上即通过，覆盖含"未注册外来源签名"情形。**下代摘除候选确认**；摘除清单=该文件+隔离调用点+响应侧录制器+我方审计测试（81 行），验收=全量测试+上游 scrub 测试+五发探针。envelope-effort 适配层与 daily-cap 无上游对应物，保留。
 - **清理**：WSL `/root/work/pristine-verify`（pristine 验证 worktree）、`/root/work/dev-verify`（dev 对照克隆）、scratch 文件、Windows 侧 `%TEMP%/cpa-dev-verify` 均已删除；保留 `/root/build-v819/repo`（源锚）与 `/root/work/CLIProxyAPI-v819-fork{,.xz}`（构建产物）。
+
+## sig-iso 残留摘除（同日第二次换芯，2026-12-01T11:08Z）
+
+- **先决实验**：构建"去 sig-iso 变异树"与 pristine 基线双跑全量对照——失败集差 ±2 全为已知 flake 家族（403-fallback E2E / home / conductor 时序）；曾疑似"叠层修复"的 7 个 credits-fallback/replay 测试在含 sig-iso 的树上同跑也全红（48 失败同族）→ 确认其为运行间 flake 而非叠层收益，**摘除零确定性回归**。
+- **换芯**：`v8.1.9-daily-cap-sigiso`（`b3006507`/binary `a8ae84ec`）→ `v8.1.9-daily-cap`（`c9128885`/binary `8ec70a23`，Commit 串 `60cd74bd+daily-cap`，overlays 标签 `daily-cap`）。
+  `DRY_RUN_OK` → `DRAIN_OK` → `READINESS_OK`（首试即绿）→ `AUTH_TOKEN_REFRESHED_SAFE` → `LANE_STATE_DELTA=none` → **`SWAP_OK 2026-12-01T11:08:32Z`**，
+  备份 `/opt/cliproxyapi/backups/20261201T110827.781267627Z-swap-v819sigiso-to-v819dc`。
+- **验收**：五发探针 **5/5**（含 `gpt-6.1-sol` 200 SOL_OK——上游过载窗已过）；canary **0.9956**（四代同值）；doctor **`OBSERVE_OK`**（`runtime_binary_hash=MATCH`、封号信号 7d=0、`cn:0.21.41`）。
+- repin：`scripts/remote/fork-binary.sha256` → `8ec70a23`（已推）。
+- **构建仓事故留档**：摘除提交一度打在分离 HEAD 上成为孤儿（`201a83d`），首个 binary 从含 sig-iso 的树上误建（commit 串错标）——靠 state 复查当场截获，经 reflog 恢复后重建；教训=跨调用 detached checkout 后必须核对 HEAD 归属再 commit。
+- **最终叠层面**：daily-cap（94 行）+ envelope-effort 适配层（106 行）+ config 钉扎，diff 面较 v8.1.9 切入时缩 ~40%。
+- **WSL 代理根因修复**：`.wslconfig` 已切 mirrored 网络但 WSL git 全局 config 仍钉 NAT 时代化石 `http.proxy=172.19.32.1:10801`（git config 优先于 env，10801 端口已无监听）→ 改指 `127.0.0.1:10809`，`git ls-remote` 验证通。
