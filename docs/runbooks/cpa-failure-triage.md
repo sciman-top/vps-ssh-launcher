@@ -712,6 +712,21 @@ docker logs cli-proxy-api --since 30m 2>&1 | grep -iE 'server_is_overloaded|usag
    capacity 与 completed 长时段交替（整夜 190 completed 夹 capacity 小时簇）=
    波动窗而非故障，勿开工单勿调参。
 
+   ⑤**续发形态：404 `rs_resp_… not found / Items are not persisted when
+   `store` is set to false`**（2026-12-01 实证）。ChatGPT desktop/Codex 走
+   OAuth lane 请求带 `store=false`（不在上游持久化 item）。capacity 断流后
+   客户端自动重连（"正在重新连接 n/5"）会把上一轮 reasoning item 引用
+   （`rs_resp_…`）原样带回，上游未存该 item 即回 404。判读要点：
+   - 它是 capacity 断流的**续发症状，不是第二个故障**。网关容器日志
+     （`docker logs cli-proxy-api`）grep `not persisted|rs_resp` 零命中 =
+     网关侧无责；不要为它动网关配置。
+   - 正确处置：让用户**开新对话或手动重发一轮**（新请求不带旧 item 引用）
+     即恢复；与已记录的跨车道续发 rustponsesapi `invalid_id`（rs_A:rs_B）
+     同属 Codex Desktop 重放缺陷族（openai/codex #57633、#52052，
+     见 codex-desktop-gateway-attach.md 坑位 6）。
+   - 若**新会话首个请求也立刻 404**，才升级为网关侧排查（forward dedup
+     对 item id 的重放路径），并按第 7 节投影闭环留证。
+
 ## 7. 变更与投影闭环（runbook 重投影）
 
 改**路由清单 / guardrail / admission 参数**时的固定顺序：
