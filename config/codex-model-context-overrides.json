@@ -78,6 +78,12 @@
       "context_window": 272000,
       "max_context_window": 272000,
       "auto_compact_token_limit": 244800
+    },
+    {
+      "slug": "codex-auto-review",
+      "context_window": 272000,
+      "max_context_window": 272000,
+      "auto_compact_token_limit": 244800
     }
   ]
 }

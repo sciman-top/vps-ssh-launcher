@@ -166,6 +166,23 @@ experimental context management."）+「模型管理」实例自管目录后，�
   官方目录中 gpt 族 `context_window` 为 272000/500000（默认工作窗口），
   `max_context_window` 标称 872000。
 
+### 2026-12-02 gpt-6-astra / codex-auto-review 872000 漂移修复
+
+- **现象**：14 款目录中仅 `gpt-6-astra` 与 `codex-auto-review` 的
+  `max_context_window=872000`（gpt 族内置模板默认值），`context_window` 与
+  `auto_compact_token_limit`（244800）均与契约一致，属钳制上限漂移、非行为性。
+- **根因**：编辑器（`.cockpit-experimental-model-catalog-config.json` models 数组）
+  缺这两行——11-28 修复轮重写编辑器时 `gpt-6-astra` 行丢失（migration 标记
+  `add-gpt-6-astra-model` 仍在，标记存在≠行存在），`codex-auto-review` 从未入列；
+  生成器对编辑器外的模型按内置模板生成，`max_context_window` 回落 872000。
+- **修复链**：Cockpit 退出 → 编辑器补两行（272000/244800）→ 契约补
+  `codex-auto-review` 行（272000/272000/244800，客户端内置审查槽，非 CPA 在役）
+  → `cockpit_model_catalog_context.py --apply`（editor_changed=0 /
+  catalog_changed=2）→ `verify-codex-model-context.ps1` 14/14 PASS → 重启
+  Cockpit 后复验仍 PASS（启动期重建未复活漂移）。
+- **教训**：重写编辑器后核对 `EDITOR_MODEL_COUNT` 与契约行数是否一致，不能只
+  核对已有行的字段值；缺失行只会以默认模板值的形式复活。
+
 ### gpt-6.1-terra 上下文定案（2026-10-27）
 
 **采纳窗口为 272000，日常自动压缩阈值自 2026-11-19 起由 244800 收紧为 200000。** 272000 用于 OAuth 线路的硬容量兼容，200000 预留单轮长工具输出余量并降低 200K+ 区间首字延迟。
