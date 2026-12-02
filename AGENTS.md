@@ -36,4 +36,4 @@
 ## D. Git 与回滚
 - rollback：本节即回滚入口；本地只撤本次切片，远端写入按变更前备份与反向脚本恢复，Git 回滚不能代替远端恢复。
 - Git baseline=`main`; upstream=`origin/main`; closeout=`proportional_focused_or_full`。
-- 双机同步遵守 `status -> fetch -> review -> integrate -> work -> verify -> commit -> fetch -> review -> integrate -> final verify -> push -> post-push status`，冲突停下保留两侧改动，禁止 force push。
+- 双机同步流程：`status -> fetch -> review -> integrate -> work -> focused verify -> commit -> fetch -> review -> integrate -> final verify -> push -> post-push fetch/status`；冲突停下保留两侧改动，禁止 force push。
