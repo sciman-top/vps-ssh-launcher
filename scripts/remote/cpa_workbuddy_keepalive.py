@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""Low-frequency, near-expiry WorkBuddy CN OAuth token keepalive.
+
+Keeps ``plugins.configs.workbuddy-provider.token_keepalive`` disabled (avoiding
+the plugin's 6x/day full-pool refresh sweeps) while preventing 28/30-day
+access-token expirations by refreshing only active CN accounts whose
+accessToken is within ``--lead-days`` of expiry (or already expired while its
+refreshToken is still valid).
+
+Safety invariants:
+- Read-only by default (dry-run); ``--apply`` is required for network calls.
+- Serializes on the fleet lock ``/run/vps-ssh-launcher-maintenance.lock``
+  (non-blocking: exits 75 when busy).
+- Loopback-only management endpoint; reads ``/root/.cpa-management-key`` (0600,
+  non-symlink) into memory without logging secrets, tokens, nicknames, or UIDs.
+- Single-shot per due account with inter-account delay, bounded per-run cap,
+  and zero automatic retries (fail-closed on error or 12153 session-dead).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import json
+import os
+import stat
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+DEFAULT_AUTH_DIR = "/opt/cliproxyapi/auth"
+DEFAULT_MANAGEMENT_KEY_FILE = "/root/.cpa-management-key"
+DEFAULT_MANAGEMENT_URL = "http://127.0.0.1:8317"
+DEFAULT_LOCK_FILE = "/run/vps-ssh-launcher-maintenance.lock"
+DEFAULT_LEAD_DAYS = 10
+DEFAULT_MAX_PER_RUN = 4
+DEFAULT_DELAY_SECONDS = 5.0
+DEFAULT_TIMEOUT_SECONDS = 30.0
+EXIT_LOCK_BUSY = 75
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_DEAD_SESSION_MARKERS = ("session dead", "12153")
+
+
+@dataclass(frozen=True)
+class AccountAssessment:
+    filename: str
+    short_id: str
+    decision: str  # due | skip
+    reason: str
+    access_exp: float | None = None
+    refresh_exp: float | None = None
+    remaining_seconds: int | None = None
+
+
+def _utc_iso(ts: float | None) -> str:
+    if ts is None:
+        return "unknown"
+    return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def _parse_timestamp(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if value <= 0:
+            return None
+        return float(value) / 1000.0 if value > 1e12 else float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return _parse_timestamp(int(text))
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    return None
+
+
+def jwt_exp_timestamp(token: Any) -> float | None:
+    """Decode only the unverified JWT ``exp`` numeric claim; never return claims."""
+    if not isinstance(token, str) or token.count(".") < 2:
+        return None
+    payload_segment = token.split(".")[1]
+    if not payload_segment:
+        return None
+    padded = payload_segment + "=" * ((4 - len(payload_segment) % 4) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        claims = json.loads(decoded.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(claims, dict):
+        return None
+    return _parse_timestamp(claims.get("exp"))
+
+
+def assess_auth_file(
+    path: Path,
+    now_ts: float,
+    lead_seconds: int,
+) -> AccountAssessment:
+    """Classify one ``workbuddy-*.json`` file without leaking secret material."""
+    name = path.name
+    short_id = name[:18]
+    if not (name.startswith("workbuddy-") and name.endswith(".json")):
+        return AccountAssessment(name, short_id, "skip", "non_workbuddy_cn_file")
+    try:
+        raw = path.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+    except Exception:
+        return AccountAssessment(name, short_id, "skip", "invalid_json")
+    if not isinstance(doc, dict):
+        return AccountAssessment(name, short_id, "skip", "invalid_json")
+    if doc.get("disabled") is True:
+        return AccountAssessment(name, short_id, "skip", "disabled")
+    note = str(doc.get("note") or "").lower()
+    if any(marker in note for marker in _DEAD_SESSION_MARKERS):
+        return AccountAssessment(name, short_id, "skip", "session_dead_marked")
+
+    auth = doc.get("auth")
+    if not isinstance(auth, dict):
+        return AccountAssessment(name, short_id, "skip", "missing_auth_section")
+
+    refresh_token = auth.get("refreshToken") or auth.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token.strip():
+        return AccountAssessment(name, short_id, "skip", "missing_refresh_token")
+
+    refresh_exp = jwt_exp_timestamp(refresh_token)
+    if refresh_exp is not None and refresh_exp <= now_ts:
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "refresh_token_expired",
+            refresh_exp=refresh_exp,
+        )
+
+    access_token = auth.get("accessToken") or auth.get("access_token")
+    access_exp = jwt_exp_timestamp(access_token)
+    if access_exp is None:
+        access_exp = _parse_timestamp(auth.get("expiresAt") or auth.get("expires_at"))
+    if access_exp is None:
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "unknown_access_expiry",
+            refresh_exp=refresh_exp,
+        )
+
+    remaining = int(access_exp - now_ts)
+    if remaining > lead_seconds:
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "fresh",
+            access_exp=access_exp,
+            refresh_exp=refresh_exp,
+            remaining_seconds=remaining,
+        )
+
+    reason = "expired_access_token" if remaining <= 0 else "within_lead_window"
+    return AccountAssessment(
+        name,
+        short_id,
+        "due",
+        reason,
+        access_exp=access_exp,
+        refresh_exp=refresh_exp,
+        remaining_seconds=remaining,
+    )
+
+
+def scan_workbuddy_auths(
+    auth_dir: Path,
+    now_ts: float,
+    lead_days: int,
+) -> list[AccountAssessment]:
+    """Scan CN WorkBuddy auth files and return deterministic assessments."""
+    lead_seconds = max(0, lead_days) * 86400
+    assessments = [
+        assess_auth_file(path, now_ts, lead_seconds)
+        for path in sorted(auth_dir.glob("workbuddy-*.json"))
+        if path.is_file() and not path.is_symlink()
+    ]
+    return assessments
+
+
+def select_due_accounts(
+    assessments: list[AccountAssessment],
+    max_per_run: int,
+) -> tuple[list[AccountAssessment], list[AccountAssessment]]:
+    """Order due accounts earliest-expiring first and split by ``max_per_run``."""
+    due = sorted(
+        (item for item in assessments if item.decision == "due"),
+        key=lambda item: (
+            item.remaining_seconds if item.remaining_seconds is not None else 0,
+            item.filename,
+        ),
+    )
+    cap = max(1, max_per_run)
+    return due[:cap], due[cap:]
+
+
+def validate_loopback_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme != "http" or parsed.hostname not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            "management URL must be loopback http://127.0.0.1|::1|localhost"
+        )
+    return url.strip().rstrip("/")
+
+
+def read_management_key(path: Path) -> str:
+    """Read a root-only 0600 non-symlink management key file."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ValueError("management key path must be a regular non-symlink file")
+    if os.name != "nt" and (stat.S_IMODE(info.st_mode) & 0o077) != 0:
+        raise ValueError("management key file must not be group/world readable")
+    key = path.read_text(encoding="utf-8").strip()
+    if not key:
+        raise ValueError("management key file is empty")
+    return key
+
+
+def _loopback_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def default_mgmt_request(
+    base_url: str,
+    key: str,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None,
+    timeout: float,
+) -> tuple[int, Any]:
+    validated = validate_loopback_url(base_url)
+    payload = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "X-Management-Key": key,
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(
+        validated + path,
+        data=payload,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with _loopback_opener().open(req, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+            return resp.status, json.loads(text) if text.strip() else {}
+    except urllib.error.HTTPError as exc:
+        return exc.code, {"http_error": exc.code}
+
+
+def _acquire_fleet_lock(lock_path: Path) -> Any:
+    if os.name == "nt":
+        return None
+    import fcntl
+
+    fcntl_mod: Any = fcntl
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(lock_path), flags, 0o600)
+    try:
+        fcntl_mod.flock(fd, fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    except Exception:
+        os.close(fd)
+        raise
+    return (fd, fcntl_mod)
+
+
+def _release_fleet_lock(lock_handle: Any) -> None:
+    if not lock_handle or not isinstance(lock_handle, tuple):
+        return
+    fd, fcntl = lock_handle
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def run_keepalive(
+    *,
+    auth_dir: Path,
+    management_key_file: Path,
+    management_url: str,
+    lead_days: int,
+    max_per_run: int,
+    delay_seconds: float,
+    timeout_seconds: float,
+    apply: bool,
+    now_ts: float | None = None,
+    mgmt_request: Callable[
+        [str, str, str, str, dict[str, Any] | None, float], tuple[int, Any]
+    ] = default_mgmt_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    emit: Callable[[str], None] = print,
+) -> int:
+    current_ts = time.time() if now_ts is None else now_ts
+    mode = "apply" if apply else "dry-run"
+    assessments = scan_workbuddy_auths(auth_dir, current_ts, lead_days)
+    selected, deferred = select_due_accounts(assessments, max_per_run)
+
+    emit(
+        f"WORKBUDDY_KEEPALIVE_SCAN ts={_utc_iso(current_ts)} mode={mode} "
+        f"scanned={len(assessments)} due={len(selected) + len(deferred)} "
+        f"selected={len(selected)} deferred={len(deferred)} lead_days={lead_days}"
+    )
+    for item in assessments:
+        rem_days = (
+            f"{item.remaining_seconds / 86400.0:.1f}d"
+            if item.remaining_seconds is not None
+            else "na"
+        )
+        emit(
+            f"ACCOUNT id={item.short_id} decision={item.decision} "
+            f"reason={item.reason} remaining={rem_days} "
+            f"access_exp={_utc_iso(item.access_exp)} "
+            f"refresh_exp={_utc_iso(item.refresh_exp)}"
+        )
+
+    if not selected:
+        emit("WORKBUDDY_KEEPALIVE_RESULT status=noop refreshed=0 failed=0")
+        return 0
+    if not apply:
+        emit(
+            f"WORKBUDDY_KEEPALIVE_RESULT status=dry_run_due due={len(selected)} "
+            f"deferred={len(deferred)}"
+        )
+        return 0
+
+    validated_url = validate_loopback_url(management_url)
+    key = read_management_key(management_key_file)
+    list_status, list_body = mgmt_request(
+        validated_url, key, "GET", "/v0/management/auth-files", None, timeout_seconds
+    )
+    if list_status != 200 or not isinstance(list_body, (dict, list)):
+        emit(f"WORKBUDDY_KEEPALIVE_ERROR stage=auth_files http={list_status}")
+        return 1
+
+    entries = (
+        list_body.get("files") or list_body.get("auth_files") or []
+        if isinstance(list_body, dict)
+        else list_body
+    )
+    index_by_name: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        fname = str(entry.get("name") or entry.get("id") or "")
+        auth_idx = str(entry.get("auth_index") or "").strip()
+        if fname and auth_idx:
+            index_by_name[fname] = auth_idx
+
+    refreshed = 0
+    failed = 0
+    for idx, item in enumerate(selected):
+        if idx > 0 and delay_seconds > 0:
+            sleep_fn(delay_seconds)
+        auth_index = index_by_name.get(item.filename)
+        if not auth_index:
+            failed += 1
+            emit(f"REFRESH id={item.short_id} status=failed reason=missing_auth_index")
+            continue
+        code, resp = mgmt_request(
+            validated_url,
+            key,
+            "POST",
+            "/v0/management/plugins/workbuddy-provider/keepalive",
+            {"auth_index": auth_index},
+            timeout_seconds,
+        )
+        row_status = "unknown"
+        if code == 200 and isinstance(resp, dict):
+            rows = resp.get("results")
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                row_status = str(rows[0].get("status") or "unknown")
+        if code == 200 and row_status == "refreshed":
+            refreshed += 1
+            emit(f"REFRESH id={item.short_id} http={code} status=refreshed")
+        else:
+            failed += 1
+            emit(
+                f"REFRESH id={item.short_id} http={code} status={row_status} retry=none"
+            )
+
+    overall = "ok" if failed == 0 else "partial_or_failed"
+    emit(
+        f"WORKBUDDY_KEEPALIVE_RESULT status={overall} "
+        f"refreshed={refreshed} failed={failed} deferred={len(deferred)}"
+    )
+    return 0 if failed == 0 else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Near-expiry, low-frequency WorkBuddy CN OAuth token keepalive."
+    )
+    parser.add_argument("--auth-dir", default=DEFAULT_AUTH_DIR)
+    parser.add_argument("--management-key-file", default=DEFAULT_MANAGEMENT_KEY_FILE)
+    parser.add_argument("--management-url", default=DEFAULT_MANAGEMENT_URL)
+    parser.add_argument("--lock-file", default=DEFAULT_LOCK_FILE)
+    parser.add_argument("--lead-days", type=int, default=DEFAULT_LEAD_DAYS)
+    parser.add_argument("--max-per-run", type=int, default=DEFAULT_MAX_PER_RUN)
+    parser.add_argument("--delay-seconds", type=float, default=DEFAULT_DELAY_SECONDS)
+    parser.add_argument(
+        "--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Execute single-shot refresh calls via loopback management API.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    lock_handle: Any = None
+    if args.apply:
+        lock_handle = _acquire_fleet_lock(Path(args.lock_file))
+        if lock_handle is False:
+            print("WORKBUDDY_KEEPALIVE_LOCK_BUSY")
+            return EXIT_LOCK_BUSY
+    try:
+        return run_keepalive(
+            auth_dir=Path(args.auth_dir),
+            management_key_file=Path(args.management_key_file),
+            management_url=args.management_url,
+            lead_days=args.lead_days,
+            max_per_run=args.max_per_run,
+            delay_seconds=args.delay_seconds,
+            timeout_seconds=args.timeout_seconds,
+            apply=args.apply,
+        )
+    except Exception as exc:
+        print(f"WORKBUDDY_KEEPALIVE_ERROR class={type(exc).__name__}")
+        return 1
+    finally:
+        _release_fleet_lock(lock_handle)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
