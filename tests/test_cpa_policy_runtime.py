@@ -778,12 +778,12 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         )
         config = self._valid_cpa_policy_config(policy)
         self.assertEqual(policy["validate_config"](config), [])
-        # The list is the reviewed fingerprint-breaking set: shrinking,
-        # growing, or replacing it silently re-opens the masked-429 content
-        # filter (or obfuscates more than reviewed) on the antigravity lane.
+        # Zero-width sensitive-words is retired and pinned empty: re-enabling
+        # any word re-introduces U+200B zero-width injection into system
+        # instructions without clearing the post-11-17 WAF.
         for bad in (
-            [],
             ["gpt"],
+            ["gpt", "openai", "codex"],
             ["gpt", "openai", "codex", "claude"],
             ["openai", "gpt"],
             "gpt",

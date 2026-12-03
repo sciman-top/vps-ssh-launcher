@@ -167,18 +167,12 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # WorkBuddy INTL alias. The retired gpt-reserve key stays out of it. The
     # bare name stays in codex_api_key_exclusions as a tombstone so API-key
     # channels cannot claim it, and gpt-5.6-luna is served under its own name again.
-    # Retain the existing compatibility setting while this OAuth route remains
-    # in use (CLIProxyAPI#5848). Payload-sensitive 429s were observed; the
-    # upstream mechanism and any effect on account risk are unproven. This
-    # rewrite is not a ban-prevention control; retire it with API migration.
-    # "codex" joined 2026-11-18: the upstream WAF escalation trips on the bare
-    # "Codex" literal alone in the system instruction (desktop-shaped verbatim
-    # replay 429 fast-fail vs word-replaced replay 200, single-variable pair).
-    ("oauth", "providers", "antigravity", "sensitive-words"): [
-        "gpt",
-        "openai",
-        "codex",
-    ],
+    # 2026-12-03: retired zero-width `sensitive-words` (stopped clearing the
+    # Antigravity WAF on 2026-11-17 and injects U+200B zero-width chars that
+    # perturb prompt-cache prefixes). Pinned empty so management-UI writes
+    # cannot re-introduce zero-width obfuscation; `sensitive-patterns-replace`
+    # and `sensitive-words-replace` remain the active systemInstruction layer.
+    ("oauth", "providers", "antigravity", "sensitive-words"): [],
     # Reviewed 2026-11-25. Antigravity's content filter returns the bare 429
     # for agent identity literals in the system instruction (CLIProxyAPI #7553,
     # #5751); zero-width `sensitive-words` stopped clearing it on 2026-11-17

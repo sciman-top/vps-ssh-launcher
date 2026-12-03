@@ -376,7 +376,7 @@ class ScriptValidationMixin:
                                 "idle-conn-timeout": "30s",
                                 "max-idle-conns-per-host": 2,
                             },
-                            "sensitive-words": ["gpt", "openai", "codex"],
+                            "sensitive-words": [],
                             "sensitive-words-replace": {
                                 "chatgpt": "chatservice",
                                 "openai": "vendor",

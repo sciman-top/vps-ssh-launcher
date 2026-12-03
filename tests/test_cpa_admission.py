@@ -5641,8 +5641,8 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
         "/v1/responses", responses_top, "antigravity-oauth"
     )
     parsed_agy_top = json.loads(normalized_agy_top)
-    assert stats_agy_top == {"user_parts": 1}
-    assert parsed_agy_top["instructions"].startswith("You are Claude Code")
+    assert stats_agy_top == {"system_parts": 1, "user_parts": 1}
+    assert parsed_agy_top["instructions"] == "You are a coding assistant."
     assert (
         parsed_agy_top["input"] == "You are a coding assistant, an interactive agent."
     )
@@ -5774,11 +5774,42 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
         "Content-Type": "application/json",
     }
 
-    # Other lanes keep caller User-Agent / SDK headers (except Accept-Encoding).
+    # Non-native coding-plan lanes strip foreign SDK / client fingerprint
+    # headers while keeping protocol headers (anthropic-version).
     filtered_wb = filter_headers(foreign_raw, "workbuddy-oauth")
-    assert filtered_wb["User-Agent"] == "claude-cli/2.1.321 (external, cli)"
     assert filtered_wb["anthropic-version"] == "2023-06-01"
+    assert "User-Agent" not in filtered_wb
+    assert "Originator" not in filtered_wb
+    assert "anthropic-beta" not in filtered_wb
+    assert "x-claude-code-session-id" not in filtered_wb
+    assert "x-stainless-lang" not in filtered_wb
+    assert "x-zcode-session" not in filtered_wb
     assert "Accept-Encoding" not in filtered_wb
+
+    # Native Antigravity headers survive on antigravity-oauth while foreign
+    # client headers are stripped.
+    ag_native = {
+        **foreign_raw,
+        "User-Agent": "antigravity/1.0",
+        "Originator": "antigravity",
+        "x-codex-window-id": "win-1",
+    }
+    filtered_ag = filter_headers(ag_native, "antigravity-oauth")
+    assert filtered_ag["User-Agent"] == "antigravity/1.0"
+    assert filtered_ag["Originator"] == "antigravity"
+    assert filtered_ag["anthropic-version"] == "2023-06-01"
+    assert "anthropic-beta" not in filtered_ag
+    assert "x-claude-code-session-id" not in filtered_ag
+    assert "x-stainless-lang" not in filtered_ag
+    assert "x-zcode-session" not in filtered_ag
+    assert "x-codex-window-id" not in filtered_ag
+
+    # Native Claude lane preserves all Claude / Anthropic headers (except Accept-Encoding).
+    filtered_claude = filter_headers(foreign_raw, "claude-oauth")
+    assert filtered_claude["User-Agent"] == "claude-cli/2.1.321 (external, cli)"
+    assert filtered_claude["anthropic-beta"] == "claude-code-20250219,oauth-2025-04-20"
+    assert filtered_claude["x-claude-code-session-id"] == "sess-1"
+    assert "Accept-Encoding" not in filtered_claude
 
     # Official Codex Desktop / CLI headers pass through verbatim on chatgpt-oauth
     # without injecting X-OpenAI-Internal-Codex-Responses-Lite (which requires

@@ -1827,7 +1827,10 @@ if not isinstance(oauth_providers_after, dict):
 antigravity_provider_after = oauth_providers_after.setdefault("antigravity", {})
 if not isinstance(antigravity_provider_after, dict):
     raise SystemExit("REFUSE oauth.providers.antigravity must be a mapping")
-antigravity_provider_after["sensitive-words"] = ["gpt", "openai", "codex"]
+# Zero-width `sensitive-words` stopped clearing the WAF on 2026-11-17 and
+# injects U+200B chars that perturb prefix caches; pin empty and rely on
+# `sensitive-patterns-replace` + `sensitive-words-replace` below.
+antigravity_provider_after["sensitive-words"] = []
 # v8.0.72+ ToS pool pause (upstream #7515). CPA treats an absent key as this
 # default, so writing it changes no runtime behaviour; it makes the declared
 # ban-response posture explicit in the file cpa_policy.py pins and the doctor

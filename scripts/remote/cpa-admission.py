@@ -71,10 +71,42 @@ _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
     "x-stainless-",
     "x-zcode-",
 )
+_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES = (
+    "x-claude-",
+    "x-stainless-",
+)
+_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES = (
+    "x-codex-",
+    "x-openai-internal-",
+)
+_FOREIGN_AGENT_HEADER_TOKENS = (
+    "claude-cli",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "zcode",
+    "opencode",
+    "curl/",
+    "python-httpx",
+    "undici",
+)
 
 
 def _is_official_codex_header_value(value: str) -> bool:
     return "codex" in value.lower()
+
+
+def _is_official_antigravity_header_value(value: str) -> bool:
+    return "antigravity" in value.lower()
+
+
+def _is_official_zcode_header_value(value: str) -> bool:
+    return "zcode" in value.lower()
+
+
+def _is_foreign_agent_header_value(value: str) -> bool:
+    lowered = value.lower()
+    return any(token in lowered for token in _FOREIGN_AGENT_HEADER_TOKENS)
 
 
 _CHATGPT_OAUTH_AUXILIARY_MODELS = frozenset({"gpt-6-luna"})
@@ -93,6 +125,11 @@ def filter_upstream_request_headers(
     SDK headers on that lane so CPA falls back to its built-in Codex defaults
     instead of leaking foreign agent identities (`claude-cli`, `antigravity`,
     `curl`, `python-httpx`, `undici`) to `chatgpt.com/backend-api/codex`.
+
+    Non-native coding-plan / OAuth lanes (`antigravity-oauth`,
+    `workbuddy-oauth`, `workbuddy-intl-oauth`, `zcode-start-plan`) likewise
+    strip foreign SDK/client fingerprint headers while preserving protocol
+    headers (`anthropic-version`) and each lane's own native headers.
     """
     headers: dict[str, str] = {}
     for key, value in raw_headers.items():
@@ -111,6 +148,45 @@ def filter_upstream_request_headers(
                 "user-agent",
                 "originator",
             } and not _is_official_codex_header_value(value):
+                continue
+        elif lane_name == "antigravity-oauth":
+            if (
+                lower == "anthropic-beta"
+                or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith("x-zcode-")
+            ):
+                continue
+            if lower in {
+                "user-agent",
+                "originator",
+            } and not _is_official_antigravity_header_value(value):
+                continue
+        elif lane_name in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
+            if (
+                lower == "anthropic-beta"
+                or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith("x-zcode-")
+            ):
+                continue
+            if lower in {
+                "user-agent",
+                "originator",
+            } and _is_foreign_agent_header_value(value):
+                continue
+        elif lane_name == "zcode-start-plan":
+            if (
+                lower == "anthropic-beta"
+                or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+            ):
+                continue
+            if (
+                lower in {"user-agent", "originator"}
+                and not _is_official_zcode_header_value(value)
+                and _is_foreign_agent_header_value(value)
+            ):
                 continue
         headers[key] = value
     return headers
@@ -3706,14 +3782,32 @@ _CLAUDE_BILLING_HEADER_LINE = re.compile(
     r"(?m)^[ \t]*x-anthropic-billing-header:\s*cc_version=[^\r\n]*(?:\r?\n)?",
     re.IGNORECASE,
 )
+# Preprocessing invariants before fingerprint matching:
+# 1) Strip zero-width / invisible format chars so obfuscated tokens cannot
+#    evade anchored identity rules.
+# 2) Normalize non-ASCII horizontal whitespace to plain ASCII space.
+_ZERO_WIDTH_INVISIBLE_CHARS = re.compile(r"[\u200b-\u200d\u2060\ufeff\u00ad]+")
+_NON_ASCII_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+# Empty metadata tag shells left behind after stripping billing/attribution
+# lines; never touches non-empty tags or arbitrary user HTML/XML.
+_EMPTY_METADATA_TAG_SHELL = re.compile(
+    r"<(system-reminder|billing-header|claude-code-attribution)>[ \t\r\n]*</\1>[ \t]*(?:\r?\n)?",
+    re.IGNORECASE,
+)
 _ANTIGRAVITY_HANDOFF_PREAMBLE = "another language model started to solve this problem"
 # Lane -> message roles whose text gets the identity sentence rewritten.
 _AGENT_IDENTITY_TEXT_ROLES = {
-    "antigravity-oauth": frozenset({"developer", "user"}),
+    "antigravity-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-intl-oauth": frozenset({"system", "developer", "user"}),
     "zcode-start-plan": frozenset({"system", "developer", "user"}),
 }
+
+
+def preprocess_sanitize_text(text: str) -> str:
+    """Strip zero-width/invisible chars and normalize non-ASCII spaces."""
+    text = _ZERO_WIDTH_INVISIBLE_CHARS.sub("", text)
+    return _NON_ASCII_SPACES.sub(" ", text)
 
 
 def _as_matched_case(matched: str, target: str) -> str:
@@ -3725,6 +3819,7 @@ def _as_matched_case(matched: str, target: str) -> str:
 
 
 def neutralize_agent_identity_sentences(text: str) -> str:
+    text = preprocess_sanitize_text(text)
     for pattern, replacement in AGENT_IDENTITY_SENTENCES:
         text = pattern.sub(
             lambda match, target=replacement: _as_matched_case(match.group(0), target),
@@ -3734,7 +3829,9 @@ def neutralize_agent_identity_sentences(text: str) -> str:
 
 
 def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
+    text = preprocess_sanitize_text(text)
     text = _CLAUDE_BILLING_HEADER_LINE.sub("", text)
+    text = _EMPTY_METADATA_TAG_SHELL.sub("", text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         for pattern, replacement in _ANTIGRAVITY_SELF_INTRO_SENTENCES:
             text = pattern.sub(
@@ -3790,7 +3887,8 @@ def neutralize_agent_identity_text(
                     original_text = part["text"]
                     updated_text = swap(original_text, role)
                     part["text"] = updated_text
-                    if original_text and updated_text == "":
+                    if original_text and updated_text.strip() == "":
+                        part["text"] = ""
                         dropped_last_part = part
                         continue
                 kept_parts.append(part)
