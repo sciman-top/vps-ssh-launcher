@@ -75,6 +75,13 @@ _NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES = (
     "x-claude-",
     "x-stainless-",
 )
+_NON_CLAUDE_EXACT_FINGERPRINT_HEADERS = frozenset(
+    {
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
+    }
+)
 _NON_CODEX_CROSS_ECOSYSTEM_PREFIXES = (
     "x-codex-",
     "x-openai-internal-",
@@ -142,7 +149,9 @@ def filter_upstream_request_headers(
         ):
             continue
         if lane_name == "chatgpt-oauth":
-            if lower.startswith(_CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES):
+            if lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS or lower.startswith(
+                _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES
+            ):
                 continue
             if lower in {
                 "user-agent",
@@ -151,7 +160,7 @@ def filter_upstream_request_headers(
                 continue
         elif lane_name == "antigravity-oauth":
             if (
-                lower == "anthropic-beta"
+                lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith("x-zcode-")
@@ -164,7 +173,7 @@ def filter_upstream_request_headers(
                 continue
         elif lane_name in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
             if (
-                lower == "anthropic-beta"
+                lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith("x-zcode-")
@@ -177,7 +186,7 @@ def filter_upstream_request_headers(
                 continue
         elif lane_name == "zcode-start-plan":
             if (
-                lower == "anthropic-beta"
+                lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
             ):

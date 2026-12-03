@@ -180,9 +180,17 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
 }
 
 _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
-    "chatgpt-oauth": ("anthropic-", "x-claude-", "x-stainless-", "x-zcode-"),
+    "chatgpt-oauth": (
+        "anthropic-",
+        "x-claude-",
+        "x-stainless-",
+        "x-zcode-",
+        "x-app",
+    ),
     "antigravity-oauth": (
         "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
         "x-claude-",
         "x-stainless-",
         "x-zcode-",
@@ -191,6 +199,8 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "workbuddy-oauth": (
         "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
         "x-claude-",
         "x-stainless-",
         "x-zcode-",
@@ -199,6 +209,8 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "workbuddy-intl-oauth": (
         "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
         "x-claude-",
         "x-stainless-",
         "x-zcode-",
@@ -207,6 +219,8 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "zcode-start-plan": (
         "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
         "x-claude-",
         "x-stainless-",
         "x-codex-",
