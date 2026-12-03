@@ -104,6 +104,10 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
             ),
         ),
         (
+            "codex_second_identity_line",
+            re.compile(r"\bas codex, you are\b", re.IGNORECASE),
+        ),
+        (
             "deepseek_harness_phrase",
             re.compile(r"\bdeepseek harness\b", re.IGNORECASE),
         ),

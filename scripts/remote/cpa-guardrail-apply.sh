@@ -1842,7 +1842,7 @@ if not isinstance(antigravity_provider_after, dict):
     raise SystemExit("REFUSE oauth.providers.antigravity must be a mapping")
 # Zero-width `sensitive-words` stopped clearing the WAF on 2026-11-17 and
 # injects U+200B chars that perturb prefix caches; pin empty and rely on
-# `sensitive-patterns-replace` + `sensitive-words-replace` below.
+# `sensitive-patterns-replace` below.
 antigravity_provider_after["sensitive-words"] = []
 # v8.0.72+ ToS pool pause (upstream #7515). CPA treats an absent key as this
 # default, so writing it changes no runtime behaviour; it makes the declared
@@ -1898,6 +1898,14 @@ antigravity_provider_after["sensitive-patterns-replace"] = [
             r"(?:\s*(?:the )?codex cli is an open[- ]source project led by openai\.)?"
         ),
         "replacement": "You are a coding agent.",
+    },
+    # Second identity line of the official Codex base prompt ("As Codex, you
+    # are ..."); an agent identity literal (CLIProxyAPI #7553, #5751) that only
+    # the emptied word table used to mask. Must stay identical to cpa_policy.py
+    # (exact-match gate).
+    {
+        "pattern": r"(?i)\bas codex, you are\b",
+        "replacement": "As a coding assistant, you are",
     },
 ]
 oauth_exclusions = oauth_block_after.get("excluded-models")

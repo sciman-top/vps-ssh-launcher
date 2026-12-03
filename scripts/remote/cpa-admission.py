@@ -3782,6 +3782,21 @@ _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
         "You are a coding assistant",
     ),
 )
+# The official Codex base prompt names the agent twice. AGENT_IDENTITY_SENTENCES
+# covers the opening line; the second one ("As Codex, you are ..."; the predicate
+# wording differs per prompt generation) was masked only by the Antigravity
+# whole-word table until that table was emptied on 2026-12-03. It also appears
+# verbatim in developer items that restate the base prompt and can recur in
+# handoff summaries, roles the CPA systemInstruction rules cannot reach once the
+# translator demotes them into user content. Scoped to `antigravity-oauth`: the
+# WorkBuddy and start-plan lanes have carried this line unchanged in natural
+# traffic since 2026-11-21.
+_ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES = (
+    (
+        re.compile(r"\bas codex, you are\b", re.IGNORECASE),
+        "As a coding assistant, you are",
+    ),
+)
 # Claude Code injects `x-anthropic-billing-header: cc_version=...; cch=<hash>;`
 # at the front of `system`. On non-Claude lanes translated via OpenAICompat
 # (`zcode-start-plan`) or user/developer blocks, CPA does not run
@@ -3865,6 +3880,10 @@ def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
     text = _EMPTY_METADATA_TAG_SHELL.sub("", text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
+    if lane_name == "antigravity-oauth":
+        text = _replace_normalized_matches(
+            text, _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES
+        )
     return neutralize_agent_identity_sentences(text)
 
 

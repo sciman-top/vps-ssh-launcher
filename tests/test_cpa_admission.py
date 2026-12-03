@@ -5904,6 +5904,91 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
             service.shutdown()
 
 
+def test_neutralize_agent_identity_text_covers_second_codex_line_on_antigravity() -> (
+    None
+):
+    neutralize = MODULE["neutralize_agent_identity_text"]
+    clause = MODULE["_neutralize_lane_identity_sentences"]
+    second_line = (
+        "As Codex, you are a curious, thoughtful collaborator and a lucid "
+        "communicator. Read ~/.codex/config.toml when asked."
+    )
+    older_wording = (
+        "As Codex, you are an excellent communicator with a rich inner life."
+    )
+
+    # Both known prompt generations lose the identity clause alone; the rest of
+    # the sentence, its casing and the path are kept, and a second pass is a
+    # no-op.
+    cleaned = clause(second_line, "antigravity-oauth")
+    assert cleaned == (
+        "As a coding assistant, you are a curious, thoughtful collaborator and a "
+        "lucid communicator. Read ~/.codex/config.toml when asked."
+    )
+    assert clause(cleaned, "antigravity-oauth") == cleaned
+    assert clause(older_wording, "antigravity-oauth") == (
+        "As a coding assistant, you are an excellent communicator with a rich inner "
+        "life."
+    )
+    assert clause("it says as Codex, you are warm today.", "antigravity-oauth") == (
+        "it says as a coding assistant, you are warm today."
+    )
+
+    # `instructions`, a developer item restating the base prompt and a user
+    # handoff summary are all rewritten on this lane; tool output keeps its
+    # bytes.
+    payload = json.dumps(
+        {
+            "model": "gemini-4-hydrogen-xhigh",
+            "instructions": "You are Codex, an agent based on GPT-6.\n" + second_line,
+            "input": [
+                {
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": second_line}],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "Another language model started to solve this "
+                                "problem. " + second_line
+                            ),
+                        }
+                    ],
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "c1",
+                    "output": second_line,
+                },
+            ],
+        },
+        ensure_ascii=False,
+    ).encode()
+    rewritten, stats = neutralize("/v1/responses", payload, "antigravity-oauth")
+    parsed = json.loads(rewritten)
+    assert parsed["instructions"] == (
+        "You are a coding agent.\nAs a coding assistant, you are a curious, "
+        "thoughtful collaborator and a lucid communicator. Read ~/.codex/config.toml "
+        "when asked."
+    )
+    assert parsed["input"][0]["content"][0]["text"] == cleaned
+    assert parsed["input"][1]["content"][0]["text"].endswith(cleaned)
+    assert parsed["input"][2]["output"] == second_line
+    assert stats == {"system_parts": 1, "developer_parts": 1, "handoff_parts": 1}
+
+    # The other lanes keep their bytes: the line has been harmless there.
+    for lane in (
+        "workbuddy-oauth",
+        "workbuddy-intl-oauth",
+        "zcode-start-plan",
+        "chatgpt-oauth",
+    ):
+        assert clause(second_line, lane) == second_line
+
+
 @pytest.mark.parametrize(
     ("lane_model", "path", "expected_kind", "other_kind"),
     [

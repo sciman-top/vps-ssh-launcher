@@ -851,6 +851,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 "Assistant Framework",
                 "You are a coding assistant",
                 "You are a coding agent.",
+                "As a coding assistant, you are",
             ],
         )
         for bad in (

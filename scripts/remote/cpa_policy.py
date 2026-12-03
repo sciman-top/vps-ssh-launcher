@@ -171,10 +171,12 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # Antigravity WAF on 2026-11-17 and injects U+200B zero-width chars that
     # perturb prompt-cache prefixes). Pinned empty so management-UI writes
     # cannot re-introduce zero-width obfuscation; `sensitive-patterns-replace`
-    # and `sensitive-words-replace` remain the active systemInstruction layer.
+    # remains the active systemInstruction layer.
     ("oauth", "providers", "antigravity", "sensitive-words"): [],
-    # Only anchored identity sentences may change. A whole-word table also
-    # rewrites product names, paths and code in system/developer context.
+    # Only anchored identity sentences may change. The whole-word table that
+    # ran here also rewrote product names, paths and code (`~/.codex/config.toml`
+    # reached the upstream as `~/.agentx/config.toml`); it was emptied on
+    # 2026-12-03 and kept empty after a real-shape replay passed without it.
     ("oauth", "providers", "antigravity", "sensitive-words-replace"): {},
     # Identity lines of the other coding agents, as ordered RE2 rules that run
     #  before the word map above and match the sentence or product phrase only. A
@@ -203,6 +205,16 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
                 r"(?:\s*(?:the )?codex cli is an open[- ]source project led by openai\.)?"
             ),
             "replacement": "You are a coding agent.",
+        },
+        # Second identity line of the official Codex base prompt ("As Codex, you
+        # are ..."; the predicate wording differs per prompt generation). Until
+        # the whole-word table was emptied only that table masked it. The line is
+        # an agent identity literal, the family the Antigravity content filter
+        # answers with a bare 429 (#7553, #5751). cpa-admission.py carries the
+        # same clause for developer and user text on this lane.
+        {
+            "pattern": r"(?i)\bas codex, you are\b",
+            "replacement": "As a coding assistant, you are",
         },
     ],
     # Stabilized device profile: confirmed Claude Code callers contribute their

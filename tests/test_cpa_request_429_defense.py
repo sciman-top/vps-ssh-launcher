@@ -17,6 +17,7 @@ from scripts.cpa_client_payload_audit import (
     load_admission_module,
     load_policy_module,
     simulate_and_audit_request,
+    simulate_antigravity_system_obfuscation,
     summarize_request_shape,
     validate_go_re2_patterns,
 )
@@ -50,6 +51,73 @@ class TestCpaRequest429Defense(unittest.TestCase):
                     self.assertTrue(result.endswith(text), result)
                     self.assertNotIn("Cl\u200baude Code", result)
                     self.assertEqual(clean(result, lane), result)
+
+    def test_codex_second_identity_line_is_neutralized_on_antigravity(self) -> None:
+        second_line = (
+            "As Codex, you are a curious, thoughtful collaborator and a lucid "
+            "communicator. Read ~/.codex/config.toml when asked."
+        )
+        report = simulate_and_audit_request(
+            path="/v1/responses",
+            headers={"Content-Type": "application/json"},
+            payload={
+                "model": "gemini-4-hydrogen-xhigh",
+                "instructions": "You are Codex, an agent based on GPT-6.\n"
+                + second_line,
+                "input": [
+                    {
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": second_line}],
+                    },
+                    {"role": "user", "content": "hello"},
+                ],
+            },
+            lane="antigravity-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertTrue(report["idempotent"])
+        self.assertEqual(report["leak_count"], 0, report["leaks"])
+        cleaned = report["output_payload"]["instructions"]
+        self.assertEqual(
+            cleaned,
+            "You are a coding agent.\nAs a coding assistant, you are a curious, "
+            "thoughtful collaborator and a lucid communicator. Read "
+            "~/.codex/config.toml when asked.",
+        )
+        # The developer item restating the base prompt is rewritten by admission.
+        self.assertEqual(
+            report["output_payload"]["input"][0]["content"][0]["text"],
+            cleaned.split("\n")[1],
+        )
+
+    def test_policy_pattern_rewrites_both_known_codex_wordings(self) -> None:
+        expected = self.policy["EXPECTED_CONFIG_PATHS"]
+        patterns = expected[
+            ("oauth", "providers", "antigravity", "sensitive-patterns-replace")
+        ]
+        words = expected[
+            ("oauth", "providers", "antigravity", "sensitive-words-replace")
+        ]
+        # No whole-word table is in force: product names, paths and code keep
+        # their bytes.
+        self.assertEqual(words, {})
+        run = simulate_antigravity_system_obfuscation
+        self.assertEqual(
+            run(
+                "As Codex, you are a curious, thoughtful collaborator.", patterns, words
+            ),
+            "As a coding assistant, you are a curious, thoughtful collaborator.",
+        )
+        self.assertEqual(
+            run("As Codex, you are an excellent communicator.", patterns, words),
+            "As a coding assistant, you are an excellent communicator.",
+        )
+        # The replacement is a fixed clause with the same casing as the base
+        # prompt, and a second pass is a no-op.
+        once = run("It says as Codex, you are warm.", patterns, words)
+        self.assertEqual(once, "It says As a coding assistant, you are warm.")
+        self.assertEqual(run(once, patterns, words), once)
 
     def test_go_re2_compiles_all_managed_policy_patterns(self) -> None:
         if not shutil.which("go"):
