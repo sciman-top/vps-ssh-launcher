@@ -109,7 +109,8 @@ docker logs --since 168h cli-proxy-api 2>&1 | grep 'upstream served model' \
   11-22 卡死线程的压缩交接摘要（user 消息）复述了
   `"You are Codex, an agent based on GPT-5..."`，11-25 用现行管线回放同一历史仍得
   裸 429，而身份句只出现在工具输出里的会话全部 200。处置分两层：Antigravity
-  `systemInstruction` 由整词词表加有序 RE2 `sensitive-patterns-replace` 处理；
+  `systemInstruction` 由有序 RE2 `sensitive-patterns-replace` 处理（2026-12-03 起整词词表
+  `sensitive-words-replace` 已钉空，见下方 12-03 条）；
   admission 的 `neutralize_agent_identity_text()` 只改写**身份句本身**（Claude Code
   整句、`DeepSeek Harness` 短语、ZCode / CodeBuddy / WorkBuddy 与 Codex 身份句），
   裸产品名、`.zcode/skills` 这类路径与工具输出原样保留——整词键会把路径改坏。
@@ -127,9 +128,26 @@ docker logs --since 168h cli-proxy-api 2>&1 | grep 'upstream served model' \
   里的同一短语不单独触发（#7627 原文）。线级抓包（11-25，同镜像隔离容器加回环假
   上游）的边界：身份句在
   `systemInstruction` 与 agy 的 user 文本里已清除；工具定义、对话历史里的裸产品名
-  与工具输出不清扫；`systemInstruction` 的整词替换有损，`.codex` 这类路径会被改写。
+  与工具输出不清扫；当时 `systemInstruction` 的整词替换有损，`.codex` 这类路径会被改写
+  （该整词表已于 2026-12-03 撤空）。
   台账：[定位与回放](../change-evidence/20261125-bwg-antigravity-handoff-identity-swap.md)、
   [多车道中性化](../change-evidence/20261125-bwg-agent-identity-neutralization.md)。
+- **2026-12-03 整词词表撤空与补验**：`7ec754c` 把
+  `oauth.providers.antigravity.sensitive-words-replace` 钉为 `{}`，只保留有序 RE2 身份句
+  规则。撤表理由是整词表会改写产品名、路径与代码（11-25 线级抓包实证
+  `~/.codex/config.toml` 被发成 `~/.agentx/config.toml`）。11-18 的通过样本是整词表加
+  user 层替换的组合，整词表从未单独验证：撤表既非已知安全，也非已知不安全。补验
+  （[台账](../change-evidence/20261203-bwg-cpa-429-audit-safety.md)）：
+  ① 撤表投影（13:43Z）后车道只有合成探针，26 小时内零自然流量，无回归证据，也没有
+  自然流量验收；② 离线回放 17 个真实 Codex Desktop 会话：身份句泄露 0，`instructions`
+  残留 1 个裸厂商词，developer 项残留 27–28 个（整词表在时会全部改写，其中路径类 4、
+  代码类 7）；③ 真实 Desktop 形状（114,661 字节、19 项）经 admission 单发
+  200/completed（16:03Z，输入 17,944 token），n=1。已知残留：官方基础提示词第二句
+  身份行 `As Codex, you are a curious, thoughtful collaborator…` 没有锚定规则覆盖，当日
+  单发通过仅此一例。向该车道接入真实流量前，重做真实形状单发，并按窗口、样本量、
+  客户端/模型覆盖与终态分布报告自然流量；`NO_TRAFFIC` 或样本不足只记"尚未验收"。
+  `scripts/remote/cpa_policy.py` 中"整词表仍为活跃层"的注释尚未同步：修正该文件会
+  制造投影漂移、须 `-Apply`，留待下次策略编辑一并处理。
 - **2026-11-27 复审（规则覆盖实测与 #8521）**：
   - 用仓内真实函数 `neutralize_agent_identity_sentences` 对 31 条合成文本实测。
     `openai/codex` 三个提示模板（`gpt_5_codex_prompt.md`、`gpt-5.2-codex_prompt.md`、

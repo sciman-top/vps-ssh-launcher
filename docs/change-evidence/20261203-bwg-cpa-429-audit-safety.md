@@ -46,3 +46,34 @@ Antigravity 未处冷却。通过本机 8318 admission 发出一次最小正向�
 未发送未清洗负向样本，也未制造真实 429 验证风控分类。
 后置 admission 健康；10 分钟最多 1500 行窗口读回 143 行，所检查的正则/配置加载错误均为 0。
 管理接口内存态仍未读到（只有哈希密钥）；受控成功不证明长期安全或自然流量验收。
+
+## 补验：撤空整词表之后（2026-12-03 15:53Z–16:10Z）
+
+只读探针加一次受控正向请求，零远端写入、零负向发包。
+
+- **自然流量**：`cpa_natural_traffic_audit.py --ssh-profile bwg --hours 3` 与 journal 26 小时窗
+  一致显示 Antigravity 车道没有自然请求。撤表投影（13:43Z）后只有 13:53Z 一发合成探针
+  （输入 39 token，200）；26 小时内该车道共 5 发探针，其中 12-02 22:26Z 的
+  `403 PERMISSION_DENIED / VALIDATION_REQUIRED` 来自 v8.1.12 换芯验收的旧凭据
+  （见该日台账），与撤表无关。结论：无回归证据，未取得自然流量验收。
+- **strict doctor**（15:57Z）：`DOCTOR_CONTRACT_OK`、投影全 MATCH、7 天封号信号 0。
+- **离线回放**：用 `simulate_and_audit_request` 回放本机 17 个真实 Codex Desktop 会话
+  （三种基础提示词，载荷 59KB–815KB），全部幂等、身份句泄露 0。`instructions` 的裸厂商词
+  3 → 1；developer 项清洗后仍有 27–28 个，user 文本 16–17 个。整词表若在，会改写
+  `instructions` 的 1 个与 developer 项的全部 27–28 个（路径类 4、代码类 7、标题类 1）。
+- **受控实战（真实 Desktop 形状，单发不重试）**：样本取自本机 rollout 重建（19 个标准
+  条目，无 tools 定义，1 处疑似敏感串已脱敏），经公网网关 → admission → `antigravity-oauth`：
+  `request_id=84081f5fd9434385a45a4e645104f027`，HTTP 200，`response.completed`，
+  usage input 17,944（cached 0）/ output 582，6.3s；journal 为
+  `antigravity_identity_user_text system_parts=1` → `lane_admit` → `upstream_result status=200`。
+  n=1，不外推长期安全。
+- **管理接口内存态（键级语义比对）**：`GET /v0/management/config` 200（10,550 字节、
+  142 个扁平键）：`oauth-request-scoped-errors.antigravity` = 429 `stop-and-cooldown` 与
+  503 `stop`，`.codex` = 429 `stop`；`antigravity.sensitive-patterns-replace` 4 条；
+  `antigravity.sensitive-words` 与 `sensitive-words-replace` 缺键（omitempty，等价空表）；
+  `request-retry=0`、`max-retry-credentials=1`、`session-affinity*`、
+  `transient-error-cooldown-seconds=30`、`tos-pause-window=2h`、
+  `per-credential-daily-cap=150` 均与策略一致；`streaming.bootstrap-retries` 缺键
+  （零值被省略，由磁盘态与 doctor 把关）。上一节"内存态仍未读到"至此销账。
+- **未做**：线级（二进制出站）回放；`scripts/remote/cpa_policy.py:173-174` 注释修正
+  （会制造投影漂移、须 `-Apply`，网关当时有活跃会话）；自然流量验收（车道空转）。
