@@ -35,3 +35,14 @@ Go 夹具不代替生产 translator/executor 回放；客户端全进程出站�
 恢复时在维护与请求排空锁内按既有 guardrail rollback 恢复该备份配置和投影脚本，
 重启 CPA，复核挂载字节、readiness、策略与严格 doctor；不清理风险/冷却状态。
 Git 回滚仅撤本轮切片，不能代替远端恢复。
+
+## 后续受控实战复验
+
+用户要求补齐模拟/受控实战后，对当前镜像 `v8.1.13-daily-cap-wire` fresh read：
+配置挂载哈希一致、裸词表为空、request-retry=0、max-retry-credentials=1，admission 健康且
+Antigravity 未处冷却。通过本机 8318 admission 发出一次最小正向请求：
+`gemini-4-hydrogen-xhigh`、要求回复 PONG；HTTP 200、预期文本匹配、SSE `[DONE]`、
+无流错误、耗时 3081ms、retries=0，达到这一路径的 controlled_live。
+未发送未清洗负向样本，也未制造真实 429 验证风控分类。
+后置 admission 健康；10 分钟最多 1500 行窗口读回 143 行，所检查的正则/配置加载错误均为 0。
+管理接口内存态仍未读到（只有哈希密钥）；受控成功不证明长期安全或自然流量验收。
