@@ -5,9 +5,13 @@ param(
   [string]$Profile = "bwg",
   [string]$Schedule = "35 4 * * *",
   [ValidateRange(1, 25)]
-  [int]$LeadDays = 10,
+  [int]$LeadDays = 7,
   [ValidateRange(1, 8)]
-  [int]$MaxPerRun = 4,
+  [int]$MaxPerRun = 2,
+  [ValidateRange(0, 300)]
+  [int]$DelaySeconds = 30,
+  [ValidateRange(0, 3600)]
+  [int]$JitterSeconds = 1800,
   [switch]$Apply
 )
 
@@ -56,6 +60,8 @@ apply='__APPLY__'
 schedule='__SCHEDULE__'
 lead_days='__LEAD_DAYS__'
 max_per_run='__MAX_PER_RUN__'
+delay_seconds='__DELAY_SECONDS__'
+jitter_seconds='__JITTER_SECONDS__'
 expected_sha='__SCRIPT_SHA256__'
 script_b64='__SCRIPT_B64__'
 install_path='/usr/local/sbin/cpa-workbuddy-keepalive.py'
@@ -176,7 +182,7 @@ cat > "$tmp_cron" <<EOF
 # Low-frequency near-expiry WorkBuddy CN OAuth token keepalive (keeps plugin token_keepalive=false).
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-$schedule root /usr/bin/python3 -I $install_path --apply --lead-days $lead_days --max-per-run $max_per_run >> $log_file 2>&1
+$schedule root /usr/bin/python3 -I $install_path --apply --lead-days $lead_days --max-per-run $max_per_run --delay-seconds $delay_seconds --jitter-seconds $jitter_seconds >> $log_file 2>&1
 EOF
 chmod 644 "$tmp_cron"
 chown root:root "$tmp_cron"
@@ -214,6 +220,8 @@ $remoteCommand = $remoteCommand.
   Replace("__SCHEDULE__", $Schedule).
   Replace("__LEAD_DAYS__", [string]$LeadDays).
   Replace("__MAX_PER_RUN__", [string]$MaxPerRun).
+  Replace("__DELAY_SECONDS__", [string]$DelaySeconds).
+  Replace("__JITTER_SECONDS__", [string]$JitterSeconds).
   Replace("__SCRIPT_SHA256__", $keepaliveSha256).
   Replace("__SCRIPT_B64__", $keepaliveBase64)
 

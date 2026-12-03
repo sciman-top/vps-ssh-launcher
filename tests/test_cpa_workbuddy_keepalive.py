@@ -290,6 +290,51 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             "http://127.0.0.1:8317",
         )
 
+    def test_defaults_and_prelock_jitter_only_run_when_accounts_due(self) -> None:
+        self.assertEqual(self.mod.DEFAULT_LEAD_DAYS, 7)
+        self.assertEqual(self.mod.DEFAULT_MAX_PER_RUN, 2)
+        self.assertEqual(self.mod.DEFAULT_DELAY_SECONDS, 30.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root, "workbuddy-aaaa0001-fresh.json", access_exp_offset_days=15.0
+            )
+            self.assertEqual(
+                self.mod.compute_prelock_jitter(
+                    root,
+                    lead_days=7,
+                    max_per_run=2,
+                    jitter_seconds=1800,
+                    now_ts=self.now,
+                    randbelow=lambda bound: bound - 1,
+                ),
+                0,
+            )
+            self._write_auth(
+                root, "workbuddy-bbbb0002-due.json", access_exp_offset_days=3.0
+            )
+            self.assertEqual(
+                self.mod.compute_prelock_jitter(
+                    root,
+                    lead_days=7,
+                    max_per_run=2,
+                    jitter_seconds=1800,
+                    now_ts=self.now,
+                    randbelow=lambda bound: 420 if bound == 1801 else -1,
+                ),
+                420,
+            )
+            self.assertEqual(
+                self.mod.compute_prelock_jitter(
+                    root,
+                    lead_days=7,
+                    max_per_run=2,
+                    jitter_seconds=0,
+                    now_ts=self.now,
+                ),
+                0,
+            )
+
     def test_cron_installer_contract_uses_shared_lock_cron_d_and_rollback(self) -> None:
         text = CRON_SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn("[switch]$Apply", text)
@@ -300,6 +345,8 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn("rollback_apply", text)
         self.assertIn("ROLLBACK_VERIFIED", text)
         self.assertIn("python3 -I -m py_compile", text)
+        self.assertIn("--delay-seconds", text)
+        self.assertIn("--jitter-seconds", text)
         self.assertNotIn("crontab -", text)
 
 

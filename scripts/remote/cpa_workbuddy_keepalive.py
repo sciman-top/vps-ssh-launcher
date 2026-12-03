@@ -24,6 +24,7 @@ import base64
 import datetime
 import json
 import os
+import secrets
 import stat
 import time
 import urllib.error
@@ -37,9 +38,10 @@ DEFAULT_AUTH_DIR = "/opt/cliproxyapi/auth"
 DEFAULT_MANAGEMENT_KEY_FILE = "/root/.cpa-management-key"
 DEFAULT_MANAGEMENT_URL = "http://127.0.0.1:8317"
 DEFAULT_LOCK_FILE = "/run/vps-ssh-launcher-maintenance.lock"
-DEFAULT_LEAD_DAYS = 10
-DEFAULT_MAX_PER_RUN = 4
-DEFAULT_DELAY_SECONDS = 5.0
+DEFAULT_LEAD_DAYS = 7
+DEFAULT_MAX_PER_RUN = 2
+DEFAULT_DELAY_SECONDS = 30.0
+DEFAULT_JITTER_SECONDS = 0
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXIT_LOCK_BUSY = 75
 
@@ -419,6 +421,26 @@ def run_keepalive(
     return 0 if failed == 0 else 1
 
 
+def compute_prelock_jitter(
+    auth_dir: Path,
+    *,
+    lead_days: int,
+    max_per_run: int,
+    jitter_seconds: int,
+    now_ts: float | None = None,
+    randbelow: Callable[[int], int] = secrets.randbelow,
+) -> int:
+    """Choose a pre-lock jitter delay only when at least one account is due."""
+    if jitter_seconds <= 0:
+        return 0
+    current_ts = time.time() if now_ts is None else now_ts
+    assessments = scan_workbuddy_auths(auth_dir, current_ts, lead_days)
+    selected, _ = select_due_accounts(assessments, max_per_run)
+    if not selected:
+        return 0
+    return randbelow(jitter_seconds + 1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Near-expiry, low-frequency WorkBuddy CN OAuth token keepalive."
@@ -430,6 +452,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lead-days", type=int, default=DEFAULT_LEAD_DAYS)
     parser.add_argument("--max-per-run", type=int, default=DEFAULT_MAX_PER_RUN)
     parser.add_argument("--delay-seconds", type=float, default=DEFAULT_DELAY_SECONDS)
+    parser.add_argument("--jitter-seconds", type=int, default=DEFAULT_JITTER_SECONDS)
     parser.add_argument(
         "--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS
     )
@@ -443,6 +466,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    auth_dir = Path(args.auth_dir)
+    if args.apply and args.jitter_seconds > 0:
+        jitter = compute_prelock_jitter(
+            auth_dir,
+            lead_days=args.lead_days,
+            max_per_run=args.max_per_run,
+            jitter_seconds=args.jitter_seconds,
+        )
+        if jitter > 0:
+            print(f"WORKBUDDY_KEEPALIVE_JITTER seconds={jitter}", flush=True)
+            time.sleep(jitter)
     lock_handle: Any = None
     if args.apply:
         lock_handle = _acquire_fleet_lock(Path(args.lock_file))
@@ -451,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_LOCK_BUSY
     try:
         return run_keepalive(
-            auth_dir=Path(args.auth_dir),
+            auth_dir=auth_dir,
             management_key_file=Path(args.management_key_file),
             management_url=args.management_url,
             lead_days=args.lead_days,
