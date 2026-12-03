@@ -74,3 +74,12 @@
 `test_cpa_apply_config_transform_passes_policy_on_v8_fixture`：`7ec754c` 的 `atomic_write`
 调用 `os.fchmod`，该属性在 Windows 上自 Python 3.13 才存在。生产在 Linux 运行该脚本，
 不受影响。`429f948` 按仓内既有惯例在测试侧把 `os.fchmod` 打成空操作，生产脚本未改。
+
+另一处独立的红：`CI / Tests (ubuntu-latest, Python 3.11)` 在 `429f948` 上失败于
+`test_loopback_capture_redacts_secrets_and_diffs_upgrade_shape`
+（`http.client.CannotSendRequest: Request-sent`），同一 job 在 `953d552` 上通过。
+自 `615d2d8` 起该测试的重试循环复用同一个 `HTTPConnection`：首次 `connect()` 在监听
+线程绑定前被拒（Linux 立即 RST）后，连接状态停在 `Request-sent`，第二次 `request()`
+抛出的是 `HTTPException` 子类，不被 `except OSError` 捕获，测试只在监听线程先赢时通过。
+复现：监听线程延迟 0.3 s，WSL 自然竞态 3/3、Windows 注入拒绝 2/2 同报错。修复为被拒后
+先 `conn.close()` 再重试，修复后 WSL 自然竞态 6/6、Windows 注入 3/3 通过。仅测试代码。

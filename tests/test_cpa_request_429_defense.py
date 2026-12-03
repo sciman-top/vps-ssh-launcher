@@ -365,6 +365,9 @@ class TestCpaRequest429Defense(unittest.TestCase):
                 except OSError:
                     import time
 
+                    # A refused connect leaves the connection in Request-sent
+                    # state; the retry would raise CannotSendRequest.
+                    conn.close()
                     time.sleep(0.05)
             thread.join(timeout=5)
             self.assertTrue(out_path.exists())
