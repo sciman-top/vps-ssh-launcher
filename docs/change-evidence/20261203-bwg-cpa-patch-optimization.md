@@ -42,6 +42,19 @@ envelope-effort 冗余和通用重建入口；并行会话配置写安全改动�
   均 HTTP 200、`PONG`、SSE `[DONE]`，零重试。后置 readiness/integrity 通过，restarts=0。
 - 来源归档 `/root/cpa-v8113-wire-provenance`（补丁与 build-manifest.json）。
 
+## 最终收口
+
+并行会话停止后，最终代码锚 `d492dbf`（含本任务 `6fee7a5` / `be830c9` 及并行
+安全修复 `7ec754c`）工作树干净，已与 origin/main 同步。再次执行
+`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1 -Profile Full -RunParallel`
+退出 0：1953 passed、32 skipped、914 subtests passed；catalog/build/hotspot/lint/type 均通过。
+跳过原因为平台 API/权限与未启用真实 SSH integration；Linux writer 的补证见并行安全回执。
+
+`2026-12-03T13:46:49Z` 起的最新严格 doctor 退出 0，`DOCTOR_CONTRACT_OK`；
+当前镜像仍为 daily-cap-wire、binary hash MATCH、admission integrity OK、受管文件 MATCH。
+生产 temporary build/dry-run/upload 目录已按精确路径校验后删除，来源归档与备份保留；
+清理后 readiness 为 HEALTH_OK。本轮未重复受控模型调用。
+
 ## 边界与回滚
 
 计数仍为进程内 UTC 日状态，重启清零；不含 OAuth refresh、目录与 CountTokens。
