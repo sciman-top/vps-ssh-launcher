@@ -41,6 +41,9 @@ ADMISSION_CONFIG = ROOT / "scripts" / "remote" / "cpa-admission.json"
 EXPECTATIONS = ROOT / "tests" / "cpa_catalog_expectations.py"
 COCKPIT_POLICY = ROOT / "scripts" / "cockpit_local_provider_policy.json"
 CONTEXT_OVERRIDES = ROOT / "config" / "codex-model-context-overrides.json"
+# Desktop-owned built-in slots (mirrors cockpit_provider_health.DESKTOP_LOCAL_ONLY_MODELS)
+# that live in codex-model-context-overrides.json without being CPA manifest aliases.
+DESKTOP_LOCAL_ONLY_CONTEXT_SLUGS = frozenset({"codex-auto-review"})
 
 # lane name -> (kind, source name, optional plugin realm)
 LANE_SOURCES: dict[str, tuple[str, ...]] = {
@@ -548,6 +551,22 @@ def check() -> list[str]:
                 continue
             slug = entry["slug"]
             override_slugs.add(slug)
+            if slug in DESKTOP_LOCAL_ONLY_CONTEXT_SLUGS:
+                win = entry.get("context_window")
+                max_win = entry.get("max_context_window")
+                compact = entry.get("auto_compact_token_limit")
+                if type(win) is not int or win <= 0 or max_win != win:
+                    errors.append(
+                        f"{_relative(CONTEXT_OVERRIDES)}: {slug!r} window "
+                        f"({win}/{max_win}) must be matching positive integers"
+                    )
+                elif type(compact) is not int or not 0 < compact <= (win * 9) // 10:
+                    errors.append(
+                        f"{_relative(CONTEXT_OVERRIDES)}: {slug!r} "
+                        f"auto_compact_token_limit={compact!r} must be an integer "
+                        f"between 1 and {(win * 9) // 10}"
+                    )
+                continue
             if slug not in live:
                 errors.append(
                     f"{_relative(CONTEXT_OVERRIDES)}: {slug!r} is not a live "
@@ -694,6 +713,9 @@ def sync() -> list[Path]:
                     "auto_compact_token_limit": compact,
                 }
             )
+        for slug, prev in existing_entries.items():
+            if slug in DESKTOP_LOCAL_ONLY_CONTEXT_SLUGS and slug not in ordered_slugs:
+                new_models.append(prev)
         overrides["models"] = new_models
         _write_if_changed(
             CONTEXT_OVERRIDES,
