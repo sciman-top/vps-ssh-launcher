@@ -3104,6 +3104,11 @@ class CpaUpdaterApplyTests(ScriptValidationMixin, unittest.TestCase):
             'config_path = Path("/opt/cliproxyapi/config.yaml")',
             "import sys as _sys\nconfig_path = Path(_sys.argv[1])",
         )
+        if os.name == "nt":
+            # This extracted payload runs on Linux in production. Windows lacks
+            # fchmod before Python 3.13; the writer's permission ordering is
+            # covered on Linux by tests/test_cpa_config_write_safety.py.
+            block = "import os\nos.fchmod = lambda fd, mode: None\n" + block
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.yaml"
             config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
