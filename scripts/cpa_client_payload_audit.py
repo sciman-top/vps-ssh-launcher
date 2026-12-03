@@ -105,7 +105,7 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ),
         (
             "codex_second_identity_line",
-            re.compile(r"\bas codex, you are\b", re.IGNORECASE),
+            re.compile(r"^as codex, you are\b", re.IGNORECASE | re.MULTILINE),
         ),
         (
             "deepseek_harness_phrase",
@@ -174,6 +174,9 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ),
     ),
 }
+
+_LEAK_CHECKS_BY_LANE["workbuddy-intl-oauth"] = _LEAK_CHECKS_BY_LANE["workbuddy-oauth"]
+_SUPPORTED_LANES = frozenset((*_LEAK_CHECKS_BY_LANE, "chatgpt-oauth", "claude-oauth"))
 
 _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     "chatgpt-oauth": (
@@ -638,6 +641,8 @@ def _extract_auditable_text_blocks(payload: dict[str, Any]) -> list[tuple[str, s
         for idx, part in enumerate(payload["system"]):
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 blocks.append((f"system[{idx}]", part["text"]))
+    if isinstance(payload.get("input"), str):
+        blocks.append(("input(user)", payload["input"]))
     for list_key in ("messages", "input"):
         items = payload.get(list_key)
         if not isinstance(items, list):
@@ -669,6 +674,8 @@ def simulate_and_audit_request(
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run full admission + CPA simulation, idempotence check, and leak audit."""
+    if lane not in _SUPPORTED_LANES:
+        raise ValueError(f"Unsupported audit lane: {lane}")
     adm = admission or load_admission_module()
     pol = policy or load_policy_module()
     filter_headers = adm["filter_upstream_request_headers"]
@@ -980,7 +987,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=18318)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--audit-file", type=Path)
-    parser.add_argument("--lane", type=str, default="antigravity-oauth")
+    parser.add_argument(
+        "--lane", choices=sorted(_SUPPORTED_LANES), default="antigravity-oauth"
+    )
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args(argv)
 
@@ -1000,18 +1009,25 @@ def main(argv: list[str] | None = None) -> int:
         report = receipt["reports"].get(args.lane)
         if report is None:
             raise ValueError("Capture does not support the requested audit lane")
-        print(
-            json.dumps(
-                {
-                    "captured_path": str(args.output),
-                    "shape": shape,
-                    "audit": report,
-                    "source": "capture-time audit receipt",
-                },
-                indent=2,
+        capture_summary = {
+            "captured_path": str(args.output),
+            "shape": shape,
+            "audit": report,
+            "source": "capture-time audit receipt",
+        }
+        shape_changed = False
+        if args.baseline:
+            base_fixture = json.loads(args.baseline.read_text(encoding="utf-8"))
+            base_shape = base_fixture.get("shape") or summarize_request_shape(
+                base_fixture.get("headers", {}), base_fixture.get("payload", {})
             )
+            shape_diff = diff_request_shapes(base_shape, shape)
+            capture_summary["shape_diff"] = shape_diff
+            shape_changed = bool(shape_diff)
+        print(json.dumps(capture_summary, indent=2))
+        return int(
+            shape_changed or report["leak_count"] > 0 or not report["idempotent"]
         )
-        return int(report["leak_count"] > 0 or not report["idempotent"])
 
     exit_code = 0
     if args.validate_policy_re2 or args.config_yaml:

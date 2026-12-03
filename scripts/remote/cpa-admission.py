@@ -3793,7 +3793,7 @@ _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
 # traffic since 2026-11-21.
 _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES = (
     (
-        re.compile(r"\bas codex, you are\b", re.IGNORECASE),
+        re.compile(r"^as codex, you are\b", re.IGNORECASE | re.MULTILINE),
         "As a coding assistant, you are",
     ),
 )

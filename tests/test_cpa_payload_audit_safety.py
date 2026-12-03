@@ -19,7 +19,37 @@ from scripts.cpa_client_payload_audit import (
     simulate_antigravity_system_obfuscation,
     summarize_request_shape,
     diff_request_shapes,
+    simulate_and_audit_request,
 )
+
+
+@pytest.mark.parametrize("lane", ["workbuddy-oauth", "workbuddy-intl-oauth"])
+@pytest.mark.parametrize("string_input", [True, False])
+def test_leak_audit_covers_international_lane_and_string_input(
+    lane: str, string_input: bool
+) -> None:
+    text = "prefix x-anthropic-billing-header: cc_version=2.1.400; cch=abcdef;"
+    payload = {"input": text if string_input else [{"role": "user", "content": text}]}
+    report = simulate_and_audit_request("/v1/responses", {}, payload, lane)
+    assert report["leak_count"] == 1
+    assert report["leaks"][0]["rule"] == "claude_billing_header"
+
+
+def test_unknown_audit_lane_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Unsupported audit lane"):
+        simulate_and_audit_request("/v1/responses", {}, {}, "antigravity-oauth-typo")
+    with pytest.raises(SystemExit) as error:
+        main(["--lane", "antigravity-oauth-typo"])
+    assert error.value.code == 2
+
+
+def test_second_identity_rule_preserves_user_code_literals() -> None:
+    text = 'Add a test asserting prompt.startswith("As Codex, you are").'
+    payload = {"instructions": text, "input": text}
+    report = simulate_and_audit_request(
+        "/v1/responses", {}, payload, "antigravity-oauth"
+    )
+    assert report["output_payload"] == payload
 
 
 @pytest.mark.skipif(not shutil.which("go"), reason="real Go toolchain required")
@@ -139,6 +169,42 @@ def test_capture_receipt_redacts_body_and_all_header_values(
     assert receipt["reports"]["workbuddy-oauth"]["idempotent"] is True
     assert main(["--audit-file", str(target), "--lane", "workbuddy-oauth"]) == 0
     assert "capture-time audit receipt" in capsys.readouterr().out
+
+    # Capture mode must enforce the same upgrade baseline as saved-file mode.
+    from unittest.mock import patch
+
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"payload": {"messages": []}}), encoding="utf-8")
+    with patch(
+        "scripts.cpa_client_payload_audit.capture_loopback_request",
+        return_value=result["value"],
+    ):
+        assert (
+            main(
+                [
+                    "--capture-loopback",
+                    "--output",
+                    str(target),
+                    "--baseline",
+                    str(baseline),
+                ]
+            )
+            == 1
+        )
+        summary = json.loads(capsys.readouterr().out)
+        assert "tools" in summary["shape_diff"]["top_level_keys"]["added"]
+        assert (
+            main(
+                [
+                    "--capture-loopback",
+                    "--output",
+                    str(target),
+                    "--baseline",
+                    str(target),
+                ]
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize(

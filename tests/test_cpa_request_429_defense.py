@@ -116,7 +116,7 @@ class TestCpaRequest429Defense(unittest.TestCase):
         # The replacement is a fixed clause with the same casing as the base
         # prompt, and a second pass is a no-op.
         once = run("It says as Codex, you are warm.", patterns, words)
-        self.assertEqual(once, "It says As a coding assistant, you are warm.")
+        self.assertEqual(once, "It says as Codex, you are warm.")
         self.assertEqual(run(once, patterns, words), once)
 
     def test_go_re2_compiles_all_managed_policy_patterns(self) -> None:

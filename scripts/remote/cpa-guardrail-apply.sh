@@ -1904,7 +1904,7 @@ antigravity_provider_after["sensitive-patterns-replace"] = [
     # the emptied word table used to mask. Must stay identical to cpa_policy.py
     # (exact-match gate).
     {
-        "pattern": r"(?i)\bas codex, you are\b",
+        "pattern": r"(?im)^as codex, you are\b",
         "replacement": "As a coding assistant, you are",
     },
 ]

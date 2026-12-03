@@ -5931,7 +5931,7 @@ def test_neutralize_agent_identity_text_covers_second_codex_line_on_antigravity(
         "life."
     )
     assert clause("it says as Codex, you are warm today.", "antigravity-oauth") == (
-        "it says as a coding assistant, you are warm today."
+        "it says as Codex, you are warm today."
     )
 
     # `instructions`, a developer item restating the base prompt and a user
@@ -5953,7 +5953,7 @@ def test_neutralize_agent_identity_text_covers_second_codex_line_on_antigravity(
                             "type": "input_text",
                             "text": (
                                 "Another language model started to solve this "
-                                "problem. " + second_line
+                                "problem.\n" + second_line
                             ),
                         }
                     ],

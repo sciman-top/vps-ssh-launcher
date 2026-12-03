@@ -1526,6 +1526,8 @@ strict doctor 扫描活动 `type=codex` OAuth JSON 的到期元数据、保留�
 工具定义以哈希比较。不要把旧版原始抓包文件当作脱敏材料共享。
 `--audit-file <receipt.json> --lane <lane> --baseline <approved-receipt.json>`
 在已知泄露、非幂等或结构差异时返回非零；结构变化须人工审查后更新基线。
+抓包时也可直接传 `--baseline <approved-receipt.json>`，同样输出 `shape_diff`
+并在差异未获审查时返回非零；回执仍保留，供审查使用。
 回执是捕获时证据，规则变化后需要重新捕获，不能用历史回执证明新规则生效。
 Go 夹具按 v8.1.13 matcher 核对，用真实 Go regexp 执行；不等同于生产 translator/executor 回放。
 

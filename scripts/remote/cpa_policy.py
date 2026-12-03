@@ -213,7 +213,7 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
         # answers with a bare 429 (#7553, #5751). cpa-admission.py carries the
         # same clause for developer and user text on this lane.
         {
-            "pattern": r"(?i)\bas codex, you are\b",
+            "pattern": r"(?im)^as codex, you are\b",
             "replacement": "As a coding assistant, you are",
         },
     ],
