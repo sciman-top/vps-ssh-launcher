@@ -48,3 +48,25 @@ zcode `sess_a1e607ad-2504-4854-bbcc-9ece76452123` 的 rollout，并核对当前�
 回滚先在请求排空锁内恢复上述 admission 备份三件套并重启服务，再按既有 guardrail
 rollback 恢复对应配置与策略备份、重启 CPA，复核挂载字节、完整性与严格 doctor。
 不清理账号风险或冷却状态；Git revert 不能代替远端恢复。
+
+## 后续授权验收与 Git 收口（2026-12-04 北京时间）
+
+以下补验取代上文“未重读管理接口内存态”和“未新增外部 AI 发包”的阶段性状态。
+
+- 管理接口短会话单次 GET 200：内存中 5 条 Antigravity 规则与磁盘逐项相等，
+  最后一条为本轮 `(?im)^as codex, you are\b`；不输出管理密钥或完整配置。
+  前置 health 正常，车道无冷却、无在途请求、无排队。
+- 一次正向 Responses SSE 请求经公网网关进入 Antigravity，模型
+  `gemini-4-hydrogen-xhigh`，请求同时包含 system/developer 身份行和用户代码引用。
+  发包前离线检查泄露 0、幂等、代码引用保持原样。
+- 发包时间 `2026-12-03T17:34:37Z`（北京时间 12-04 01:34:37），
+  `request_id=16c0ea7b49ed4a47b36a87b29d92e740`，HTTP 200、
+  `response.completed`、2471ms、retries=0，输入 112 / 输出 71 token。
+- 同请求 journal 明确记录 `antigravity_identity_user_text` 的
+  `system_parts=1`、`developer_parts=1`，随后 `status=200 protocol_result=completed`。
+  后置 health=ok、inflight=0、pending=0、cooldown_active=false、failure_streak=0。
+- 本轮新规则达到此最小请求形状的 controlled_live；未直接捕获二进制出站载荷，
+  代码字面量保真依赖同版离线模拟，未据此宣称出站字节或长期自然流量验收。
+- Git 清理预演：本地和远端仅 main，worktree 仅主工作区，无打开 PR，
+  `git worktree prune --dry-run --verbose` 无输出。修复已进入 main，无待合并或待删除对象；
+  保留 main 与主工作区，不执行无目标删除。
