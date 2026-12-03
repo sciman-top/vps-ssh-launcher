@@ -1,9 +1,9 @@
 # 2026-12-03 BWG CPA 防请求级 429 架构加固与离线审计闭环
 
 - **目标主机**：`bwg`（`cli-proxy-api-fork:v8.1.13-daily-cap-envelope`，`config.yaml` 单文件 bind-mount）
-- **证据层级**：`repo_verified -> filesystem_projected -> host_loaded`（离线回放 + 严格 doctor + 容器内挂载一致性 + 零告警日志；不外推为长期上游风控免疫）
+- **证据层级**：`repo_verified -> filesystem_projected -> host_loaded -> live_accepted`（离线真实客户端回放 + 严格 doctor + 容器内挂载一致性 + 零告警日志 + 公网单次受控流式验收；不外推为长期上游风控免疫）
 - **备份目录**：
-  - Admission 代际切换备份：`/opt/cliproxyapi/backups/20261203T125523.577437954Z-admission-429def-20261203`
+  - Admission 代际切换备份：`/opt/cliproxyapi/backups/20261203T125523.577437954Z-admission-429def-20261203`、`/opt/cliproxyapi/backups/20261203T130833.026919630Z-admission-429def-20261203`
   - Guardrails 全量投影备份：`/root/cpa-guardrails-backup-20261203T125546.057392464Z`
 
 ## 变更摘要
@@ -31,6 +31,11 @@
   - `scripts/cpa_bwg_guardrails.ps1 -Profile bwg` → `DOCTOR_CONTRACT_OK`
   - 单文件 bind-mount 一致性：宿主机与容器内 `/CLIProxyAPI/config.yaml` SHA-256 均为 `36c880bef6e54af7…`（`match=True`），`antigravity.sensitive-words=[]`。
   - 重载后容器日志 `0` 配置告警、`0` 正则编译报错；`cpa-admission` 日志 `0` 错误。
+- **真实客户端零外发回环抓包与二次收紧**：
+  - 本机真实 Claude Code 首轮完整请求（`88,948` 字节，零外部 AI 发包）捕获至 `outputs/baseline-claude-code-20261203.json`；发现并补齐 `x-app` 与 `anthropic-dangerous-direct-browser-access` 跨车道剥离，Admission pin 升级至 `9fd1e8e1…` 并在 BWG 复跑严格 doctor 通过（`DOCTOR_CONTRACT_OK`）。
+  - 全部非原生车道（`antigravity-oauth`、`workbuddy-oauth`、`zcode-start-plan`、`chatgpt-oauth`）模拟清洗均通过 `idempotent=True`、`leak_count=0`。
+- **受控线上单次流式验收（`live_accepted`）**：
+  - `scripts/cpa_stream_acceptance.py --model gpt-6-luna`（公网网关，单次零重试）→ `result=PASS`、`http_status=200`、`retries=0`、`header_ms=632`、`completed_ms=7606`、`request_id=bbf3c39e0ee046e0bacec4945eaf88ef`、`failures=[]`。
 
 ## 回滚入口
 
