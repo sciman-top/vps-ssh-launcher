@@ -142,12 +142,20 @@ docker logs --since 168h cli-proxy-api 2>&1 | grep 'upstream served model' \
   自然流量验收；② 离线回放 17 个真实 Codex Desktop 会话：身份句泄露 0，`instructions`
   残留 1 个裸厂商词，developer 项残留 27–28 个（整词表在时会全部改写，其中路径类 4、
   代码类 7）；③ 真实 Desktop 形状（114,661 字节、19 项）经 admission 单发
-  200/completed（16:03Z，输入 17,944 token），n=1。已知残留：官方基础提示词第二句
-  身份行 `As Codex, you are a curious, thoughtful collaborator…` 没有锚定规则覆盖，当日
-  单发通过仅此一例。向该车道接入真实流量前，重做真实形状单发，并按窗口、样本量、
-  客户端/模型覆盖与终态分布报告自然流量；`NO_TRAFFIC` 或样本不足只记"尚未验收"。
-  `scripts/remote/cpa_policy.py` 中"整词表仍为活跃层"的注释尚未同步：修正该文件会
-  制造投影漂移、须 `-Apply`，留待下次策略编辑一并处理。
+  200/completed（16:03Z，输入 17,944 token），n=1。向该车道接入真实流量前，重做真实
+  形状单发，并按窗口、样本量、客户端/模型覆盖与终态分布报告自然流量；`NO_TRAFFIC`
+  或样本不足只记"尚未验收"。
+- **2026-12-04 第二身份行补齐**：回放里残留的那一个词是官方 Codex 基础提示词的第二
+  身份行 `As Codex, you are ...`（两种已知措辞），整词表撤空后它在 `instructions` 里
+  原样出站。上游翻译器把对话开始后的 system/developer 项降级进 user 内容，CPA 层的
+  `systemInstruction` 规则够不到，所以主规则放在 admission：`antigravity-oauth` 车道
+  新增子句规则 `\bas codex, you are\b` → `As a coding assistant, you are`（保留大小写，
+  覆盖 system/developer/user；其他车道字节不变）。CPA `sensitive-patterns-replace` 加
+  同一条作纵深，现为 5 条；整词表保持空，`cpa_policy.py` 的过期注释同步修正。
+  上线：reviewed deploy（pin `5bb278ca…`）后 `-Apply`，strict doctor 通过；换代后同一
+  真实形状单发 200/completed（16:34Z，输入 17,946 token），见
+  [台账](../change-evidence/20261204-bwg-antigravity-second-codex-identity-line.md)。
+  判读：journal 的 `system_parts=1` 与首行中和同计数，不能单独证明第二行已改写。
 - **2026-11-27 复审（规则覆盖实测与 #8521）**：
   - 用仓内真实函数 `neutralize_agent_identity_sentences` 对 31 条合成文本实测。
     `openai/codex` 三个提示模板（`gpt_5_codex_prompt.md`、`gpt-5.2-codex_prompt.md`、

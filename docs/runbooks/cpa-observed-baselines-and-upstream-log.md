@@ -216,8 +216,8 @@ overlay tarball 不可复用**（叠层是整文件替换形态）：
 | 机制 | 语义 | 本栈 |
 |---|---|---|
 | `sensitive-words` | 子词间插 U+034F 零宽字符 | 自 11-17 起失效，仅为兼容保留 |
-| `sensitive-words-replace` | 大小写不敏感子串的字面替换（最长优先） | 在役，4 个键 |
-| `sensitive-patterns-replace` | 有序 RE2 规则，优先于词表，空替换即删除 | 在役，3 条：Claude Code 整句、`DeepSeek Harness` 短语、ZCode / CodeBuddy / WorkBuddy 身份句 |
+| `sensitive-words-replace` | 大小写不敏感子串的字面替换（最长优先） | 2026-12-03 起钉空（会改写路径与产品名）；此前在役，4 个键 |
+| `sensitive-patterns-replace` | 有序 RE2 规则，优先于词表，空替换即删除 | 在役，5 条：Claude Code 整句、`DeepSeek Harness` 短语、ZCode / CodeBuddy / WorkBuddy 身份句、Codex CLI 身份句、Codex 第二身份行 `As Codex, you are`（12-04 增） |
 
 三档都只作用于 `request.systemInstruction`。本栈 agy 车道 7 天 846 发里 831 发
 是 Responses 协议，WAF 型裸 429 只有 11-22 的 fork 会话（哈希 `1b0aa645df9f`）。
