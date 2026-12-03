@@ -1,16 +1,18 @@
-# scripts/patches — WorkBuddy 插件本地补丁索引
+# scripts/patches — WorkBuddy 插件历史补丁归档索引
 
-上游：`github.com/mmqz/cpa-multi-plugins`（MIT）。BWG 当前生产基于官方
-`v0.8.94` / WorkBuddy `0.9.87`（`.so` SHA `7093a190…`），只应用本地
-canonical UID 补丁；0.9.86 是官方零补丁回滚基线。
-`workbuddy-v0.8.93-intl-shared-window.patch` 基于已被跨出口、跨 CDN 边缘和
-跨 token 探针证否的 INT 共享桶假设，属于**历史/已退役**；它会把仍可用的
-独立账号日窗短路，不能用于 0.9.86 生产。历史补丁仍是重建素材，不代表线上
-行为；引用前先确认目标构建与 `docs/runbooks/cpa-workbuddy-plugin.md` 的当前版本段。
-`workbuddy-v0.8.94-canonical-6004-registry.patch` 是收到用户授权后的本地生产
-补丁（0.9.87），用于统一 scheduler/catalog 的 6004 坐标；**2026-11-07 起已收编
-退役**：同一语义由上游 744f255（issue #76，v0.8.95 的官方 0.9.87）承载，生产
-`.so` 已换装官方构建（`b2b80c06…`），本补丁只留作重建素材，禁止再部署。
+> **当前生产姿态（2026-12-03 核验）**：BWG 当前生产已切换至
+> `luode0320/cpa-workbuddy-plugin` 官方验签版 `workbuddy-provider:0.21.41`
+>（零本地源码补丁；INTL 保持卸载/closed-dark），最新状态以
+> `docs/runbooks/cpa-workbuddy-plugin.md` 与 `docs/change-evidence/` 为准。
+> 本目录下全部 15 个补丁均为旧上游 `github.com/mmqz/cpa-multi-plugins`（MIT）
+> 时期的**历史/已退役/验收专用**归档素材，禁止直接用于当前生产。
+
+- `workbuddy-v0.8.93-intl-shared-window.patch` 基于已被跨出口、跨 CDN 边缘和
+  跨 token 探针证否的 INT 共享桶假设，属于**历史/已退役**；它会把仍可用的
+  独立账号日窗短路，禁止用于生产。
+- `workbuddy-v0.8.94-canonical-6004-registry.patch` 曾用于旧上游 0.9.87 统一
+  scheduler/catalog 的 6004 坐标，已于 2026-11-07 随旧上游 `744f255`（v0.8.95）
+  收编退役，仅留作历史归档，禁止再部署。
 
 | 文件 | 目标 tag | 内容 | 状态 |
 | --- | --- | --- | --- |
