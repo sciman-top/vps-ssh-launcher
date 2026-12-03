@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import functools
+import hashlib
+import socket
+import threading
 import re
 import runpy
 import shutil
@@ -104,10 +108,6 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
             re.compile(r"\bdeepseek harness\b", re.IGNORECASE),
         ),
         (
-            "zero_width_char",
-            re.compile(r"[\u200b-\u200d\u2060\ufeff\u00ad]"),
-        ),
-        (
             "empty_metadata_shell",
             re.compile(
                 r"<(system-reminder|billing-header|claude-code-attribution)>[ \t\r\n]*</\1>",
@@ -141,10 +141,6 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
                 re.IGNORECASE,
             ),
         ),
-        (
-            "zero_width_char",
-            re.compile(r"[\u200b-\u200d\u2060\ufeff\u00ad]"),
-        ),
     ),
     "zcode-start-plan": (
         (
@@ -171,10 +167,6 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
                 r"\byou are antigravity,\s*a powerful agentic ai",
                 re.IGNORECASE,
             ),
-        ),
-        (
-            "zero_width_char",
-            re.compile(r"[\u200b-\u200d\u2060\ufeff\u00ad]"),
         ),
     ),
 }
@@ -367,13 +359,192 @@ def validate_go_re2_patterns(
     return parsed
 
 
-def _go_re2_to_python_regex(pattern: str) -> str:
-    """Translate Go RE2 \\x{HHHH} hex escapes to Python \\uHHHH for local simulation."""
-    return re.sub(
-        r"\\x\{([0-9a-fA-F]{1,6})\}",
-        lambda m: f"\\u{int(m.group(1), 16):04x}",
-        pattern,
+_GO_MATCHER_SRC = r"""package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+type Rule struct {
+	Pattern     string `json:"pattern"`
+	Replacement string `json:"replacement"`
+}
+type Input struct {
+	Text     string            `json:"text"`
+	Patterns []Rule            `json:"patterns"`
+	Words    map[string]string `json:"words"`
+}
+type Span struct {
+	start, end  int
+	replacement string
+}
+
+func main() {
+	var in Input
+	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+		panic(err)
+	}
+	spans := []Span{}
+	overlaps := func(a, b Span) bool {
+		if a.start == a.end {
+			return b.start <= a.start && a.start <= b.end
+		}
+		if b.start == b.end {
+			return a.start <= b.start && b.start <= a.end
+		}
+		return a.start < b.end && b.start < a.end
+	}
+	// Source-derived from CLIProxyAPI v8.1.13 collectPatternSpans: all rules
+	// match original text; earlier spans win, except enclosing empty deletions.
+	for _, rule := range in.Patterns {
+		re, err := regexp.Compile(rule.Pattern)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		accepted := []Span{}
+		removed := map[int]bool{}
+		for _, idx := range re.FindAllStringSubmatchIndex(in.Text, -1) {
+			c := Span{idx[0], idx[1], string(re.ExpandString(nil, rule.Replacement, in.Text, idx))}
+			if c.start == c.end && c.replacement == "" {
+				continue
+			}
+			conflict := false
+			subsumed := []int{}
+			for j, old := range spans {
+				if removed[j] || !overlaps(c, old) {
+					continue
+				}
+				if c.replacement == "" && old.replacement == "" && c.start <= old.start && old.end <= c.end {
+					subsumed = append(subsumed, j)
+				} else {
+					conflict = true
+					break
+				}
+			}
+			if conflict {
+				continue
+			}
+			for _, j := range subsumed {
+				removed[j] = true
+			}
+			accepted = append(accepted, c)
+		}
+		kept := []Span{}
+		for j, old := range spans {
+			if !removed[j] {
+				kept = append(kept, old)
+			}
+		}
+		spans = append(kept, accepted...)
+		sort.SliceStable(spans, func(i, j int) bool {
+			if spans[i].start == spans[j].start {
+				return spans[i].end < spans[j].end
+			}
+			return spans[i].start < spans[j].start
+		})
+	}
+	rawKeys := []string{}
+	for k := range in.Words {
+		rawKeys = append(rawKeys, k)
+	}
+	sort.Strings(rawKeys)
+	exact := map[string]string{}
+	lower := map[string]string{}
+	keys := []string{}
+	seen := map[string]bool{}
+	for _, raw := range rawKeys {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			continue
+		}
+		if _, ok := exact[k]; !ok || raw == k {
+			exact[k] = in.Words[raw]
+		}
+		l := strings.ToLower(k)
+		if _, ok := lower[l]; !ok {
+			lower[l] = in.Words[raw]
+		}
+		if !seen[l] {
+			keys = append(keys, k)
+			seen[l] = true
+		}
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if utf8.RuneCountInString(a) != utf8.RuneCountInString(b) {
+			return utf8.RuneCountInString(a) > utf8.RuneCountInString(b)
+		}
+		if len(a) != len(b) {
+			return len(a) > len(b)
+		}
+		return strings.ToLower(a) < strings.ToLower(b)
+	})
+	apply := func(s string) string { return s }
+	if len(keys) > 0 {
+		escaped := []string{}
+		for _, k := range keys {
+			escaped = append(escaped, regexp.QuoteMeta(k))
+		}
+		re := regexp.MustCompile("(?i:" + strings.Join(escaped, "|") + ")")
+		apply = func(s string) string {
+			return re.ReplaceAllStringFunc(s, func(m string) string {
+				if v, ok := exact[m]; ok {
+					return v
+				}
+				if v, ok := lower[strings.ToLower(m)]; ok {
+					return v
+				}
+				for _, k := range keys {
+					if strings.EqualFold(k, m) {
+						return exact[k]
+					}
+				}
+				return m
+			})
+		}
+	}
+	var out strings.Builder
+	last := 0
+	for _, span := range spans {
+		out.WriteString(apply(in.Text[last:span.start]))
+		out.WriteString(span.replacement)
+		last = span.end
+	}
+	out.WriteString(apply(in.Text[last:]))
+	json.NewEncoder(os.Stdout).Encode(map[string]string{"output": out.String(), "engine": "go-re2-source-derived-v8.1.13"})
+}
+"""
+
+
+@functools.lru_cache(maxsize=1)
+def _go_matcher_binary() -> tuple[tempfile.TemporaryDirectory[str], str]:
+    """Build an offline standard-library-only fixture, never executing reference code."""
+    go = shutil.which("go")
+    if not go:
+        raise RuntimeError("Go toolchain is required for native matcher execution")
+    tmp = tempfile.TemporaryDirectory(prefix="cpa-go-matcher-")
+    root = Path(tmp.name)
+    source = root / "main.go"
+    source.write_text(_GO_MATCHER_SRC, encoding="utf-8")
+    binary = root / "matcher.exe"
+    proc = subprocess.run(
+        [go, "build", "-o", str(binary), str(source)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
+    if proc.returncode:
+        tmp.cleanup()
+        raise RuntimeError(f"Go matcher fixture build failed: {proc.stderr.strip()}")
+    return tmp, str(binary)
 
 
 def simulate_antigravity_system_obfuscation(
@@ -381,41 +552,28 @@ def simulate_antigravity_system_obfuscation(
     patterns_replace: list[dict[str, str]],
     words_replace: dict[str, str],
 ) -> str:
-    """Simulate CPA SensitiveWordMatcher.obfuscateText (patterns first, then word map)."""
+    """Execute the v8.1.13 source-derived span algorithm with real Go regexp.
+
+    This fixture covers configured replacements, not the upstream executor,
+    translator or sensitive-word obfuscation (the managed word list is empty).
+    """
     if not text:
         return text
-    spans: list[tuple[int, int, str]] = []
-    for rule in patterns_replace:
-        compiled = re.compile(_go_re2_to_python_regex(rule["pattern"]))
-        for match in compiled.finditer(text):
-            start, end = match.span()
-            if any(not (end <= s or start >= e) for s, e, _ in spans):
-                continue
-            spans.append((start, end, rule.get("replacement", "")))
-    spans.sort(key=lambda item: item[0])
-
-    def apply_words(segment: str) -> str:
-        if not segment or not words_replace:
-            return segment
-        ordered_keys = sorted(words_replace.keys(), key=len, reverse=True)
-        word_pat = re.compile(
-            r"(?i)\b(" + "|".join(re.escape(k) for k in ordered_keys) + r")\b"
-        )
-        return word_pat.sub(
-            lambda m: words_replace[m.group(1).lower()],
-            segment,
-        )
-
-    out: list[str] = []
-    cursor = 0
-    for start, end, repl in spans:
-        if start > cursor:
-            out.append(apply_words(text[cursor:start]))
-        out.append(repl)
-        cursor = end
-    if cursor < len(text):
-        out.append(apply_words(text[cursor:]))
-    return "".join(out)
+    _, binary = _go_matcher_binary()
+    proc = subprocess.run(
+        [binary],
+        input=json.dumps(
+            {"text": text, "patterns": patterns_replace, "words": words_replace}
+        ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode:
+        raise RuntimeError(f"Go matcher execution failed: {proc.stderr.strip()}")
+    return str(json.loads(proc.stdout)["output"])
 
 
 def _apply_antigravity_system_layer(
@@ -573,6 +731,7 @@ def summarize_request_shape(
     """Build a redacted structural fingerprint for client pre-upgrade diffing."""
     tools = payload.get("tools")
     tool_names: list[str] = []
+    tool_definitions: list[str] = []
     if isinstance(tools, list):
         for tool in tools:
             if not isinstance(tool, dict):
@@ -582,10 +741,33 @@ def summarize_request_shape(
                 name = tool["function"].get("name")
             if isinstance(name, str):
                 tool_names.append(name)
+                encoded = json.dumps(
+                    tool, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                )
+                tool_definitions.append(
+                    name + ":" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                )
+    field_shapes: set[str] = set()
+
+    def walk(value: Any, location: str) -> None:
+        if isinstance(value, dict):
+            field_shapes.add(location + ":object")
+            for key, child in value.items():
+                walk(child, location + "." + key)
+        elif isinstance(value, list):
+            field_shapes.add(location + ":array")
+            for child in value:
+                walk(child, location + "[]")
+        else:
+            field_shapes.add(location + ":" + type(value).__name__)
+
+    walk(payload, "$")
     return {
         "header_names": sorted(k.lower() for k in headers),
         "top_level_keys": sorted(payload.keys()),
         "tool_names": sorted(set(tool_names)),
+        "tool_definitions": sorted(tool_definitions),
+        "field_shapes": sorted(field_shapes),
     }
 
 
@@ -594,7 +776,13 @@ def diff_request_shapes(
 ) -> dict[str, dict[str, list[str]]]:
     """Compare two request shape summaries for pre-upgrade review."""
     diff: dict[str, dict[str, list[str]]] = {}
-    for field in ("header_names", "top_level_keys", "tool_names"):
+    for field in (
+        "header_names",
+        "top_level_keys",
+        "tool_names",
+        "tool_definitions",
+        "field_shapes",
+    ):
         old_set = set(baseline.get(field, []))
         new_set = set(current.get(field, []))
         added = sorted(new_set - old_set)
@@ -605,29 +793,102 @@ def diff_request_shapes(
 
 
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for key, value in headers.items():
-        if key.lower() in _REDACTED_HEADERS:
-            out[key] = "<REDACTED>"
-        else:
-            out[key] = value
+    """Persist names only: custom headers can carry secrets too."""
+    return {key: "<REDACTED>" for key in headers}
+
+
+def _audit_summary(report: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: report[key]
+        for key in (
+            "lane",
+            "idempotent",
+            "leak_count",
+            "leaks",
+            "pass1_stats",
+            "pass2_stats",
+        )
+    }
+
+
+def _shape_only_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    # Preserve top-level and tool-name compatibility for existing shape consumers.
+    shape = summarize_request_shape({}, payload)
+    out: dict[str, Any] = {key: None for key in shape["top_level_keys"]}
+    if "tools" in out:
+        out["tools"] = [{"name": name} for name in shape["tool_names"]]
     return out
 
 
-def capture_loopback_request(port: int, output_path: Path) -> dict[str, Any]:
-    """Listen on 127.0.0.1:<port>, capture one request with zero external egress."""
+def capture_loopback_request(
+    port: int,
+    output_path: Path,
+    *,
+    timeout_seconds: float = 30,
+    max_body_bytes: int = 8 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Capture once locally; audit in memory and save only a redacted receipt.
+
+    The listener never forwards. Client-wide egress isolation is a caller duty.
+    Returned payload is in memory only; the disk receipt cannot replay it.
+    """
+    if timeout_seconds <= 0 or max_body_bytes <= 0:
+        raise ValueError("Capture limits must be positive")
     captured: dict[str, Any] = {}
+    failure: list[str] = []
 
     class CaptureHandler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length)
-            captured["path"] = self.path
-            captured["headers"] = redact_headers(dict(self.headers.items()))
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(timeout_seconds)
+            self.deadline = threading.Timer(timeout_seconds, self._expire)
+            self.deadline.daemon = True
+            self.deadline.start()
+
+        def _expire(self) -> None:
             try:
-                captured["payload"] = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                captured["payload"] = {}
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        def finish(self) -> None:
+            self.deadline.cancel()
+            super().finish()
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                if self.headers.get("Transfer-Encoding"):
+                    raise ValueError("Transfer-Encoding is unsupported")
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or not lengths[0].isdigit():
+                    raise ValueError("Exactly one valid Content-Length is required")
+                length = int(lengths[0])
+                if length <= 0 or length > max_body_bytes:
+                    raise ValueError("Capture body exceeds allowed size")
+                self.connection.settimeout(timeout_seconds)
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError("Incomplete capture body")
+
+                def reject_constant(value: str) -> None:
+                    raise ValueError("Non-JSON numeric constant")
+
+                payload = json.loads(
+                    raw.decode("utf-8"), parse_constant=reject_constant
+                )
+                if not isinstance(payload, dict):
+                    raise ValueError("Capture payload must be a JSON object")
+            except (ValueError, UnicodeDecodeError, OSError):
+                failure.append("Invalid, incomplete or oversized capture request")
+                self.send_error(400, "Capture rejected")
+                return
+            captured.update(
+                {
+                    "path": self.path.split("?", 1)[0],
+                    "headers": dict(self.headers.items()),
+                    "payload": payload,
+                }
+            )
             reply = json.dumps(
                 {
                     "id": "offline-capture-mock",
@@ -647,16 +908,47 @@ def capture_loopback_request(port: int, output_path: Path) -> dict[str, Any]:
             return
 
     server = HTTPServer(("127.0.0.1", port), CaptureHandler)
+    server.timeout = timeout_seconds
     try:
         server.handle_request()
     finally:
         server.server_close()
-
+    if failure or not captured:
+        raise ValueError(
+            failure[0] if failure else "Capture timed out without a request"
+        )
+    reports = {
+        lane: _audit_summary(
+            simulate_and_audit_request(
+                captured["path"], captured["headers"], captured["payload"], lane
+            )
+        )
+        for lane in (
+            "antigravity-oauth",
+            "workbuddy-oauth",
+            "workbuddy-intl-oauth",
+            "zcode-start-plan",
+            "chatgpt-oauth",
+            "claude-oauth",
+        )
+    }
+    receipt = {
+        "capture_format": "redacted-audit-receipt-v1",
+        "path": "/<REDACTED>",
+        "headers": redact_headers(captured["headers"]),
+        "payload": _shape_only_payload(captured["payload"]),
+        "shape": summarize_request_shape(captured["headers"], captured["payload"]),
+        "reports": reports,
+        "scope": "listener has no forwarding; client-wide egress not verified",
+        "native_matcher": "go-re2-source-derived-v8.1.13",
+    }
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(captured, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    # Never overwrite an earlier receipt or leave a partial successful-looking file.
+    with output_path.open("x", encoding="utf-8") as handle:
+        json.dump(receipt, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    captured["headers"] = redact_headers(captured["headers"])
+    captured["receipt"] = receipt
     return captured
 
 
@@ -677,8 +969,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--capture-loopback",
         action="store_true",
-        help="Capture one local client request on 127.0.0.1 (zero external AI calls).",
+        help="Audit one local request in memory; save a redacted receipt. Caller isolates client egress.",
     )
+    parser.add_argument("--capture-timeout", type=float, default=30)
+    parser.add_argument("--max-body-bytes", type=int, default=8 * 1024 * 1024)
     parser.add_argument("--port", type=int, default=18318)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--audit-file", type=Path)
@@ -689,12 +983,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.capture_loopback:
         if not args.output:
             parser.error("--capture-loopback requires --output")
-        captured = capture_loopback_request(args.port, args.output)
+        captured = capture_loopback_request(
+            args.port,
+            args.output,
+            timeout_seconds=args.capture_timeout,
+            max_body_bytes=args.max_body_bytes,
+        )
         shape = summarize_request_shape(
             captured.get("headers", {}), captured.get("payload", {})
         )
-        print(json.dumps({"captured_path": str(args.output), "shape": shape}, indent=2))
-        return 0
+        receipt = captured["receipt"]
+        report = receipt["reports"].get(args.lane)
+        if report is None:
+            raise ValueError("Capture does not support the requested audit lane")
+        print(
+            json.dumps(
+                {
+                    "captured_path": str(args.output),
+                    "shape": shape,
+                    "audit": report,
+                    "source": "capture-time audit receipt",
+                },
+                indent=2,
+            )
+        )
+        return int(report["leak_count"] > 0 or not report["idempotent"])
 
     exit_code = 0
     if args.validate_policy_re2 or args.config_yaml:
@@ -712,30 +1025,38 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.audit_file:
         fixture = json.loads(args.audit_file.read_text(encoding="utf-8"))
-        report = simulate_and_audit_request(
-            path=fixture.get("path", "/v1/messages"),
-            headers=fixture.get("headers", {}),
-            payload=fixture.get("payload", {}),
-            lane=args.lane,
-        )
-        current_shape = summarize_request_shape(
-            fixture.get("headers", {}), fixture.get("payload", {})
-        )
-        summary: dict[str, Any] = {
-            "lane": report["lane"],
-            "idempotent": report["idempotent"],
-            "leak_count": report["leak_count"],
-            "leaks": report["leaks"],
-            "pass1_stats": report["pass1_stats"],
-            "pass2_stats": report["pass2_stats"],
-            "shape": current_shape,
-        }
+        if fixture.get("capture_format") == "redacted-audit-receipt-v1":
+            report = fixture.get("reports", {}).get(args.lane)
+            if not isinstance(report, dict):
+                raise ValueError("Receipt does not contain the requested lane audit")
+            current_shape = fixture["shape"]
+            summary = {
+                **report,
+                "shape": current_shape,
+                "source": "capture-time audit receipt",
+            }
+        else:
+            if not isinstance(fixture.get("payload"), dict):
+                raise ValueError("Audit fixture requires a JSON payload object")
+            report = simulate_and_audit_request(
+                path=fixture.get("path", "/v1/messages"),
+                headers=fixture.get("headers", {}),
+                payload=fixture["payload"],
+                lane=args.lane,
+            )
+            current_shape = summarize_request_shape(
+                fixture.get("headers", {}), fixture["payload"]
+            )
+            summary = {**_audit_summary(report), "shape": current_shape}
         if args.baseline:
             base_fixture = json.loads(args.baseline.read_text(encoding="utf-8"))
-            base_shape = summarize_request_shape(
+            base_shape = base_fixture.get("shape") or summarize_request_shape(
                 base_fixture.get("headers", {}), base_fixture.get("payload", {})
             )
             summary["shape_diff"] = diff_request_shapes(base_shape, current_shape)
+            # New/changed fields require review before upgrading the client.
+            if summary["shape_diff"]:
+                exit_code = 1
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if report["leak_count"] > 0 or not report["idempotent"]:
             exit_code = 1

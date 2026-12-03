@@ -1518,6 +1518,24 @@ strict doctor 扫描活动 `type=codex` OAuth JSON 的到期元数据、保留�
 
 ## 访问日志与管理面
 
+### 客户端升级前的离线审计
+
+`scripts/cpa_client_payload_audit.py --capture-loopback --output <receipt.json>`
+只监听本机回环，不转发请求；调用方仍须隔离客户端其他 AI 出站，并使用临时配置和虚拟密钥。
+默认只保存 `redacted-audit-receipt-v1` 回执：请求头值全部遮盖，正文只在内存审计，
+工具定义以哈希比较。不要把旧版原始抓包文件当作脱敏材料共享。
+`--audit-file <receipt.json> --lane <lane> --baseline <approved-receipt.json>`
+在已知泄露、非幂等或结构差异时返回非零；结构变化须人工审查后更新基线。
+回执是捕获时证据，规则变化后需要重新捕获，不能用历史回执证明新规则生效。
+Go 夹具按 v8.1.13 matcher 核对，用真实 Go regexp 执行；不等同于生产 translator/executor 回放。
+
+原生 Antigravity `sensitive-words-replace` 保持空表，仅保留强锚定身份句规则，
+以免修改合法产品名、路径和代码。前置 admission 负责按车道处理已知包装和请求头。
+`-Apply` 在 SSH 前对托管规则做 Go RE2 预检；配置事务以备份、持久化写入、排空、
+重启及容器内配置哈希比对闭环，单文件 bind-mount 不依赖 watcher 热重载。
+管理接口未授权可读或密钥不可用时，不启用管理面、不重试认证；挂载字节一致和 readiness
+只能作为独立证据，不能替代管理接口内存态读取。
+
 doctor 会输出当前 access log 的 HTTP/上游状态和限流标记汇总，以及保留错误
 文件（最近 7 天内最新的 30 个）中的 overload 标记数量；对 499 客户端中断
 汇总 `request_time` 的 count/min/p50/max——紧簇（如 ~45.0s）即可实证调用端

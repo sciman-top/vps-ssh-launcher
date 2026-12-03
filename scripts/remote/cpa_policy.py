@@ -173,20 +173,9 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # cannot re-introduce zero-width obfuscation; `sensitive-patterns-replace`
     # and `sensitive-words-replace` remain the active systemInstruction layer.
     ("oauth", "providers", "antigravity", "sensitive-words"): [],
-    # Reviewed 2026-11-25. Antigravity's content filter returns the bare 429
-    # for agent identity literals in the system instruction (CLIProxyAPI #7553,
-    # #5751); zero-width `sensitive-words` stopped clearing it on 2026-11-17
-    # and the maintainer recommends literal replacement in systemInstruction.
-    # This map is that mechanism. It cannot reach user-role text, and it is
-    # whole-word: cpa-admission.py rewrites the identity sentence itself there
-    # and for the other agents below; the blanket user-role swap stays removed
-    # because it rewrote natural prompts.
-    ("oauth", "providers", "antigravity", "sensitive-words-replace"): {
-        "chatgpt": "chatservice",
-        "openai": "vendor",
-        "codex": "agentx",
-        "gpt": "agentx",
-    },
+    # Only anchored identity sentences may change. A whole-word table also
+    # rewrites product names, paths and code in system/developer context.
+    ("oauth", "providers", "antigravity", "sensitive-words-replace"): {},
     # Identity lines of the other coding agents, as ordered RE2 rules that run
     #  before the word map above and match the sentence or product phrase only. A
     #  whole-word "zcode" key would rewrite every `.zcode/skills` path in a ZCode

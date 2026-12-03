@@ -805,12 +805,8 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         )
         config = self._valid_cpa_policy_config(policy)
         self.assertEqual(policy["validate_config"](config), [])
-        # The swap table is the effective masking surface since the 11-17 WAF
-        # escalation: shrinking, growing, or retargeting it silently re-opens
-        # the fingerprint 429 (or rewrites more than reviewed) on the
-        # antigravity lane.
+        # Reject reintroduction of unanchored product-word rewriting.
         for bad in (
-            {},
             {"codex": "agentx"},
             {
                 "codex": "helper",

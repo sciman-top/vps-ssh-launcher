@@ -1106,4 +1106,11 @@ $unresolvedUpdaterPlaceholders = @(
 if ($unresolvedUpdaterPlaceholders.Count -gt 0) {
   throw "Unresolved updater placeholders: $($unresolvedUpdaterPlaceholders -join ',')"
 }
+# Fail before SSH/remote writes when a managed CPA regex is unsupported by Go.
+& $script:Python.Exe @($script:Python.Args + @(
+  (Join-Path $scriptDir "cpa_client_payload_audit.py"), "--validate-policy-re2"
+))
+if ($LASTEXITCODE -ne 0) {
+  throw "REFUSE managed CPA Go RE2 preflight failed; no remote apply was started."
+}
 Invoke-BwgRemoteScript -Script $applyScript -CommandTimeout 240

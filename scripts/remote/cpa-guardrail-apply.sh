@@ -1010,13 +1010,26 @@ from urllib.parse import urlparse
 
 
 def atomic_write(path: Path, text: str, mode: int) -> None:
+    # Do not churn bytes/inodes or trigger watchers on a repeated projection.
+    if path.exists() and path.read_bytes() == text.encode("utf-8"):
+        os.chmod(path, mode)
+        return
     fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     temp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            os.fchmod(handle.fileno(), mode)
             handle.write(text)
-        os.chmod(temp, mode)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temp, path)
+        # Production is Linux; Windows fixture execution has no directory fsync.
+        if os.name == "posix":
+            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         if temp.exists():
             temp.unlink()
@@ -1856,15 +1869,8 @@ antigravity_connection_pool_after["enabled"] = True
 antigravity_connection_pool_after["idle-conn-timeout"] = "30s"
 antigravity_connection_pool_after["max-idle-conns-per-host"] = 2
 antigravity_provider_after["connection-pool"] = antigravity_connection_pool_after
-# Exact replacement for the System Instruction projection (reviewed 2026-11-25):
-# Antigravity's content filter trips on these literals there. User text is not
-# rewritten here; cpa-admission.py rewrites the identity sentence itself.
-antigravity_provider_after["sensitive-words-replace"] = {
-    "chatgpt": "chatservice",
-    "openai": "vendor",
-    "codex": "agentx",
-    "gpt": "agentx",
-}
+# Keep product names, paths and code intact; only anchored rules below apply.
+antigravity_provider_after["sensitive-words-replace"] = {}
 # Identity lines of the other coding agents, as ordered RE2 rules that run
 #  before the word map above and match the sentence or product phrase only. A
 #  whole-word "zcode" key would rewrite every `.zcode/skills` path in a ZCode
@@ -2483,6 +2489,12 @@ candidate = yaml.safe_dump(
 parsed_candidate = yaml.safe_load(candidate)
 if parsed_candidate != config_after:
     raise SystemExit("candidate YAML semantic round-trip failed")
+if config_path.read_text(encoding="utf-8") != config_text:
+    raise SystemExit("REFUSE config changed during projection; preserve concurrent edit")
+# This transaction deliberately restarts CPA below under the drain lock.
+# A single-file bind mount sees the replacement only after that restart;
+# verify container bytes before reporting readiness. Never treat this as a
+# watcher-only hot reload.
 atomic_write(config_path, candidate, 0o600)
 
 # CN-lane protection (2026-11-20). Lower disabled to true on every
@@ -3265,6 +3277,15 @@ if ! docker restart cli-proxy-api >/dev/null; then
   echo "ROLLBACK cpa_restart"
   exit 1
 fi
+
+HOST_CONFIG_SHA=$(sha256sum "$DIR/config.yaml" | awk '{print $1}')
+CONTAINER_CONFIG_SHA=$(docker exec cli-proxy-api sha256sum /CLIProxyAPI/config.yaml | awk '{print $1}') || CONTAINER_CONFIG_SHA=""
+if [ -z "$HOST_CONFIG_SHA" ] || [ "$HOST_CONFIG_SHA" != "$CONTAINER_CONFIG_SHA" ]; then
+  restore_all
+  echo "ROLLBACK cpa_config_mount_mismatch"
+  exit 1
+fi
+echo "config-mount-bytes=MATCH"
 
 READY=000
 for _ in $(seq 1 30); do

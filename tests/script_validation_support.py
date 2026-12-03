@@ -377,12 +377,7 @@ class ScriptValidationMixin:
                                 "max-idle-conns-per-host": 2,
                             },
                             "sensitive-words": [],
-                            "sensitive-words-replace": {
-                                "chatgpt": "chatservice",
-                                "openai": "vendor",
-                                "codex": "agentx",
-                                "gpt": "agentx",
-                            },
+                            "sensitive-words-replace": {},
                             "sensitive-patterns-replace": json.loads(
                                 json.dumps(
                                     policy["EXPECTED_CONFIG_PATHS"][
