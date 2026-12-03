@@ -3827,28 +3827,44 @@ def _as_matched_case(matched: str, target: str) -> str:
     return target
 
 
-def neutralize_agent_identity_sentences(text: str) -> str:
-    text = preprocess_sanitize_text(text)
-    for pattern, replacement in AGENT_IDENTITY_SENTENCES:
-        text = pattern.sub(
-            lambda match, target=replacement: _as_matched_case(match.group(0), target),
-            text,
-        )
+def _replace_normalized_matches(text: str, rules: Any) -> str:
+    """Match on a normalized view, replacing only original matched spans."""
+    normalized_text = preprocess_sanitize_text(text)
+    for pattern, replacement in rules:
+        matches = list(pattern.finditer(normalized_text))
+        if not matches:
+            continue
+        view: list[str] = []
+        offsets: list[int] = []
+        for index, char in enumerate(text):
+            normalized = preprocess_sanitize_text(char)
+            if normalized:
+                view.append(normalized)
+                offsets.append(index)
+        normalized_text = "".join(view)
+        edits: list[tuple[int, int, str]] = []
+        for match in matches:
+            if match.start() == match.end():
+                continue
+            start = offsets[match.start()]
+            end = offsets[match.end() - 1] + 1
+            value = _as_matched_case(match.group(0), replacement) if replacement else ""
+            edits.append((start, end, value))
+        for start, end, value in reversed(edits):
+            text = text[:start] + value + text[end:]
+        normalized_text = preprocess_sanitize_text(text)
     return text
 
 
+def neutralize_agent_identity_sentences(text: str) -> str:
+    return _replace_normalized_matches(text, AGENT_IDENTITY_SENTENCES)
+
+
 def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
-    text = preprocess_sanitize_text(text)
-    text = _CLAUDE_BILLING_HEADER_LINE.sub("", text)
+    text = _replace_normalized_matches(text, ((_CLAUDE_BILLING_HEADER_LINE, ""),))
     text = _EMPTY_METADATA_TAG_SHELL.sub("", text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
-        for pattern, replacement in _ANTIGRAVITY_SELF_INTRO_SENTENCES:
-            text = pattern.sub(
-                lambda match, target=replacement: _as_matched_case(
-                    match.group(0), target
-                ),
-                text,
-            )
+        text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
     return neutralize_agent_identity_sentences(text)
 
 

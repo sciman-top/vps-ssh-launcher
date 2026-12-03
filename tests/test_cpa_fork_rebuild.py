@@ -1,4 +1,9 @@
+import io
+import os
+import shlex
 import subprocess
+import sys
+import tarfile
 import unittest
 from pathlib import Path
 
@@ -121,3 +126,128 @@ def test_builder_digest_selector_rejects_mismatch_on_real_bash() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "reject"
+
+
+def _run_overlay_fixture(
+    tmp_path: Path, mode: str, artifact: Path
+) -> subprocess.CompletedProcess[str]:
+    """Exercise the actual production apply block without SSH/Docker."""
+    bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    if not bash.is_file():
+        raise unittest.SkipTest("Git Bash is unavailable")
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    block = source[
+        source.index('if [ "$ARTIFACT_MODE" = patch ]; then') : source.index(
+            "BUILD_IMAGE_ID="
+        )
+    ]
+    block = block.replace(
+        "python3 - ", shlex.quote(sys.executable.replace("\\", "/")) + " - "
+    )
+    env = os.environ.copy()
+    env.update(
+        ARTIFACT_MODE=mode,
+        ARTIFACT=artifact.as_posix(),
+        SRC=tmp_path.as_posix(),
+        TRANSLATOR="internal/translator/gemini/openai/responses/example.go",
+        PRISTINE_TRANSLATOR_SHA="pristine",
+    )
+    return subprocess.run(
+        [
+            str(bash),
+            "-c",
+            "set -Eeuo pipefail\nlog() { printf '%s\\n' \"$*\"; }\n" + block,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+
+def test_patch_mode_dry_run_applies_clean_patch_and_refuses_stale_patch(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "example.txt"
+    target.write_text("old\n", encoding="utf-8")
+    patch = tmp_path / "overlay.patch"
+    patch.write_text(
+        "diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n",
+        encoding="utf-8",
+    )
+    result = _run_overlay_fixture(tmp_path, "patch", patch)
+    assert result.returncode == 0, result.stderr
+    assert target.read_text(encoding="utf-8") == "new\n"
+    stale = _run_overlay_fixture(tmp_path, "patch", patch)
+    assert stale.returncode != 0
+    assert target.read_text(encoding="utf-8") == "new\n"
+
+
+def test_legacy_port_refuses_symlink_and_parent_escape_before_extraction(
+    tmp_path: Path,
+) -> None:
+    for name, symlink in [
+        ("../escape.txt", False),
+        ("internal/translator/gemini/openai/responses/link", True),
+    ]:
+        artifact = tmp_path / "port.tar.gz"
+        with tarfile.open(artifact, "w:gz") as archive:
+            member = tarfile.TarInfo(name)
+            if symlink:
+                member.type = tarfile.SYMTYPE
+                member.linkname = "/tmp"
+                archive.addfile(member)
+            else:
+                member.size = 4
+                archive.addfile(member, io.BytesIO(b"evil"))
+        result = _run_overlay_fixture(tmp_path, "port", artifact)
+        assert result.returncode != 0, result.stdout
+        assert "PORT_UNSAFE_ENTRY" in result.stderr
+    assert not (tmp_path / "internal").exists()
+
+
+def test_legacy_port_accepts_translator_only_archive(tmp_path: Path) -> None:
+    artifact = tmp_path / "port.tar.gz"
+    relative = "internal/translator/gemini/openai/responses/example.go"
+    with tarfile.open(artifact, "w:gz") as archive:
+        member = tarfile.TarInfo(relative)
+        member.size = 7
+        archive.addfile(member, io.BytesIO(b"patched"))
+    result = _run_overlay_fixture(tmp_path, "port", artifact)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / relative).read_bytes() == b"patched"
+
+
+def test_rebuild_rejects_artifact_hash_before_remote_access(tmp_path: Path) -> None:
+    artifact = tmp_path / "overlay.patch"
+    artifact.write_text("untrusted", encoding="utf-8")
+    script = Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1"
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            str(script),
+            "-UpstreamTag",
+            "v8.1.13",
+            "-UpstreamCommit",
+            "a" * 40,
+            "-PatchPath",
+            str(artifact),
+            "-PatchSha256",
+            "b" * 64,
+            "-Overlays",
+            "daily-cap",
+            "-StageDir",
+            "/var/tmp/cpa-fixture",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Artifact SHA mismatch" in result.stderr

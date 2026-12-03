@@ -1,10 +1,22 @@
-# scripts/patches — WorkBuddy 插件历史补丁归档索引
+# scripts/patches — CPA 当前补丁与 WorkBuddy 历史归档
+
+## CPA 当前补丁
+
+`cpa-v8.1.13-daily-cap.patch` 基于上游 `v8.1.13` /
+`2609fdf2c93df26c4178528166f14f9248c4f1b2`：按凭据 UTC 日限制实际推理 HTTP
+发送次数（包含内部重试及 continuation），检查与占用原子化。额度仍为进程内
+状态，重启会清零；不统计 OAuth refresh、目录发现和 CountTokens，不构成账号
+安全保证。补丁保留 envelope effort 行为回归测试，源码适配层由上游实现替代。
+
+构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
+
+## WorkBuddy 插件历史补丁归档索引
 
 > **当前生产姿态（2026-12-03 核验）**：BWG 当前生产已切换至
 > `luode0320/cpa-workbuddy-plugin` 官方验签版 `workbuddy-provider:0.21.41`
 >（零本地源码补丁；INTL 保持卸载/closed-dark），最新状态以
 > `docs/runbooks/cpa-workbuddy-plugin.md` 与 `docs/change-evidence/` 为准。
-> 本目录下全部 15 个补丁均为旧上游 `github.com/mmqz/cpa-multi-plugins`（MIT）
+> 本目录下全部 15 个 `workbuddy-*.patch` 补丁均为旧上游 `github.com/mmqz/cpa-multi-plugins`（MIT）
 > 时期的**历史/已退役/验收专用**归档素材，禁止直接用于当前生产。
 
 - `workbuddy-v0.8.93-intl-shared-window.patch` 基于已被跨出口、跨 CDN 边缘和

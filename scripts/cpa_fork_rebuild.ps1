@@ -1,6 +1,6 @@
 #requires -Version 7
 # Rebuild the bwg CPA runtime binary from a pinned upstream tag with the local
-# Gemini raw-reasoning patch applied.
+# reviewed patch applied (or the legacy Gemini translator port).
 #
 # Why this exists: production runs a derived image whose single difference from
 # the official one is this binary (docs/runbooks/cpa-fork-image-derivation-rfc.md).
@@ -10,7 +10,7 @@
 # by hash before any compiler runs:
 #   - the commit is what the public tag says it is (GitHub ref API);
 #   - the tarball is the archive of that exact commit;
-#   - the root go.mod and the translator file are pristine upstream bytes;
+#   - the source root is the expected v8 module;
 #   - the patch still applies to a pristine checkout of the new tag -- a moved
 #     function or a renamed field fails here, not inside a production switch.
 # Nothing in production is touched: only files under the build stage.
@@ -21,10 +21,15 @@ param(
   [Parameter(Mandatory = $true)]
   [ValidatePattern("^[0-9a-f]{40}$")]
   [string]$UpstreamCommit,
-  [Parameter(Mandatory = $true)]
   [ValidatePattern("^[0-9a-f]{64}$")]
   [string]$PortSha256,
+  [string]$PatchPath,
+  [ValidatePattern("^[0-9a-f]{64}$")]
+  [string]$PatchSha256,
+  [ValidatePattern("^[a-z0-9]+(?:[+-][a-z0-9]+)*$")]
+  [string]$Overlays = 'gemini-raw',
   [Parameter(Mandatory = $true)]
+  [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
   [string]$StageDir,
   # A tag alone may be repointed. A production apply must supply the exact
   # digest (tag@sha256:...); the dry-run may use this reviewed tag only after
@@ -41,17 +46,32 @@ if ($Apply -and $BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm@s
 if ($BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm(?:@sha256:[0-9a-f]{64})?$') {
   throw 'REFUSE -BuildImage must be a versioned golang bookworm tag, optionally pinned by sha256 digest.'
 }
+# Validate the local artifact before any remote access. Exact input identity is
+# shared by dry-run and apply; no patch is inferred from a directory name.
+$patchMode = -not [string]::IsNullOrWhiteSpace($PatchPath)
+if ($patchMode) {
+  if ([string]::IsNullOrWhiteSpace($PatchSha256) -or $PortSha256) {
+    throw 'Patch mode requires -PatchSha256 and forbids -PortSha256.'
+  }
+  if ($Overlays -eq 'gemini-raw') { throw 'Patch mode requires an explicit -Overlays identity.' }
+  $artifactPath = (Resolve-Path -LiteralPath $PatchPath).Path
+  $artifactSha = $PatchSha256
+  $artifactMode = 'patch'
+} else {
+  if (-not $PortSha256 -or $PatchSha256 -or $Overlays -ne 'gemini-raw') {
+    throw 'Legacy port mode requires -PortSha256 and the gemini-raw overlay.'
+  }
+  $artifactPath = Join-Path $repoRoot ("outputs/cpa-gemini-raw-" + $UpstreamTag + ".tar.gz")
+  $artifactSha = $PortSha256
+  $artifactMode = 'port'
+}
+if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) { throw "Missing artifact: $artifactPath" }
+$artifactBytes = [IO.File]::ReadAllBytes($artifactPath)
+$actualSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($artifactBytes)).ToLowerInvariant()
+if ($actualSha -cne $artifactSha) { throw "Artifact SHA mismatch: got=$actualSha want=$artifactSha" }
+$artifactB64 = [Convert]::ToBase64String($artifactBytes)
 $python = Resolve-ProjectPython -ProjectRoot $repoRoot
 $config = Resolve-LauncherConfigPath -ProjectRoot $repoRoot
-# The port is the repository's copy, never a host file: drift between them
-# is exactly what this script must refuse. It is the upstream file with the
-# local Gemini raw-reasoning change applied, produced by a recorded 3-way
-# apply of outputs/cpa-gemini-raw.patch onto this exact upstream commit
-# (the original patch was authored against v8.0.61 and no longer applies
-# cleanly to newer tags).
-$portPath = Join-Path $repoRoot ("outputs/cpa-gemini-raw-" + $UpstreamTag + ".tar.gz")
-if (-not (Test-Path -LiteralPath $portPath)) { throw "Missing port artifact: $portPath" }
-$portB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($portPath))
 $mode = if ($Apply) { 'apply' } else { 'dry-run' }
 $command = @'
 set -Eeuo pipefail
@@ -59,7 +79,9 @@ umask 077
 MODE='__MODE__'
 VERSION_TAG='__TAG__'
 UPSTREAM_COMMIT='__COMMIT__'
-PORT_SHA='__PORTSHA__'
+ARTIFACT_SHA='__ARTIFACTSHA__'
+ARTIFACT_MODE='__ARTIFACTMODE__'
+OVERLAYS='__OVERLAYS__'
 BUILD_IMAGE='__BUILDIMAGE__'
 STAGE='__STAGE__'
 # Build on local disk, not on /root: this host runs overlayfs and a bind
@@ -68,7 +90,7 @@ STAGE='__STAGE__'
 # the same directory succeeded run by run (2026-11-16). A build directory
 # that must disappear on success is also the right place for /tmp.
 BUILD_ROOT=/var/tmp/cpa-fork-build-${VERSION_TAG}
-BUILD_TAG=${VERSION_TAG#v}-gemini-raw
+BUILD_TAG=${VERSION_TAG#v}-${OVERLAYS//+/-}
 SRC="$BUILD_ROOT/src"
 TARBALL="$BUILD_ROOT/CLIProxyAPI-$VERSION_TAG.tar.gz"
 TRANSLATOR=internal/translator/gemini/openai/responses/gemini_openai-responses_response.go
@@ -78,17 +100,19 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 exec 9>/run/vps-ssh-launcher-maintenance.lock
 flock -w 60 -x 9 || { echo 'LOCK_BUSY'; exit 75; }
 
+# Refuse symlinked/overlapping workspaces before resetting a disposable tree.
 mkdir -m 700 -p "$STAGE"
+[ "$(realpath -e "$STAGE")" = "$STAGE" ] || { log STAGE_SYMLINK_REFUSED; exit 20; }
+if [[ "$STAGE/" == "$BUILD_ROOT/"* || "$BUILD_ROOT/" == "$STAGE/"* ]]; then
+  log STAGE_OVERLAP_REFUSED; exit 20
+fi
 mkdir -m 700 -p "$BUILD_ROOT"
-PORT_DIR="$STAGE/port"
-rm -rf "$PORT_DIR"; mkdir -m 700 "$PORT_DIR"
-printf '%s' '__PORT_B64__' | base64 -d >"$STAGE/port.tar.gz"
-GOT_PORT=$(sha256sum "$STAGE/port.tar.gz" | cut -d' ' -f1)
-[ "$GOT_PORT" = "$PORT_SHA" ] || { log "PORT_SHA_MISMATCH got=$GOT_PORT"; exit 20; }
-tar -xzf "$STAGE/port.tar.gz" -C "$PORT_DIR"
-PORT_FILE_COUNT=$(find "$PORT_DIR" -type f | wc -l)
-[ "$PORT_FILE_COUNT" -ge 1 ] || { log "PORT_EMPTY"; exit 20; }
-log "PORT_OK files=$PORT_FILE_COUNT sha=$GOT_PORT"
+[ "$(realpath -e "$BUILD_ROOT")" = "$BUILD_ROOT" ] || { log BUILD_ROOT_SYMLINK_REFUSED; exit 20; }
+ARTIFACT="$STAGE/overlay-input"
+printf '%s' '__ARTIFACT_B64__' | base64 -d >"$ARTIFACT"
+GOT_ARTIFACT=$(sha256sum "$ARTIFACT" | cut -d' ' -f1)
+[ "$GOT_ARTIFACT" = "$ARTIFACT_SHA" ] || { log "ARTIFACT_SHA_MISMATCH got=$GOT_ARTIFACT"; exit 20; }
+log "ARTIFACT_OK mode=$ARTIFACT_MODE sha=$GOT_ARTIFACT"
 
 # A tag is a claim; the archive name carries the commit and is what gets hashed.
 TAG_COMMIT=$(curl --fail --silent --show-error --location --max-time 30 \
@@ -116,7 +140,8 @@ MODULE=$(tar -xzf "$TARBALL" -O "$TREE/go.mod" | head -1 | tr -d '\r'; true)
 [ "$MODULE" = 'module github.com/router-for-me/CLIProxyAPI/v8' ] || {
   log "SOURCEROOT_NOT_CLIPROXY_V8 module=$MODULE"; exit 20;
 }
-rm -rf "$SRC"
+[ ! -L "$SRC" ] || { log SOURCE_SYMLINK_REFUSED; exit 20; }
+rm -rf -- "$SRC"
 mkdir -m 700 "$SRC"
 tar -xzf "$TARBALL" -C "$SRC" --strip-components=1
 
@@ -125,14 +150,36 @@ GOMOD_SHA=$(sha256sum "$SRC/go.mod" | cut -d' ' -f1)
 log "PRISTINE_TRANSLATOR_SHA=$PRISTINE_TRANSLATOR_SHA"
 log "GOMOD_SHA=$GOMOD_SHA"
 
-# The port carries only the translator package, so a hostile or stale port
-# cannot rewrite unrelated upstream code: every entry must live under that
-# directory, and the resulting file must differ from pristine in the expected
-# number of lines (a silent merge conflict would change far more).
-if [ "$MODE" = apply ]; then
-  BAD=$(cd "$PORT_DIR" && find . -type f ! -path "./internal/translator/gemini/openai/responses/*" | head -5)
-  [ -z "$BAD" ] || { log "PORT_PATH_ESCAPE $BAD"; exit 20; }
-  ( cd "$SRC" && tar -xzf "$STAGE/port.tar.gz" )
+# Both modes apply onto the disposable pristine source during dry-run too.
+# git apply refuses path traversal by default; do not use --unsafe-paths.
+if [ "$ARTIFACT_MODE" = patch ]; then
+  git -C "$SRC" apply --check "$ARTIFACT"
+  git -C "$SRC" apply "$ARTIFACT"
+  log PATCH_APPLIED_OK
+else
+  # Check archive paths and entry types BEFORE extraction. A symlink in a port
+  # must never redirect extraction out of the source tree.
+  python3 - "$ARTIFACT" "$SRC" <<'PYPORT'
+import pathlib, sys, tarfile
+prefix = "internal/translator/gemini/openai/responses"
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    members = archive.getmembers()
+    files = 0
+    for member in members:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isdir() or member.isfile()):
+            raise SystemExit("PORT_UNSAFE_ENTRY")
+        name = str(path)
+        if member.isfile():
+            if not name.startswith(prefix + "/"):
+                raise SystemExit("PORT_PATH_ESCAPE")
+            files += 1
+        elif name != "." and name != prefix and not prefix.startswith(name + "/") and not name.startswith(prefix + "/"):
+            raise SystemExit("PORT_PATH_ESCAPE")
+    if not files:
+        raise SystemExit("PORT_EMPTY")
+    archive.extractall(sys.argv[2], members=members, filter="data")
+PYPORT
   PATCHED_TRANSLATOR_SHA=$(sha256sum "$SRC/$TRANSLATOR" | cut -d' ' -f1)
   [ "$PATCHED_TRANSLATOR_SHA" != "$PRISTINE_TRANSLATOR_SHA" ] || { log "PORT_NO_EFFECT"; exit 20; }
   log "PATCHED_TRANSLATOR_SHA=$PATCHED_TRANSLATOR_SHA"
@@ -142,7 +189,7 @@ BUILD_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$BUILD_IMAGE" 2>/dev/n
   log "BUILD_IMAGE_MISSING $BUILD_IMAGE"; exit 20;
 }
 log "BUILD_IMAGE_ID=$BUILD_IMAGE_ID image=$BUILD_IMAGE"
-if [[ "$MODE" = apply && "$BUILD_IMAGE" == *'@sha256:'* ]]; then
+if [[ "$BUILD_IMAGE" == *'@sha256:'* ]]; then
   EXPECTED_PLATFORM_DIGEST=${BUILD_IMAGE##*@}
   BUILD_PLATFORM_DIGESTS=$(docker image inspect \
     --format '{{range .RepoDigests}}{{println .}}{{end}}' \
@@ -173,7 +220,7 @@ if [[ "$MODE" = apply && "$BUILD_IMAGE" == *'@sha256:'* ]]; then
 fi
 
 if [ "$MODE" = dry-run ]; then
-  log "DRY_RUN_OK tag=$VERSION_TAG commit=$UPSTREAM_COMMIT port=$PORT_SHA tarball=$TARBALL_SHA"
+  log "DRY_RUN_OK tag=$VERSION_TAG commit=$UPSTREAM_COMMIT overlay=$OVERLAYS artifact=$ARTIFACT_SHA tarball=$TARBALL_SHA"
   exit 0
 fi
 
@@ -200,24 +247,36 @@ fi
 log "BUILD_MEM_CAP_OK cap_mb=$BUILD_MEM_CAP avail_mb=$HOST_AVAIL_MB floor_mb=$BUILD_MEM_FLOOR_MB"
 
 docker run --rm --cpus=2 --memory=${BUILD_MEM_CAP}m -v "$SRC":/src -w /src \
-  -e CGO_ENABLED=1 -e GOFLAGS=-mod=mod -e GOTOOLCHAIN=local "$BUILD_IMAGE" bash -c '
+  -e CGO_ENABLED=1 -e GOFLAGS=-mod=readonly -e GOTOOLCHAIN=local -e ARTIFACT_MODE="$ARTIFACT_MODE" "$BUILD_IMAGE" bash -c '
 set -Eeuo pipefail
 go version
-go vet ./internal/translator/gemini/openai/responses/
-go test -count=1 ./internal/translator/gemini/openai/responses/
+if [ "$ARTIFACT_MODE" = patch ]; then
+  go vet ./internal/config ./internal/thinking ./internal/runtime/executor/helps
+  go test -count=1 ./internal/config ./internal/thinking ./internal/runtime/executor/helps ./internal/cache ./internal/pluginhost
+  go test -count=1 ./internal/runtime/executor -run "TestAntigravityDailyCap|TestAntigravityFailoverScrub|TestAntigravitySignature"
+else
+  go vet ./internal/translator/gemini/openai/responses/
+  go test -count=1 ./internal/translator/gemini/openai/responses/
+fi
 ' 2>&1 | tail -20
-log 'TRANSLATOR_TESTS_OK'
+log 'OVERLAY_TESTS_OK'
 
 docker run --rm --cpus=2 --memory=${BUILD_MEM_CAP}m -v "$SRC":/src -w /src \
-  -e CGO_ENABLED=1 -e GOFLAGS=-mod=mod -e GOTOOLCHAIN=local "$BUILD_IMAGE" bash -c '
+  -e CGO_ENABLED=1 -e GOFLAGS=-mod=readonly -e GOTOOLCHAIN=local -e ARTIFACT_MODE="$ARTIFACT_MODE" "$BUILD_IMAGE" bash -c '
 set -Eeuo pipefail
 go build -buildvcs=false -trimpath \
-  -ldflags="-s -w -X main.Version='"$VERSION_TAG"' -X main.Commit='"$UPSTREAM_COMMIT"'+gemini-raw -X main.BuildDate='"$(date -u +%FT%TZ)"'" \
+  -ldflags="-s -w -X main.Version='"$VERSION_TAG"' -X main.Commit='"$UPSTREAM_COMMIT+$OVERLAYS"' -X main.BuildDate='"$(date -u +%FT%TZ)"' -X internal/buildinfo.Version='"$VERSION_TAG"' -X internal/buildinfo.Commit='"$UPSTREAM_COMMIT+$OVERLAYS"' -X internal/buildinfo.BuildDate='"$(date -u +%FT%TZ)"'" \
   -o /src/CLIProxyAPI.out ./cmd/server/
 '
 install -m 755 "$SRC/CLIProxyAPI.out" "$OUT"
 NEW_SHA=$(sha256sum "$OUT" | cut -d' ' -f1)
 log "BUILT_SHA=$NEW_SHA"
+python3 - "$STAGE/build-manifest.json" "$VERSION_TAG" "$UPSTREAM_COMMIT" "$OVERLAYS" "$ARTIFACT_SHA" "$TARBALL_SHA" "$BUILD_IMAGE" "$BUILD_IMAGE_ID" "$NEW_SHA" <<'PYMANIFEST'
+import json, sys
+from pathlib import Path
+keys = ("upstream_tag", "upstream_commit", "overlays", "artifact_sha256", "source_archive_sha256", "builder_reference", "builder_image_id", "binary_sha256")
+Path(sys.argv[1]).write_text(json.dumps(dict(zip(keys, sys.argv[2:])), indent=2) + "\n", encoding="utf-8")
+PYMANIFEST
 # The build root is disposable once its one product is installed; keeping it
 # would leave a multi-GB module cache copy on a 40 GB disk.
 rm -rf "$BUILD_ROOT"
@@ -227,10 +286,12 @@ log "BUILT_PATH=$OUT"
 $command = $command.Replace('__MODE__', $mode)
 $command = $command.Replace('__TAG__', $UpstreamTag)
 $command = $command.Replace('__COMMIT__', $UpstreamCommit)
-$command = $command.Replace('__PORTSHA__', $PortSha256)
+$command = $command.Replace('__ARTIFACTSHA__', $artifactSha)
+$command = $command.Replace('__ARTIFACTMODE__', $artifactMode)
+$command = $command.Replace('__OVERLAYS__', $Overlays)
 $command = $command.Replace('__BUILDIMAGE__', $BuildImage)
 $command = $command.Replace('__STAGE__', $StageDir.TrimEnd('/'))
-$command = $command.Replace('__PORT_B64__', $portB64)
+$command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
 if ($command -match '__[A-Z_]{3,}__') {
   throw 'Unfilled template placeholder.'
 }

@@ -2,7 +2,7 @@
 
 **状态**：已实施（2026-11-09，用户授权后落地；回执
 [20261109-bwg-cpa-fork-image-convergence.md](../change-evidence/20261109-bwg-cpa-fork-image-convergence.md)）。
-当前生产 = 派生镜像 `cli-proxy-api-fork:v8.0.79-gemini-raw`（2026-11-19 换芯，回执
+2026-11-19 时的生产 = 派生镜像 `cli-proxy-api-fork:v8.0.79-gemini-raw`（换芯回执
 [20261119-bwg-cpa-v8079-swap.md](../change-evidence/20261119-bwg-cpa-v8079-swap.md)），
 bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏差（source 门禁降为
 报告项、tag+hash 门禁替代 digest 钉定、canary 扩展为 fork 时代全拒）见回执 §4。
@@ -18,6 +18,35 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
 无常驻服务、无凭据、不占监听端口），而不是新建 registry。
 启用 registry 的三个前置条件见
 [registry 决策台账](../change-evidence/20261109-bwg-registry-decision-and-rollback-identity.md) §5。
+
+## 2026-12-03 更新：明确补丁输入的重建入口
+
+当前生产身份以 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准；下文旧版本名是历史记录。
+二进制重建统一使用 `scripts/cpa_fork_rebuild.ps1`，支持两种互斥输入：
+
+- 当前补丁：`-PatchPath`、`-PatchSha256`、`-Overlays`，明确指定本地补丁和身份。
+- 旧 Gemini port：保留 `-PortSha256`，仍读取 `outputs/cpa-gemini-raw-<tag>.tar.gz`。
+
+```powershell
+$patch = './scripts/patches/<reviewed-overlay>.patch'
+$sha = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant()
+pwsh -NoProfile -File ./scripts/cpa_fork_rebuild.ps1 `
+  -UpstreamTag v8.1.13 -UpstreamCommit 2609fdf2c93df26c4178528166f14f9248c4f1b2 `
+  -PatchPath $patch -PatchSha256 $sha -Overlays daily-cap `
+  -StageDir /var/tmp/cpa-reviewed-output `
+  -BuildImage golang:1.26.10-bookworm@sha256:<reviewed-builder-digest>
+# 核对 DRY_RUN_OK 后，以相同参数加 -Apply 编译；不会换芯。
+```
+
+两种模式在本地先核对输入 SHA，再核对上游 tag→commit；dry-run 与 apply 均在隔离源码树
+验证并应用输入。补丁模式使用 `git apply --check` 后再应用，不容许模糊匹配；旧 port 在
+解包前验证路径与类型，拒绝越界路径、符号链接及非 translator 包文件。指定 builder digest
+时两种模式都读回核验；apply 强制提供 digest。
+
+补丁模式覆盖 config/thinking/helps/cache/pluginhost 包与 executor 的 daily-cap、failover scrub、
+签名定向测试，旧 port 保留 translator vet/test。依赖使用 `-mod=readonly`，构建同时写入
+`main.*` 与 `internal/buildinfo.*` 的版本身份。保留动态内存护栏与事务锁；内存不足时停止，
+改用本地构建，不提高生产主机内存占用。产物落在 `-StageDir`，镜像派生与换芯仍是独立事务。
 
 ## 2026-11-16 更新：二进制重建已参数化
 

@@ -31,6 +31,26 @@ class TestCpaRequest429Defense(unittest.TestCase):
         cls.policy = load_policy_module()
         cls.admission = load_admission_module()
 
+    def test_identity_cleanup_preserves_unmatched_unicode(self) -> None:
+        clean = self.admission["_neutralize_lane_identity_sentences"]
+        samples = [
+            "Please preserve 👩‍💻 and a\u200bb in this fixture.",
+            "D:/fixtures/full　width.txt",
+            "می‌روم",
+        ]
+        for lane in ("antigravity-oauth", "workbuddy-oauth", "zcode-start-plan"):
+            for text in samples:
+                with self.subTest(lane=lane, text=text):
+                    self.assertEqual(clean(text, lane), text)
+                    mixed = (
+                        "You\u00a0are Cl\u200baude Code, Anthropic’s official CLI for Claude. "
+                        + text
+                    )
+                    result = clean(mixed, lane)
+                    self.assertTrue(result.endswith(text), result)
+                    self.assertNotIn("Cl\u200baude Code", result)
+                    self.assertEqual(clean(result, lane), result)
+
     def test_go_re2_compiles_all_managed_policy_patterns(self) -> None:
         if not shutil.which("go"):
             self.skipTest("go toolchain not installed")
