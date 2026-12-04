@@ -33,4 +33,10 @@ pwsh -NoProfile -File scripts/cpa_bwg_guardrails.ps1 -Observe
 
 ## 停止与回滚
 
-代码、宿主配置和远端均无变更，无部署回滚动作。本文件为脱敏事故记录，可独立撤回。证明层级为线上只读观测加相关回归通过；未建立新的 `controlled_live` 或 `live_accepted`，未宣称用户故障已修复。若再次排查，以新失败时间与请求链为输入；不得为等待恢复建立模型心跳或自动重试循环。
+### 后续宿主配置修正
+
+用户继续授权修复后，发现现役 `model_providers.codex_local_access` 未显式配置 `request_max_retries` 和 `stream_max_retries`。顶层同名键不能单独证明 provider 的实际预算。本次在用户目录 `.codex/config.toml` 的该 provider 下显式设置二者为 `0`；未改 endpoint、key、模型或其他表。写入前构造候选并以 TOML 结构比较确认仅两键变化，保存原始字节备份 `config.toml.capacity-backup-20261205T024057`，写后解析回读通过。
+
+这是容量事件期间避免不明确默认重放预算的宿主配置收紧，不是消除上游过载。既有文档为传输截断建议的流重连预算 2 本轮未采用：本批失败是明确容量拒绝，并非已证明的可恢复截断。`pytest tests/test_cockpit_provider_health.py -k retry -q` 为 `1 passed, 78 deselected`；该测试覆盖审计规则，不证明客户端加载。未重启客户端，当前会话是否加载新配置未验证；回滚仅恢复该 provider 的两键到备份值，保留之后的其他修改，不整文件覆盖。
+
+首轮代码、宿主配置和远端均无变更；后续宿主两键修正按上节回滚，远端仍无变更。本文件为脱敏事故记录，可独立撤回。证明层级为线上只读观测、相关回归通过及宿主配置写入回读；未建立新的 `controlled_live` 或 `live_accepted`，未宣称用户故障已修复。若再次排查，以新失败时间与请求链为输入；不得为等待恢复建立模型心跳或自动重试循环。
