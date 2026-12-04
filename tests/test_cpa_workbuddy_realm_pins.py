@@ -48,16 +48,41 @@ def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     assert len(cn) == 1
     assert cn[0]["provider"] == "workbuddy-provider"
     # The paid primary, glm-5.4 opened as a second pin on the same lane and
-    # credential pool (2026-11-26, user directive), and the PAID hy4 flash
-    # tier (2026-11-28, user directive; the promo pin hy4flash-free lasted
-    # most of one day before the user moved it to the paid sibling).
+    # credential pool (2026-11-26, user directive), the PAID hy4 flash tier
+    # (2026-11-28, user directive; the promo pin hy4flash-free lasted most
+    # of one day before the user moved it to the paid sibling), and the bare
+    # minimax-m4 pin (2026-12-04, user directive).
     assert cn[0]["models"] == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
         "glm-5.4",
         "hy4flash",
+        "minimax-m4",
     ]
     assert cn[0]["admission_lane"] == "workbuddy-oauth"
+
+
+def test_minimax_m4_is_a_bare_pin_without_alias_or_exclusion() -> None:
+    """The 2026-12-04 user directive opened minimax-m4 directly: the name
+    stays out of every alias bridge and out of the plugin exclusion list,
+    and the catalog_check alias validation has nothing to reject."""
+    manifest = _manifest()
+    cn_models = [
+        model
+        for route in manifest["plugin_routes"]
+        if route["realm"] == "cn"
+        for model in route["models"]
+    ]
+    assert "minimax-m4" in cn_models
+    tombstones = manifest["plugin_exclusions"]["workbuddy-provider"]
+    assert "minimax-m4" not in tombstones
+    aliases = {
+        entry["alias"].lower()
+        for entries in (manifest.get("oauth_model_aliases") or {}).values()
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("alias"), str)
+    }
+    assert "minimax-m4" not in aliases
 
 
 def test_manifest_intl_pin_is_retired() -> None:
@@ -99,8 +124,10 @@ def test_hy4free_and_promo_pin_never_return_and_intl_stays_retired() -> None:
     admission_models = cpa_catalog_expectations.WORKBUDDY_PLUGIN_ADMISSION_MODELS
     assert "intl" not in models
     assert "intl" not in admission_models
-    assert models["cn"][-1] == "hy4flash"
-    assert admission_models["cn"][-1] == "hy4flash"
+    assert models["cn"][-2] == "hy4flash"
+    assert models["cn"][-1] == "minimax-m4"
+    assert admission_models["cn"][-2] == "hy4flash"
+    assert admission_models["cn"][-1] == "minimax-m4"
 
 
 def test_legacy_workbuddy_provider_route_is_gone() -> None:

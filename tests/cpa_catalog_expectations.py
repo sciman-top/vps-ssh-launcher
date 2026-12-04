@@ -106,6 +106,9 @@ ADMISSION_LANE_MODELS = {
         "glm-5.3-flash-wb",
         "glm-5.4-wb",
         "hy4flash",
+        # minimax-m4 opened as a bare CN plugin pin 2026-12-04 (user
+        # directive) after surfacing via the plugin's dynamic catalog.
+        "minimax-m4",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
     "zhipu-coding-plan": [
@@ -126,7 +129,14 @@ WORKBUDDY_PLUGIN_MODELS = {
     # hy4flash-free and moved to its paid sibling hy4flash (x0.03) the same
     # day, ahead of the promo's 2026-11-30 expiry; the INTL retirement stays
     # untouched.
-    "cn": ["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.4", "hy4flash"],
+    "cn": [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "glm-5.4",
+        "hy4flash",
+        # minimax-m4: bare CN pin opened 2026-12-04 (user directive).
+        "minimax-m4",
+    ],
 }
 WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
     "cn": [
@@ -134,6 +144,7 @@ WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
         "glm-5.3-flash-wb",
         "glm-5.4-wb",
         "hy4flash",
+        "minimax-m4",
     ],
 }
 

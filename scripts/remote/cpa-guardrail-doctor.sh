@@ -585,6 +585,7 @@ expected = {
         "glm-5.3-flash-wb",
         "glm-5.4-wb",
         "hy4flash",
+        "minimax-m4",
     ],
 }
 
