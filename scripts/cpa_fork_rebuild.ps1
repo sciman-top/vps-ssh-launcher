@@ -14,6 +14,18 @@
 #   - the patch still applies to a pristine checkout of the new tag -- a moved
 #     function or a renamed field fails here, not inside a production switch.
 # Nothing in production is touched: only files under the build stage.
+#
+# Build sites:
+#   bwg    (default) isolated docker build on the host, builder image pinned by
+#          digest, memory gate enforced by the container's own memcg.
+#   local  the same payload in the local WSL distro, toolchain pinned by the Go
+#          version of the -BuildImage tag. The 2 GB host cannot hold the
+#          executor test-package compile in its service steady state: on
+#          2026-12-05 a single compile at ~1.07 GB RSS pinned the builder memcg
+#          at both cap sizes the host allows and thrashed the host, so a local
+#          build is the sanctioned path there. The binary then carries the
+#          distro's glibc baseline, which the bwg image step checks (GLIBC <=
+#          2.36 plus a bookworm smoke run) before anything is switched.
 param(
   [Parameter(Mandatory = $true)]
   [ValidatePattern("^v[0-9]+\.[0-9]+\.[0-9]+$")]
@@ -31,21 +43,31 @@ param(
   [Parameter(Mandatory = $true)]
   [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
   [string]$StageDir,
-  # A tag alone may be repointed. A production apply must supply the exact
-  # digest (tag@sha256:...); the dry-run may use this reviewed tag only after
-  # reporting the local image ID so the operator can pin it.
+  # A tag alone may be repointed. A production apply on bwg must supply the
+  # exact digest (tag@sha256:...); the dry-run may use this reviewed tag only
+  # after reporting the local image ID so the operator can pin it.
   [string]$BuildImage = 'golang:1.26.10-bookworm',
+  [ValidateSet('bwg', 'local')]
+  [string]$BuildSite = 'bwg',
+  # local only: an empty value targets the default WSL distro.
+  [string]$WslDistro = '',
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repoRoot 'scripts/lib/project_environment.ps1')
-if ($Apply -and $BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm@sha256:[0-9a-f]{64}$') {
+if ($Apply -and $BuildSite -eq 'bwg' -and $BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm@sha256:[0-9a-f]{64}$') {
   throw 'REFUSE -Apply requires -BuildImage golang:<version>-bookworm@sha256:<digest>.'
 }
-if ($BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm(?:@sha256:[0-9a-f]{64})?$') {
+if ($BuildImage -notmatch '^golang:([0-9]+\.[0-9]+\.[0-9]+)-bookworm(?:@sha256:[0-9a-f]{64})?$') {
   throw 'REFUSE -BuildImage must be a versioned golang bookworm tag, optionally pinned by sha256 digest.'
 }
+# A digest names an image; the local site has no image, so its pin is the tag's
+# Go version. Accepting a digest there would claim a pin that is never checked.
+if ($BuildSite -eq 'local' -and $BuildImage -match '@sha256:') {
+  throw 'REFUSE -BuildSite local pins the toolchain by the Go version of -BuildImage; pass golang:<version>-bookworm without a digest.'
+}
+$goVersion = $Matches[1]
 # Validate the local artifact before any remote access. Exact input identity is
 # shared by dry-run and apply; no patch is inferred from a directory name.
 $patchMode = -not [string]::IsNullOrWhiteSpace($PatchPath)
@@ -77,12 +99,14 @@ $command = @'
 set -Eeuo pipefail
 umask 077
 MODE='__MODE__'
+SITE='__SITE__'
 VERSION_TAG='__TAG__'
 UPSTREAM_COMMIT='__COMMIT__'
 ARTIFACT_SHA='__ARTIFACTSHA__'
 ARTIFACT_MODE='__ARTIFACTMODE__'
 OVERLAYS='__OVERLAYS__'
 BUILD_IMAGE='__BUILDIMAGE__'
+GO_VERSION='__GOVERSION__'
 STAGE='__STAGE__'
 # Build on local disk, not on /root: this host runs overlayfs and a bind
 # mount of a directory under / just made a full compile fail with
@@ -97,8 +121,10 @@ TRANSLATOR=internal/translator/gemini/openai/responses/gemini_openai-responses_r
 OUT="$STAGE/CLIProxyAPI-$BUILD_TAG"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
-exec 9>/run/vps-ssh-launcher-maintenance.lock
-flock -w 60 -x 9 || { echo 'LOCK_BUSY'; exit 75; }
+if [ "$SITE" = bwg ]; then
+  exec 9>/run/vps-ssh-launcher-maintenance.lock
+  flock -w 60 -x 9 || { echo 'LOCK_BUSY'; exit 75; }
+fi
 
 # Refuse symlinked/overlapping workspaces before resetting a disposable tree.
 mkdir -m 700 -p "$STAGE"
@@ -185,43 +211,53 @@ PYPORT
   log "PATCHED_TRANSLATOR_SHA=$PATCHED_TRANSLATOR_SHA"
 fi
 
-BUILD_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$BUILD_IMAGE" 2>/dev/null) || {
-  log "BUILD_IMAGE_MISSING $BUILD_IMAGE"; exit 20;
-}
-log "BUILD_IMAGE_ID=$BUILD_IMAGE_ID image=$BUILD_IMAGE"
-if [[ "$BUILD_IMAGE" == *'@sha256:'* ]]; then
-  EXPECTED_PLATFORM_DIGEST=${BUILD_IMAGE##*@}
-  BUILD_PLATFORM_DIGESTS=$(docker image inspect \
-    --format '{{range .RepoDigests}}{{println .}}{{end}}' \
-    "$BUILD_IMAGE_ID" 2>/dev/null | sort -u) || {
-    log "BUILD_IMAGE_DIGEST_UNREADABLE image=$BUILD_IMAGE";
-    exit 20;
+if [ "$SITE" = local ]; then
+  # No image to pin here: the pin is the tag's Go version, read from the local
+  # toolchain with GOTOOLCHAIN=local so no toolchain download can satisfy it.
+  command -v go >/dev/null 2>&1 || { PATH="/usr/local/go/bin:$PATH"; export PATH; }
+  WANT_GO="go version go${GO_VERSION} linux/amd64"
+  GOT_GO=$(GOTOOLCHAIN=local go version 2>/dev/null || true)
+  [ "$GOT_GO" = "$WANT_GO" ] || { log "LOCAL_TOOLCHAIN_MISMATCH got='${GOT_GO:-none}' want='$WANT_GO'"; exit 20; }
+  BUILD_IMAGE_ID="local-toolchain:go${GO_VERSION}"
+  BUILDER_REFERENCE="local-wsl go${GO_VERSION} linux/amd64"
+  BUILDER_GLIBC=$(ldd --version 2>/dev/null | head -1 || true)
+  log "LOCAL_TOOLCHAIN_OK $GOT_GO glibc='$BUILDER_GLIBC'"
+else
+  BUILD_IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$BUILD_IMAGE" 2>/dev/null) || {
+    log "BUILD_IMAGE_MISSING $BUILD_IMAGE"; exit 20;
   }
-  if [[ ! "$EXPECTED_PLATFORM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    log "BUILD_IMAGE_DIGEST_INVALID image=$BUILD_IMAGE";
-    exit 20;
-  fi
-  # Docker may publish both an exact platform digest and a manifest digest.
-  # Match one complete RepoDigest line literally; do not let a mirror or a
-  # different platform digest be treated as the requested builder.
-  BUILD_DIGEST_MATCHED=0
-  while IFS= read -r BUILD_IMAGE_REPO_DIGEST; do
-    if [ "$BUILD_IMAGE_REPO_DIGEST" = "golang@$EXPECTED_PLATFORM_DIGEST" ]; then
-      BUILD_DIGEST_MATCHED=1
-      break
+  log "BUILD_IMAGE_ID=$BUILD_IMAGE_ID image=$BUILD_IMAGE"
+  if [[ "$BUILD_IMAGE" == *'@sha256:'* ]]; then
+    EXPECTED_PLATFORM_DIGEST=${BUILD_IMAGE##*@}
+    BUILD_PLATFORM_DIGESTS=$(docker image inspect \
+      --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+      "$BUILD_IMAGE_ID" 2>/dev/null | sort -u) || {
+      log "BUILD_IMAGE_DIGEST_UNREADABLE image=$BUILD_IMAGE";
+      exit 20;
+    }
+    if [[ ! "$EXPECTED_PLATFORM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      log "BUILD_IMAGE_DIGEST_INVALID image=$BUILD_IMAGE";
+      exit 20;
     fi
-  done <<<"$BUILD_PLATFORM_DIGESTS"
-  if [ "$BUILD_DIGEST_MATCHED" != 1 ]; then
-    BUILD_DIGEST_OBSERVED=$(printf '%s\n' "$BUILD_PLATFORM_DIGESTS" | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')
-    log "BUILD_IMAGE_DIGEST_MISMATCH expected=golang@$EXPECTED_PLATFORM_DIGEST observed=${BUILD_DIGEST_OBSERVED:-none}";
-    exit 20;
+    # Docker may publish both an exact platform digest and a manifest digest.
+    # Match one complete RepoDigest line literally; do not let a mirror or a
+    # different platform digest be treated as the requested builder.
+    BUILD_DIGEST_MATCHED=0
+    while IFS= read -r BUILD_IMAGE_REPO_DIGEST; do
+      if [ "$BUILD_IMAGE_REPO_DIGEST" = "golang@$EXPECTED_PLATFORM_DIGEST" ]; then
+        BUILD_DIGEST_MATCHED=1
+        break
+      fi
+    done <<<"$BUILD_PLATFORM_DIGESTS"
+    if [ "$BUILD_DIGEST_MATCHED" != 1 ]; then
+      BUILD_DIGEST_OBSERVED=$(printf '%s\n' "$BUILD_PLATFORM_DIGESTS" | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')
+      log "BUILD_IMAGE_DIGEST_MISMATCH expected=golang@$EXPECTED_PLATFORM_DIGEST observed=${BUILD_DIGEST_OBSERVED:-none}";
+      exit 20;
+    fi
+    log "BUILD_IMAGE_DIGEST_VERIFIED $EXPECTED_PLATFORM_DIGEST"
   fi
-  log "BUILD_IMAGE_DIGEST_VERIFIED $EXPECTED_PLATFORM_DIGEST"
-fi
-
-if [ "$MODE" = dry-run ]; then
-  log "DRY_RUN_OK tag=$VERSION_TAG commit=$UPSTREAM_COMMIT overlay=$OVERLAYS artifact=$ARTIFACT_SHA tarball=$TARBALL_SHA"
-  exit 0
+  BUILDER_REFERENCE="$BUILD_IMAGE"
+  BUILDER_GLIBC=$(docker run --rm --entrypoint ldd "$BUILD_IMAGE" --version 2>/dev/null | head -1 || true)
 fi
 
 # The builder once ran with a fixed 1900 MB memory cap. On this 2 GB host that
@@ -231,23 +267,53 @@ fi
 # CPA live -- the next global-OOM victim could have been either of those.
 # Size the container from MemAvailable instead (it already counts reclaimable
 # page cache), keep a host headroom, and refuse a build the host cannot hold:
-# an undersized cap would only move the kill inside the builder's memcg, but
-# the observed compile+link demand (~1.4 GB+ anon) says such a build would
-# fail anyway. Building locally remains the alternative for a busy host.
+# an undersized cap would only move the kill inside the builder's memcg, and
+# the executor test-package compile alone needs more than the host keeps free
+# in its service steady state (2026-12-05). The dry run only reports the
+# verdict; the local site has no memcg and is not gated.
 HOST_AVAIL_KB=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
 HOST_AVAIL_MB=$((HOST_AVAIL_KB / 1024))
 BUILD_MEM_FLOOR_MB=1500
 BUILD_MEM_HEADROOM_MB=256
 BUILD_MEM_CAP=$((HOST_AVAIL_MB - BUILD_MEM_HEADROOM_MB))
 if [ "$BUILD_MEM_CAP" -gt 1900 ]; then BUILD_MEM_CAP=1900; fi
-if [ "$BUILD_MEM_CAP" -lt "$BUILD_MEM_FLOOR_MB" ]; then
-  log "BUILD_MEM_REFUSED avail_mb=$HOST_AVAIL_MB cap_mb=$BUILD_MEM_CAP floor_mb=$BUILD_MEM_FLOOR_MB hint='build locally or free host memory first'"
-  exit 20
-fi
-log "BUILD_MEM_CAP_OK cap_mb=$BUILD_MEM_CAP avail_mb=$HOST_AVAIL_MB floor_mb=$BUILD_MEM_FLOOR_MB"
+MEM_HOLDS=yes
+if [ "$BUILD_MEM_CAP" -lt "$BUILD_MEM_FLOOR_MB" ]; then MEM_HOLDS=no; fi
 
-docker run --rm --cpus=2 --memory=${BUILD_MEM_CAP}m -v "$SRC":/src -w /src \
-  -e CGO_ENABLED=1 -e GOFLAGS=-mod=readonly -e GOTOOLCHAIN=local -e ARTIFACT_MODE="$ARTIFACT_MODE" "$BUILD_IMAGE" bash -c '
+if [ "$MODE" = dry-run ]; then
+  log "DRY_RUN_OK site=$SITE tag=$VERSION_TAG commit=$UPSTREAM_COMMIT overlay=$OVERLAYS artifact=$ARTIFACT_SHA tarball=$TARBALL_SHA"
+  log "DRY_RUN_MEM site=$SITE avail_mb=$HOST_AVAIL_MB cap_mb=$BUILD_MEM_CAP floor_mb=$BUILD_MEM_FLOOR_MB would_hold=$MEM_HOLDS advisory_only=true"
+  exit 0
+fi
+
+if [ "$SITE" = bwg ]; then
+  if [ "$MEM_HOLDS" != yes ]; then
+    log "BUILD_MEM_REFUSED avail_mb=$HOST_AVAIL_MB cap_mb=$BUILD_MEM_CAP floor_mb=$BUILD_MEM_FLOOR_MB hint='free host memory first or build locally with -BuildSite local'"
+    exit 20
+  fi
+  log "BUILD_MEM_CAP_OK cap_mb=$BUILD_MEM_CAP avail_mb=$HOST_AVAIL_MB floor_mb=$BUILD_MEM_FLOOR_MB"
+fi
+
+# One module cache and one build cache on the build root serve both builder
+# runs, so the compile reuses what the tests already downloaded and built.
+if [ "$SITE" = bwg ]; then
+  mkdir -m 700 -p "$BUILD_ROOT/gomodcache" "$BUILD_ROOT/gocache"
+  CACHE_MOUNTS=(-v "$BUILD_ROOT/gomodcache":/gomodcache -v "$BUILD_ROOT/gocache":/gocache)
+  GO_SETTINGS=(CGO_ENABLED=1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOCACHE=/gocache "ARTIFACT_MODE=$ARTIFACT_MODE")
+  GO_ENV=()
+  for setting in "${GO_SETTINGS[@]}"; do GO_ENV+=(-e "$setting"); done
+  go_in_builder() {
+    docker run --rm --cpus=2 --memory=${BUILD_MEM_CAP}m "${CACHE_MOUNTS[@]}" -v "$SRC":/src -w /src \
+      "${GO_ENV[@]}" "$BUILD_IMAGE" bash -c "$1"
+  }
+else
+  GO_SETTINGS=(CGO_ENABLED=1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly "GOMODCACHE=$BUILD_ROOT/gomodcache" "GOCACHE=$BUILD_ROOT/gocache" "ARTIFACT_MODE=$ARTIFACT_MODE")
+  go_in_builder() {
+    ( cd "$SRC" && env "${GO_SETTINGS[@]}" bash -c "$1" )
+  }
+fi
+
+go_in_builder '
 set -Eeuo pipefail
 go version
 if [ "$ARTIFACT_MODE" = patch ]; then
@@ -261,20 +327,19 @@ fi
 ' 2>&1 | tail -20
 log 'OVERLAY_TESTS_OK'
 
-docker run --rm --cpus=2 --memory=${BUILD_MEM_CAP}m -v "$SRC":/src -w /src \
-  -e CGO_ENABLED=1 -e GOFLAGS=-mod=readonly -e GOTOOLCHAIN=local -e ARTIFACT_MODE="$ARTIFACT_MODE" "$BUILD_IMAGE" bash -c '
+go_in_builder '
 set -Eeuo pipefail
 go build -buildvcs=false -trimpath \
   -ldflags="-s -w -X main.Version='"$VERSION_TAG"' -X main.Commit='"$UPSTREAM_COMMIT+$OVERLAYS"' -X main.BuildDate='"$(date -u +%FT%TZ)"' -X internal/buildinfo.Version='"$VERSION_TAG"' -X internal/buildinfo.Commit='"$UPSTREAM_COMMIT+$OVERLAYS"' -X internal/buildinfo.BuildDate='"$(date -u +%FT%TZ)"'" \
-  -o /src/CLIProxyAPI.out ./cmd/server/
+  -o ./CLIProxyAPI.out ./cmd/server/
 '
 install -m 755 "$SRC/CLIProxyAPI.out" "$OUT"
 NEW_SHA=$(sha256sum "$OUT" | cut -d' ' -f1)
 log "BUILT_SHA=$NEW_SHA"
-python3 - "$STAGE/build-manifest.json" "$VERSION_TAG" "$UPSTREAM_COMMIT" "$OVERLAYS" "$ARTIFACT_SHA" "$TARBALL_SHA" "$BUILD_IMAGE" "$BUILD_IMAGE_ID" "$NEW_SHA" <<'PYMANIFEST'
+python3 - "$STAGE/build-manifest.json" "$VERSION_TAG" "$UPSTREAM_COMMIT" "$OVERLAYS" "$ARTIFACT_SHA" "$TARBALL_SHA" "$BUILDER_REFERENCE" "$BUILD_IMAGE_ID" "$NEW_SHA" "$SITE" "$BUILDER_GLIBC" <<'PYMANIFEST'
 import json, sys
 from pathlib import Path
-keys = ("upstream_tag", "upstream_commit", "overlays", "artifact_sha256", "source_archive_sha256", "builder_reference", "builder_image_id", "binary_sha256")
+keys = ("upstream_tag", "upstream_commit", "overlays", "artifact_sha256", "source_archive_sha256", "builder_reference", "builder_image_id", "binary_sha256", "build_site", "builder_glibc")
 Path(sys.argv[1]).write_text(json.dumps(dict(zip(keys, sys.argv[2:])), indent=2) + "\n", encoding="utf-8")
 PYMANIFEST
 # The build root is disposable once its one product is installed; keeping it
@@ -284,15 +349,44 @@ log "BUILD_ROOT_CLEANED $BUILD_ROOT"
 log "BUILT_PATH=$OUT"
 '@
 $command = $command.Replace('__MODE__', $mode)
+$command = $command.Replace('__SITE__', $BuildSite)
 $command = $command.Replace('__TAG__', $UpstreamTag)
 $command = $command.Replace('__COMMIT__', $UpstreamCommit)
 $command = $command.Replace('__ARTIFACTSHA__', $artifactSha)
 $command = $command.Replace('__ARTIFACTMODE__', $artifactMode)
 $command = $command.Replace('__OVERLAYS__', $Overlays)
 $command = $command.Replace('__BUILDIMAGE__', $BuildImage)
+$command = $command.Replace('__GOVERSION__', $goVersion)
 $command = $command.Replace('__STAGE__', $StageDir.TrimEnd('/'))
 $command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
 if ($command -match '__[A-Z_]{3,}__') {
   throw 'Unfilled template placeholder.'
 }
-Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $command -IdleTimeoutSeconds 900 -HardTimeoutSeconds 3600
+if ($BuildSite -eq 'bwg') {
+  Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $command -IdleTimeoutSeconds 900 -HardTimeoutSeconds 3600
+  return
+}
+# The local site runs the same payload inside WSL. It travels as an LF-only
+# script file rather than an argument: the payload carries the base64 artifact
+# and outgrows the Win32 argument budget. A login shell gives the distro its
+# usual environment, including whatever proxy the GitHub checks need.
+$normalizedCommand = $command.Replace("`r`n", "`n").Replace("`r", "`n")
+$scriptFile = Join-Path ([IO.Path]::GetTempPath()) ("cpa-fork-rebuild-" + [guid]::NewGuid().ToString("N") + ".sh")
+try {
+  [IO.File]::WriteAllText($scriptFile, $normalizedCommand, [Text.UTF8Encoding]::new($false))
+  $wslArgs = @()
+  if (-not [string]::IsNullOrWhiteSpace($WslDistro)) { $wslArgs += @('-d', $WslDistro) }
+  $global:LASTEXITCODE = 0
+  $wslScriptPath = (& wsl.exe @wslArgs -- wslpath -a ($scriptFile -replace '\\', '/')).Trim()
+  if ($LASTEXITCODE -ne 0 -or $wslScriptPath -notmatch '^/') {
+    throw "WSL path conversion failed for $scriptFile (is a WSL distro installed?)."
+  }
+  $global:LASTEXITCODE = 0
+  # Merge the payload's stderr inside WSL: the two streams leave wsl.exe with
+  # independent file offsets, so a caller that redirects both into one file
+  # gets the log overwritten by the toolchain's stderr (2026-12-05).
+  & wsl.exe @wslArgs -- bash -c "exec bash -l '$wslScriptPath' 2>&1"
+  if ($LASTEXITCODE -ne 0) { throw "Local build failed with exit code $LASTEXITCODE." }
+} finally {
+  Remove-Item -LiteralPath $scriptFile -Force -ErrorAction SilentlyContinue
+}

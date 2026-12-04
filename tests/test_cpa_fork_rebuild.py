@@ -64,8 +64,12 @@ def test_builder_memory_is_sized_from_host_availability() -> None:
     assert "BUILD_MEM_HEADROOM_MB=256" in source
     assert "BUILD_MEM_REFUSED" in source
     assert "BUILD_MEM_CAP_OK" in source
-    assert source.count("--memory=${BUILD_MEM_CAP}m") == 2
+    # One builder wrapper carries the cap; both the test and the compile run go
+    # through it, so neither can run with a cap of its own.
+    assert source.count("--memory=${BUILD_MEM_CAP}m") == 1
+    assert source.count("go_in_builder '") == 2
     assert "--memory=1900m" not in source
+    assert "GOMEMLIMIT" not in source
 
 
 def test_builder_memory_floor_refuses_oversubscribed_host_on_real_bash() -> None:
@@ -97,6 +101,141 @@ def test_builder_memory_floor_refuses_oversubscribed_host_on_real_bash() -> None
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == expected
+
+
+def test_dry_run_reports_memory_verdict_without_refusing() -> None:
+    """The dry run tells the operator what the apply-time gate would say.
+
+    The 2 GB bwg exposes ~1.3-1.4 GB MemAvailable with its services resident,
+    so the 1500 MB floor refuses nearly every rebuild there. Lowering the floor
+    was tried on 2026-12-05 and withdrawn: the executor test-package compile
+    alone needs more than the host keeps free, and a build squeezed under a
+    smaller cap pinned its memcg and thrashed the host. The refusal therefore
+    stays and points at the local build site; the dry run only reports.
+    """
+
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "DRY_RUN_MEM site=$SITE" in source
+    assert "advisory_only=true" in source
+    assert "build locally with -BuildSite local" in source
+    assert "LowMemory" not in source
+    # One module cache and one build cache on the build root serve both runs.
+    mounts = '-v "$BUILD_ROOT/gomodcache":/gomodcache -v "$BUILD_ROOT/gocache":/gocache'
+    assert source.count(mounts) == 1
+    assert source.count('"${CACHE_MOUNTS[@]}"') == 1
+
+
+def test_local_build_site_pins_toolchain_by_tag_version() -> None:
+    """The local site has no image digest to verify, so it pins the Go version.
+
+    Its pin comes from the -BuildImage tag and is checked against the local
+    toolchain with GOTOOLCHAIN=local, so no toolchain download can satisfy it.
+    A local build touches no fleet state: it takes no maintenance lock and the
+    memcg gate, which only a container can enforce, does not apply to it.
+    """
+
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "[ValidateSet('bwg', 'local')]" in source
+    assert "REFUSE -BuildSite local pins the toolchain" in source
+    assert "if ($Apply -and $BuildSite -eq 'bwg' -and $BuildImage -notmatch" in source
+    assert "$goVersion = $Matches[1]" in source
+    assert 'WANT_GO="go version go${GO_VERSION} linux/amd64"' in source
+    assert "LOCAL_TOOLCHAIN_MISMATCH" in source
+    # The lock and the memcg gate belong to the bwg site alone.
+    lock = 'if [ "$SITE" = bwg ]; then\n  exec 9>/run/vps-ssh-launcher-maintenance.lock'
+    assert lock in source
+    gate = 'if [ "$SITE" = bwg ]; then\n  if [ "$MEM_HOLDS" != yes ]; then'
+    assert gate in source
+    # The payload's stderr is merged inside WSL: leaving wsl.exe with two
+    # streams gives them independent file offsets and a corrupted log.
+    assert "exec bash -l '$wslScriptPath' 2>&1" in source
+    assert "[IO.File]::WriteAllText($scriptFile, $normalizedCommand" in source
+
+
+def test_local_toolchain_check_fails_closed_on_real_bash() -> None:
+    """Run the actual local toolchain check against canned `go version` output."""
+
+    bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    if not bash.is_file():
+        raise unittest.SkipTest("Git Bash is unavailable")
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    start = source.index('if [ "$SITE" = local ]; then\n  # No image to pin here')
+    block = source[
+        start : source.index("else\n  BUILD_IMAGE_ID=$(docker image inspect")
+    ]
+    prelude = (
+        "set -Eeuo pipefail\n"
+        "log() { printf '%s\\n' \"$*\"; }\n"
+        "SITE=local\nGO_VERSION=1.26.10\n"
+        "ldd() { echo 'ldd (fixture GLIBC 2.39) 2.39'; }\n"
+    )
+    for reported, expected_code, marker in (
+        ("go version go1.26.10 linux/amd64", 0, "LOCAL_TOOLCHAIN_OK"),
+        ("go version go1.26.9 linux/amd64", 20, "LOCAL_TOOLCHAIN_MISMATCH"),
+        ("go version go1.26.10 windows/amd64", 20, "LOCAL_TOOLCHAIN_MISMATCH"),
+    ):
+        # The block is the then-branch of the site switch; close it before use.
+        script = (
+            prelude + "go() { printf '%s\\n' '" + reported + "'; }\n" + block + "fi\n"
+        )
+        result = subprocess.run(
+            [bash.as_posix(), "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == expected_code, (
+            reported,
+            result.stdout,
+            result.stderr,
+        )
+        assert marker in result.stdout, (reported, result.stdout)
+
+
+def test_local_site_refuses_digest_pinned_builder_before_any_access(
+    tmp_path: Path,
+) -> None:
+    """A digest names an image; on the local site it would be an unchecked pin."""
+
+    script = Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1"
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            str(script),
+            "-UpstreamTag",
+            "v8.1.15",
+            "-UpstreamCommit",
+            "a" * 40,
+            "-PatchPath",
+            str(tmp_path / "absent.patch"),
+            "-PatchSha256",
+            "b" * 64,
+            "-Overlays",
+            "daily-cap",
+            "-StageDir",
+            "/var/tmp/cpa-fixture",
+            "-BuildSite",
+            "local",
+            "-BuildImage",
+            "golang:1.26.10-bookworm@sha256:" + "c" * 64,
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "REFUSE -BuildSite local pins the toolchain" in result.stderr
 
 
 def test_builder_digest_selector_rejects_mismatch_on_real_bash() -> None:
@@ -138,9 +277,10 @@ def _run_overlay_fixture(
     source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
         encoding="utf-8"
     )
+    # The overlay if/else ends where the build-site switch begins.
     block = source[
         source.index('if [ "$ARTIFACT_MODE" = patch ]; then') : source.index(
-            "BUILD_IMAGE_ID="
+            'if [ "$SITE" = local ]; then'
         )
     ]
     block = block.replace(
@@ -245,7 +385,10 @@ def test_rebuild_rejects_artifact_hash_before_remote_access(tmp_path: Path) -> N
             "/var/tmp/cpa-fixture",
         ],
         capture_output=True,
-        text=True,
+        # pwsh renders its own errors in the console code page, which is not
+        # UTF-8 on a zh-CN host; an undecodable byte must not lose the stderr.
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
         check=False,
     )

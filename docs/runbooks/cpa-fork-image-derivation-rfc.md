@@ -108,6 +108,45 @@ vet/test 预验证"可行），bwg 上构建仅在主机空闲窗进行；`outpu
 overlay 构建脚本属历史记录，下代 fork 若再生成，必须继承本护栏（动态 cap + 1500m
 下限），不得回退固定上限。
 
+**2026-12-05 更新：bwg 稳态构建判否，改走 `-BuildSite local`**。主机常态
+`MemAvailable ~1.3–1.4 GB` 使 1500m 下限在换芯窗口几乎必然拒跑；v8.1.14 换芯
+（2026-12-04）靠一次性脚本绕过，配方未入库。本代实测把"降下限"这条路证否：
+
+- executor 包的**测试二进制单次编译**（该包全部 `_test.go` 合并编译）活跃堆
+  >1 GB：`docker top` 见单个 `compile` 进程 RSS≈1.07 GB。在主机稳态允许的 cap
+  （1079–1090 MB）下，`GOMEMLIMIT=950MiB` 与 `600MiB` + `-p=1` 两种形状都让构建
+  容器顶满 memcg（`memory.events max` 两万余次），主机 `MemAvailable` 跌到
+  ~320 MB、PSI `full` 12–26%、swap 多用 ~430 MB；两次均手动中止（只杀隔离构建
+  容器，主机即刻恢复，生产容器零影响）。Go 运行时会把堆养到软上限，且 GC 有
+  50% CPU 上限，软上限压不住活跃堆；
+- 结论：1500m 下限是对的——11-22 记录的"编译+链接 ≥1.4 GB"正是这个编译；bwg
+  只在 `MemAvailable ≥ ~1.75 GB` 的空闲窗才能构建。放宽下限的候选已撤回不入库；
+- 正道=`scripts/cpa_fork_rebuild.ps1 -BuildSite local`：同一份 bash 载荷以 LF 脚本
+  文件在本地 WSL 登录 shell 执行（绕开 Win32 argv 上限），工具链按 `-BuildImage`
+  标签的 Go 版本钉定（`GOTOOLCHAIN=local go version` 必须等于
+  `go1.x.y linux/amd64`；传 digest 会被拒，因为本地没有镜像可验），不取维护锁、
+  不经 memcg 门；输入核验（tag→commit、tarball sha、patch、模块根）与 bwg 站点
+  同一份代码，本代两站 dry-run 的 `SOURCE_TARBALL_SHA`/`GOMOD_SHA` 逐项一致；
+- 本地产物的 glibc 基线是 WSL 发行版的（Ubuntu 24.04 = 2.39），**派生镜像一步
+  在 bwg 上把关**：`ldd` 不得出现 `GLIBC_2.37+`，并在基底镜像内 smoke 运行；
+  本代实测二进制最高需求 `GLIBC_2.34`、`__isoc23_*` 符号 0 个；
+- manifest 新增 `build_site`、`builder_glibc` 两键；两站 dry-run 都输出
+  `DRY_RUN_MEM … would_hold=`（仅预告，bwg apply 按实时读数判定），
+  `BUILD_MEM_REFUSED` 的提示指向 `-BuildSite local`；
+- bwg 站点的测试与编译两个容器共用构建根下的 `gomodcache`/`gocache`（第二次
+  运行复用了首次已下载的模块），随构建根一并清理。
+
+```powershell
+pwsh -NoProfile -File ./scripts/cpa_fork_rebuild.ps1 `
+  -UpstreamTag v8.1.15 -UpstreamCommit 720de54a1f26acd9dc50b08ae7132ba5ba2fbc80 `
+  -PatchPath ./scripts/patches/cpa-v8.1.15-daily-cap.patch -PatchSha256 <patch-sha256> `
+  -Overlays daily-cap -StageDir /var/tmp/cpa-reviewed-output `
+  -BuildImage golang:1.26.10-bookworm -BuildSite local -Apply
+# 产物在 WSL 的 -StageDir 内（二进制 + build-manifest.json）：经 SFTP 送到 bwg 的
+# 同名 stage 并校验 sha 后再派生镜像。bwg 站点是默认值：去掉 -BuildSite local，
+# 且 -Apply 时 -BuildImage 必须带 digest。
+```
+
 **运行时对照（同一内存面）**：CPA 容器 `mem_limit=512MB`（当前水位 ~33 MB）是
 把潜在尖峰转成"容器 OOM 重启（杀流）"而非主机 OOM 的有意设计。上游
 [#7946](https://github.com/router-for-me/CLIProxyAPI/issues/7946)（open）报 v8.1.1
