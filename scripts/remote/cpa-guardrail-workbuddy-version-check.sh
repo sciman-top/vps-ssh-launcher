@@ -8,7 +8,7 @@
 set -eu
 
 DIR="${CPA_DIR:-/opt/cliproxyapi}"
-EXPECTED_CN=0.21.41
+EXPECTED_CN=1.0.2
 
 if [ -f "$DIR/plugins/workbuddy.so" ]; then
   echo "workbuddy-version=LEGACY_SO_PRESENT expected=removed"
