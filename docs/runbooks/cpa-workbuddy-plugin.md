@@ -470,3 +470,9 @@ WorkBuddy 当前应保持注册；不要把禁用实例作为常规风控措施�
 启用原生插件时，后台 CPA 镜像更新遇到新候选返回 `77 / deferred / PLUGIN_CANARY_REQUIRED`，保留当前镜像与插件，不发送生成探针。这是待人工复核的升级候选，不是插件已损坏。无新候选的每日 readiness 继续运行。
 
 联合更新顺序：固定 CPA digest、插件源码 revision、补丁与产物 SHA-256；核对 Go 工具链、构建选项及共同依赖；在隔离且无真实凭据的环境验证加载/注册；备份镜像引用与插件；在维护窗口更新后读回实际注册版本和哈希。只有加载证据不能升级为业务验收；需要业务验收时按独立授权执行。回滚应匹配宿主与插件组合，保留当前凭据，不覆盖整份旧配置。
+
+### v1.0.2 聚合模型发现失去负缓存（2026-12-05）
+
+- 读 v1.0.2 源码确认：`workbuddy/models.go` 的 `fetchDynamicModelsFromAnyAuth`（无 AuthID 的 `model.static` 聚合路径）在 5d95611 按账号分片后失去负缓存——末尾 `markDynamicModelsFailed("")` 空键直接返回，函数体也不查窗口。全部账号发现失败且没有未过期正缓存时，每次 `model.static` 会把全部账号逐个重扫；按账号路径不受影响，任一账号成功即不再触发，影响面低。
+- 上游仓 `luode0320/cpa-workbuddy-plugin` 的 Issues 与 Discussions 均关闭，只能走 PR：已从 fork `sciman-top/cpa-workbuddy-plugin` 提交 `luode0320/cpa-workbuddy-plugin#4`（聚合路径以 `dynamicModelsAggregateKey` 记账并查窗口、成功时解除窗口、改用既有测试接缝并补 4 个单测；Go 1.26.10 整模块 `go test ./...` 通过，两组变异对照均按预期变红）。待上游合并发版后，按本节联合更新顺序核对 release 与 digest 再采纳；在此之前生产保持上游 1.0.2 发布件，不本地打补丁。
+- 同日对两个持续 401 的 CN 号（前缀 `6eba391d`、`b08fc269`）各发一次 keepalive（零重试）均为 `session-dead`，插件已把凭据 `note` 标为 `Session dead (12153): re-login required`，续期助手随之跳过。处置与 12-03 一致：保留现状、不停用，由用户本人在管理面重登（`login_region=cn`）；token 时间上未过期不代表会话存活。

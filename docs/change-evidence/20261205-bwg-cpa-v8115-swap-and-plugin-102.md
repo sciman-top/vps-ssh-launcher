@@ -116,3 +116,10 @@ A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override
 ## 证据边界
 
 五车道探针与 developer 角色两发探针为 `controlled_live`（单发受控样本，n=1）；WorkBuddy 车道的自然流量为换芯后 14 分钟窗口的只读统计（25 发全成功），不构成长期账号安全验收；cache-canary 为定点合成流量；Antigravity 车道仍无自然流量；bwg 构建判否基于两次中止的实测，未在空闲窗复测默认门槛路径。
+
+## 补记：追问后的处置（19:13–19:47Z，用户授权按建议连续执行）
+
+- **WorkBuddy 两个 401 号**：只读预检（管理面 `auth-files` 视图、维护锁、插件配置）后，备份两份凭据到 `/opt/cliproxyapi/backups/20261204T191340Z-wb-keepalive-two`（0700），持 `/run/vps-ssh-launcher-maintenance.lock` 经回环管理口对两号各发一次 `POST /v0/management/plugins/workbuddy-provider/keepalive`（间隔 30s、零重试），均返回 `status=session-dead`。插件随即只把两份文件的 `note` 改为 `Session dead (12153): re-login required`：`auth` 段逐字段比对（长度与相等性）与备份一致，token 未变；管理面仍显示 `active`、未禁用，`cpa-workbuddy-keepalive.py` 预演改判 `session_dead_marked`。与 [12-03 台账](20261203-bwg-cpa-v8112-swap.md) 同类，"多端并发持有会话"这一根因在本例没有证据。**处置=保留现状不停用**：两号已不参与路由（26 小时窗口车道 137 发全成功，容器日志无 401 换号事件），停用可能在重新登录后留下陈旧的禁用标记；恢复只能由用户本人在管理面重登（`login_region=cn`）。本次无 token 变更，无需回滚，备份仅供取证。
+- **插件 1.0.2 负缓存回归**：对照上游源码属实（`workbuddy/models.go` 的 `fetchDynamicModelsFromAnyAuth` 以空键记账且不查窗口）。上游仓 Issues 与 Discussions 均关闭，从 fork `sciman-top/cpa-workbuddy-plugin` 提交 `luode0320/cpa-workbuddy-plugin#4`：聚合路径以 `dynamicModelsAggregateKey` 记账并查窗口、任一账号成功时解除窗口、改用既有测试接缝并补 4 个单测。WSL Go 1.26.10 整模块 `go test ./...` 通过（188s），两组变异对照均按预期变红，`models.go` 去 CR 后 `gofmt -d` 零差异。生产保持上游 1.0.2 发布件不变，待上游合并发版后按固定流程采纳。
+- **Antigravity 自然流量验收**：17:58–19:12Z 车道只有 17:58:35Z 一发验收探针，仍无自然流量，继续挂账。
+- **只读复核**：`scripts/cpa_bwg_guardrails.ps1 -Observe` 返回 `DOCTOR_CONTRACT_OBSERVE_OK`（updater、health、policy、admission、compose、nginx 语法均 OK）。
