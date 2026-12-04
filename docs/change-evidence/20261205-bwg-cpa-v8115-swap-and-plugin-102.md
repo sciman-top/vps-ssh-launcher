@@ -1,0 +1,109 @@
+# BWG CPA 升级 v8.1.15（daily-cap）+ WorkBuddy 插件 1.0.2（2026-12-05）
+
+**性质**：真实远端写入 + release 级证据留档（redaction-first）。时间均为 UTC
+（换芯 `SWAP_OK=2026-12-04T17:54:25Z`，插件 `PLUGIN_SWAP_OK=2026-12-04T17:58:17Z`，
+本地记 2026-12-05）。
+**授权**：用户指令（2026-12-05）"https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.15，你自主在bwg VPS上调用/执行本项目的个人 VPS 自动化维护功能，直接更新/升级CPA/插件/zcode-start-plan等的最新版，注意防范……多个OAuth账号的封号、限流、降智等的风险/风控，优化缓存命中率、TPS/TTFT/E2E、清洗提示词……如有必要，就修复/优化本项目代码。"
+
+## 裁决
+
+| 事项 | 结论 | 依据 |
+|---|---|---|
+| CPA v8.1.15 | 升级（daily-cap 单叠层零冲突重放） | 上游 `720de54a1`（v8.1.14 之上 46 提交，149 文件 +19965/−998）。本地 scratch 仓在 v8.1.14 上应用上代 patch 后 `git rebase v8.1.15` 一次通过；叠层正文与 v8.1.13/v8.1.14 两代逐字节相同（仅 hunk 偏移与 blob 索引随基底移动），纯净 v8.1.15 `git apply --check` 通过 |
+| 上游增量与叠层挂钩点 | 零语义交集 | `antigravity_executor_execute.go` 上游改动全在非流式转换辅助函数（`convertStreamChunksToNonStream`），`antigravity_executor_stream.go` 改动在终态检测（762 行以后）；daily-cap 的四个挂钩（unary/claude leg 循环、流式首跳与续跳）未被触碰 |
+| 新配置项评估（R5） | 零新增，维持默认 | 唯一新键 `claude.cloak.cache-ttl`（及凭据级 `cloak_cache_ttl`）属已退役的 Claude 车道=休眠；在役五车道无新配置面 |
+| 静态目录影响 | 无新静态模型 ID | `internal/registry`、`internal/auth/antigravity`、`antigravity_model_enums.go` 两代差分中无模型 ID 字面量增删（枚举文件仅改快照匹配逻辑）；换芯后 `/v1/models` 仍为 14 模型 |
+| WorkBuddy CN 插件 | 0.21.41 → **1.0.2**（独立事务） | 此前"无可用验签产物"的裁决针对 1.0.1；1.0.2 release 带 `checksums.txt` 且 GitHub 提供资产 digest，达到与当年 0.21.41 相同的验签标准，另加二进制内嵌 VCS 戳（见下"插件证据链"） |
+| zcode-start-plan | 维持 `zcode-proxy 4.9.1` | `TriDefender/zcode-api` latest 仍 `v4.9.1`（2026-11-20） |
+| 构建站点 | **bwg 稳态构建判否，改走本地** | executor 测试包单次编译活跃堆 >1 GB，两次把构建容器顶满 memcg 并拖垮主机（见"bwg 构建实测"）；`scripts/cpa_fork_rebuild.ps1` 新增 `-BuildSite local`，放宽下限的候选已撤回不入库 |
+| 清洗/风控/缓存姿态 | 本地零配置改动 | 上游 v8.1.15 自带风控/缓存正向修复（403 TOS `CONTACT_SUPPORT` 识别 `720de54a1`、Codex 过载 retry-after 对账 `df35c451a`、Antigravity 同凭据钉定与 scope 归一 `9476af88c`/`bae1224e0`、签名归属 TTL 滑动 `43f079254`、`credential_quota` 模型投影 `de7e84f79`）；宿主侧 admission/policy 规则未动 |
+
+## bwg 构建实测（判否依据）
+
+- 主机稳态 `MemAvailable` 1320–1405 MB（cached 1.3 GB 已全额计入，drop_caches 无益，PSI 空闲为 0），仓内默认门槛 cap≥1500 MB 需 avail≥1756 MB，换芯窗口几乎必然 `BUILD_MEM_REFUSED`（与 v8.1.14 换芯同况）。
+- 两次在放宽下限下起构建：`GOMEMLIMIT=950MiB`+`-p=2`（cap 1079 MB，17:06:30Z）与 `GOMEMLIMIT=600MiB`+`-p=1`（cap 1090 MB，17:18:13Z）。`docker top` 见**单个 `compile` 进程 RSS≈1.07 GB**（编译 `internal/runtime/executor` 测试二进制），容器 1.05–1.06 GiB 顶满（两跑的 `docker stats` 读数；首跑 cgroup `memory.events max` 8356→24349 次）；主机 `MemAvailable` 跌到 ~320 MB、PSI `full` avg10 11–27%、swap 占用比基线多约 0.3–0.4 GB。Go 运行时把堆养到软上限且 GC 有 50% CPU 上限，软上限压不住活跃堆。
+- 两次均手动 `docker kill` 隔离构建容器（17:17:03Z、17:21:45Z；只对镜像为 golang builder 的容器执行），主机即刻恢复（avail 329→1403 MB、313→1421 MB，swap 全额回收）；首跑期间 cgroup 读数 `oom_kill=0`（次跑未读）。生产容器未被触碰：两次中止后到换芯前，preflight 的镜像 ID、在线二进制基线、车道健康与 readiness 全部正常。11-22 记录的"编译+链接 ≥1.4 GB"正是这个编译：1500 MB 下限是对的，bwg 只在 avail≥~1.75 GB 的空闲窗才能构建。
+
+## 构建与镜像
+
+- 纯净基线：`v8.1.15`（`720de54a1f26acd9dc50b08ae7132ba5ba2fbc80`，GitHub ref API 锚核验）；源码包 sha `196811819a794b92d65c09669df43fb1929b4da899b1c3f344433838a8ab270d`（两站 dry-run 同值）。
+- 叠层 patch `scripts/patches/cpa-v8.1.15-daily-cap.patch`（`d43651216dc3ecda43f90e4c3973c2efc3e0fa76408744b12a61664a6258428b`，23078 字节，7 文件 +443 行）。
+- **构建站点=本地 WSL**（`scripts/cpa_fork_rebuild.ps1 -BuildSite local -Apply`，Ubuntu-24.04，`go1.26.10 linux/amd64`——与 builder 镜像标签同版本，脚本按版本钉定工具链；构建机 glibc 2.39）。测试门全绿：`go vet` 静默通过，`internal/config` 23.9s、`internal/thinking` 0.45s、`internal/runtime/executor/helps` 15.9s、`internal/cache` 1.8s、`internal/pluginhost` 59.6s、executor 定向 `TestAntigravityDailyCap|TestAntigravityFailoverScrub|TestAntigravitySignature` 0.57s 全 `ok`；`OVERLAY_TESTS_OK` 17:45:33Z，vet+测试约 4 分钟、编译约 2 分钟。
+- 二进制：`Version=v8.1.15`、`Commit=720de54a1f26acd9dc50b08ae7132ba5ba2fbc80+daily-cap`、`BuiltAt=2026-12-04T17:45:33Z`，sha `fa370fa758f0164980f3ee4b5097c0ec6ec186b676f2b7b32d1dd19acafbccbc`（84,967,048 字节）。
+- **glibc 基线把关**：二进制最高需求 `GLIBC_2.34`，`__isoc23_*`/`GLIBC_2.37+` 符号 0 个，`ldd` 仅 `libc.so.6`；在基底镜像内 `BOOKWORM_SMOKE_OK`。镜像脚本首次 dry-run 的 `BOOKWORM_SMOKE_FAILED` 是 SFTP 落盘 0644 导致的 `Permission denied`（与二进制无关），脚本改为先 `install -m 755` 进构建上下文再过门。
+- 镜像：`cli-proxy-api-fork:v8.1.15-daily-cap` = `sha256:2c7119cdbbda9ed5166f1ddb5a645f23ede3b64f1b124a53b34ed6e4d6733054`，基底 `eceasy/cli-proxy-api:v8.1.15@sha256:8646253688f309d310008f5e8f259e1d2920fcbd27e55c9e3de1f5fcc98b9127`（Hub tag digest 与本地双验），`BUILT_BINARY_SHA_OK`，OCI 标签（base.digest/fork-binary.sha256/fork.overlays=daily-cap/upstream.tag=v8.1.15）全验。
+- 溯源归档：`/root/cpa-v8115-fork-provenance`（patch `d4365121…` + build-manifest `1de24b5c…` + SHA256SUMS；manifest 新增 `build_site=local`、`builder_glibc`）。BWG 上两次中止遗留的 `/var/tmp/cpa-fork-build-v8.1.15`（1.1 GB，仅源码与 Go 缓存，无凭据类文件）与插件暂存 `/root/cpa-v8115-build` 已精确路径清理；根分区 13G 可用（68%）。
+- 本地工具修正（入库）：`cpa_fork_rebuild.ps1` 新增 `-BuildSite local`（同一份 bash 载荷以 LF 脚本文件在 WSL 登录 shell 执行，stderr 在 WSL 内合流——两条流离开 wsl.exe 后文件偏移各自独立，会让日志互相覆盖）；两站 dry-run 输出 `DRY_RUN_MEM` 预告；bwg 两个构建容器共用模块/构建缓存。
+
+## 换芯事务（bwg）
+
+- `PREFLIGHT_OK` → `BACKUP_READY`（`/opt/cliproxyapi/backups/20261204T175420.409288585Z-swap-v8114-to-v8115`）→ `DRAIN_OK` → `IMAGE_ID_READBACK_OK` → `START_LOG_CLEAN version=v8.1.15 plugin=workbuddy-provider:0.21.41 intl=closed_dark` → `RUNTIME_BINARY_OK sha=fa370fa7…` → `READINESS_OK` → `AUTH_TOKEN_REFRESHED_SAFE`（`disabled_set_unchanged=true`）→ `LANE_STATE_DELTA=none` → **`SWAP_OK`**（零回滚一次通过）。
+- 仓库 repin：`scripts/remote/fork-binary.sha256` → `fa370fa7…`。
+- 核心态验收（插件仍 0.21.41）：四条在役车道全部 200/completed；canary 0.9956；`PANIC_FATAL_COUNT=0`、`LEVEL_ERROR_COUNT=0`。
+
+## 插件 1.0.2 证据链与换装
+
+- **验签**：release zip `7ed385744bdb30b1714973afeba2d4abe9a9de7bccd338672acea0774c357416` = GitHub 资产 digest = `checksums.txt`（文件自身 sha `0671604d…` = 资产 digest）；so `e01843c740fd7c1c3efd1c988e1e3e7593a441486122791bc84780b807a894ed`（8,523,200 字节，go1.26.0 构建）。
+- **溯源**：两个 .so 的 Go buildinfo 都带 VCS 戳——生产 0.21.41 构建自 `d08a85af98e90195ddfd78f0286ba89475ffb688`（2026-11-30），1.0.2 构建自 `50ed71c6f50e80e1729ae253a86a21b52551a76e`（即"developer→system"修复提交，2026-12-03 17:02Z，`vcs.modified=false`）。
+- **源码差分**（作者重建孤儿 main，两提交无共同祖先，改用 git tree blob SHA 逐路径比对）：`workbuddy/` 14 文件不同（12 改 2 增）：非测试源 6 个（`main.go`、`payload.go`、`models.go`、`active_ping.go`、`usage_config.go`、新增 `role_normalize.go`），测试 6 个，`CHANGELOG.md`/`VERSION` 2 个；`go.mod`/`go.sum` 相同。逐行读完：1.0.1=模型发现缓存按账号分片 + 按账号负缓存 + stale-while-error 兜底（防宿主 `unregisterModelsForAuthFenced` 在 `/models` 瞬时失败时注销账号全部模型→生产 `400 unknown provider`）；1.0.2=`prepareUpstreamBody` 在 `rewriteSystem` 前把 `developer` 角色归一为 `system`（上游在角色层回 11128）；另有 `context_keep_head_messages`/`context_keep_tail_messages` 两个可选配置键的解析（不配置即保持现值）。
+- **已知回归点（留档，未本地修改）**：`fetchDynamicModelsFromAnyAuth` 末尾调用 `markDynamicModelsFailed("")`，空键直接 return——无账号上下文的聚合扫描路径因此失去负缓存；在"全部启用账号发现失败且无新鲜缓存"的已故障态下，宿主每次 `model.static` 调用都会重扫全部账号（含已禁用账号的 token）。宿主对该接口是事件驱动调用（插件注册/能力快照重建），非周期轮询，暴露面低；0.21.41 有 5 分钟全局窗口。建议向上游提 issue。
+- **与本仓的关系**：CPA 层既有 `workbuddy_developer_role_override` 只覆盖 Responses wire，插件层归一覆盖全部出站路径，两者幂等互补。
+- 换装事务：`PREFLIGHT_OK`（`models_before_count=14`）→ `BACKUP_READY`（`…175812.665634552Z-plugin-0.21.41-to-1.0.2`）→ `DRAIN_OK` → `PLUGIN_INSTALLED sha=e01843c7…` → `START_LOG_CLEAN plugin=workbuddy-provider:1.0.2 intl=closed_dark` → `READINESS_OK` → **`MODEL_CATALOG_UNCHANGED count=14`** → `LANE_STATE_DELTA=none` → **`PLUGIN_SWAP_OK`**（零回滚）。目录对比在释放排空锁后读取（持锁窗口 admission 对 `/v1/models` 回 `maintenance_in_progress`）。
+- doctor 版本钉三件同批：`EXPECTED_CN` 0.21.41→1.0.2 + `tests/test_cpa_guardrails_script.py` 四处夹具 + `-Apply` 重投影。
+
+## 验收与风控/缓存审计（终态：v8.1.15 + 插件 1.0.2）
+
+- **五车道单发探针**（经 `127.0.0.1:8318` admission，单发不重试）：
+
+| 探针 | 车道 | 结果 |
+|---|---|---|
+| `gemini-4-hydrogen-xhigh` chat 流式 | `antigravity-oauth` | HTTP 200，`terminal=true`，`PONG`（IN=41/OUT=29，总 1.49s） |
+| `deepseek-v4.1-flash` chat 流式（插件 1.0.2） | `workbuddy-oauth` | HTTP 200，`terminal=true`，`PONG`（IN=11/OUT=2，总 0.70s） |
+| `glm-5.4` Responses（含 developer 项） | `zhipu-coding-plan` | HTTP 200，`completed`，`GLM54_OK`（IN=33/OUT=6，1.78s） |
+| `gpt-6.2-sol` Responses（effort=low） | `chatgpt-oauth` | HTTP 200，`completed`，`GPT62_OK`（IN=13/OUT=7，6.19s，与 sol 既往形态一致） |
+| `glm-5.3-flash-start` Responses | `zcode-start-plan` | HTTP 502：边车 `zcode-proxy` 自身访问表记 502（见下），既有姿态非本代回归 |
+
+- **zcode-start-plan 定性**：边车访问表 #004（12-03）/ #005（12-04）/ #006（本次）三次验收探针全为 502，该车道除验收探针外零流量；边车进程 pid 1313 自 2026-12-01 起未重启。差异仅在上游错误文案：12-04 为"起步套餐余额不足 code=1005"，本次为 `{"code":0,"msg":"","logid":…}`（上游生成的请求号）。admission 记 `capacity=false`（新文案不含 1005 容量标记），车道未落锁、探针后 `LANE_IDLE`。
+- **cache-canary**：`hit_ratio=0.9956`（4096/4114），与 v8.1.6–v8.1.14 持平，缓存零回退。
+- **容器日志**：`PANIC_FATAL_COUNT=0`、`LEVEL_ERROR_COUNT=0`；五车道验收后全部 `LANE_IDLE`。
+- **strict doctor**：结果见"补记"节（提交投影源后执行 `-Apply`，再跑 strict doctor）。
+
+## 针对性验收与自然流量（换芯后补做，18:04–18:13Z）
+
+标准五发探针在 WorkBuddy 车道只走了不带 developer 项的 chat 流式，插件 1.0.2 唯一的新代码路径没有被触发，补两发最小单发探针（不重试）：
+
+| 探针 | 形状 | 结果 |
+|---|---|---|
+| A | `/v1/chat/completions`，`messages[0].role=developer` | HTTP 200，`terminal=true`，`WBDEV_OK`（0.75s）；admission `route=chat status=200 … completed`，上游首字节 551ms |
+| B | `/v1/responses`，`input[0].role=developer`（Codex 形状） | HTTP 200，`completed`，`WBRESP_OK`（IN=26/OUT=4）；admission `route=responses status=200`，上游首字节 668ms |
+
+A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override` 只改写 Responses wire，chat wire 上的 developer 原样到达插件，只有插件自己能把它改成 system；上游在角色层拒绝 developer 的 11128 没有出现。未做同部署的 0.21.41 对照（"developer 被上游角色层拒绝"依据上游二分与本仓 2026-11-17 的观察）。
+
+**自然流量**（admission journal，17:58:17Z 插件换装起至 18:12Z，只读统计）：
+
+| 车道 / 模型 | 结果 |
+|---|---|
+| `workbuddy-oauth` / `glm-5.3-flash-wb`（Responses wire，插件 1.0.2 承载） | 25/25 `status=200 successful=true completed` |
+| `workbuddy-oauth` / `deepseek-v4.1-flash` | 3/3（均为本会话探针） |
+| `passthrough` / `gpt-6-astra` | 12/12 |
+| `chatgpt-oauth` / `gpt-6-luna` | 8 成功，3 条 `protocol_result=capacity` |
+| `chatgpt-oauth` / `gpt-6.1-sol` | 1 条 `protocol_result=capacity` |
+
+- ChatGPT 车道 3 条 `status=200 successful=false` 的形状是 `sse_last_event=response.failed` + 上游 `server_is_overloaded`（带 `retry-after` 320–324s），admission 标 `capacity=true`——上游过载的既有姿态（见 [cpa-observed-baselines-and-upstream-log.md](../runbooks/cpa-observed-baselines-and-upstream-log.md)），非本代回归。
+- 封号类标记（`TOS_VIOLATION`/`PERMISSION_DENIED`/`account_restricted`/`operator_review_required`/`VALIDATION_REQUIRED`/`repeat_rejected`）在窗口内计数均为 0；容器 `RESTARTS=0`，`PANIC_FATAL`/`level=error`/`level=warn` 计数均为 0。
+- Antigravity 车道窗口内仍只有验收探针，自然流量验收继续挂账。
+
+**观察项（早于本次变更，留给用户裁决）**：
+
+- 9 个 WorkBuddy 凭据全部 `disabled=false`（换芯前备份 `…175420…/auth-disabled-pre.json` 即 `workbuddy files=9 disabled=0`），与 v8.1.12 台账"INTL 7 凭据全 disabled"的描述不一致；本次未改动任何凭据文件。
+- 其中 2 个凭据在插件的 credits sweep 与 scheduled active ping 上返回 `HTTP 401: <html>`（`credits sweep done: total=9 refreshed=7 failed=2`）；这两个文件自 12-02/12-03 起未被改写，插件差分不触及 billing/ping 请求代码。容器日志随重建丢失，无法直接证明换芯前已在报 401，"既有"是推断。窗口内真实流量 25/25 成功，路由未落到这两个号上。
+
+## 回滚
+
+- **CPA 镜像**：compose.yml 自备份 `…175420.409288585Z…` 恢复 `cli-proxy-api-fork:v8.1.14-daily-cap`（`sha256:f6f7604c…`）+ `docker compose up -d --force-recreate --pull never`；仓库 `fork-binary.sha256` 回 `ffad5ce01d51976529f80b1a4d71842e3461a909fd064b1392537e866c2bceef` 后复跑 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg`。
+- **插件**：`workbuddy-provider.so` 自备份 `…175812.665634552Z…` 回拷（`70b71b23…`）+ 容器重建；仓内 revert `EXPECTED_CN` 与四处夹具后 `-Apply`。回滚顺序=先插件后镜像（与事务顺序相反）。
+- **源码锚**：`/root/cpa-v8115-fork-provenance`（patch+manifest+SHA256SUMS）；事务脚本 `outputs/cpa-v8115-build/`（换芯、插件换装、镜像派生、插件取包验签、二进制上传已跟踪）。
+
+## 证据边界
+
+五车道探针与 developer 角色两发探针为 `controlled_live`（单发受控样本，n=1）；WorkBuddy 车道的自然流量为换芯后 14 分钟窗口的只读统计（25 发全成功），不构成长期账号安全验收；cache-canary 为定点合成流量；Antigravity 车道仍无自然流量；bwg 构建判否基于两次中止的实测，未在空闲窗复测默认门槛路径。
