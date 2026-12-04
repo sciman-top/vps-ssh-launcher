@@ -50,7 +50,8 @@ $runsRoot = if ($OutputDirectory) {
   if ($localRunsRoot) { $localRunsRoot } else { Join-Path $repoRoot ".full-maintenance-runs" }
 }
 New-Item -ItemType Directory -Path $runsRoot -Force | Out-Null
-$runId = [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssZ") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+$runStarted = [DateTime]::UtcNow
+$runId = $runStarted.ToString("yyyyMMddTHHmmssZ") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
 $logPath = Join-Path $runsRoot "$runId-bwg-$($Mode.ToLowerInvariant()).log"
 $summaryPath = Join-Path $runsRoot "$runId-bwg-$($Mode.ToLowerInvariant()).json"
 $script:steps = [System.Collections.Generic.List[object]]::new()
@@ -88,13 +89,15 @@ function Invoke-LocalStep {
     Write-RunLine ([string]$line)
   }
   $status = if ($code -eq 0) { "PASS" } else { "FAIL" }
+  $finished = [DateTime]::UtcNow
   Write-RunLine "STEP_END name=$Name status=$status exit=$code"
   $script:steps.Add([pscustomobject]@{
       name = $Name
       status = $status
       exit_code = $code
       started_at = $started.ToString("o")
-      finished_at = [DateTime]::UtcNow.ToString("o")
+      finished_at = $finished.ToString("o")
+      duration_seconds = [Math]::Round(($finished - $started).TotalSeconds, 2)
   })
   if ($code -ne 0) {
     throw "Step $Name failed with exit code $code."
@@ -140,13 +143,15 @@ function Invoke-RemoteStep {
     $code = 1
   }
   $status = if ($code -eq 0) { "PASS" } else { "FAIL" }
+  $finished = [DateTime]::UtcNow
   Write-RunLine "STEP_END name=$Name status=$status exit=$code"
   $script:steps.Add([pscustomobject]@{
       name = $Name
       status = $status
       exit_code = $code
       started_at = $started.ToString("o")
-      finished_at = [DateTime]::UtcNow.ToString("o")
+      finished_at = $finished.ToString("o")
+      duration_seconds = [Math]::Round(($finished - $started).TotalSeconds, 2)
   })
   if ($code -ne 0) {
     throw "Step $Name failed with exit code $code."
@@ -166,22 +171,38 @@ try {
   $renewTlsScript = Join-Path $repoRoot "scripts\v2ray_agent_renewtls_cron.ps1"
   $vasmaScript = Join-Path $repoRoot "scripts\vasma_kernel_update_cron.ps1"
   $proxyDriftScript = Join-Path $repoRoot "scripts\proxy_hardening_drift.ps1"
+  $proxyAcceptScript = Join-Path $repoRoot "scripts\proxy_lane_acceptance.ps1"
   $systemScript = Join-Path $repoRoot "scripts\system_maintenance_cron.ps1"
   $googleScript = Join-Path $repoRoot "scripts\google_ipv4_routing.ps1"
 
+  # Use -PlanOnly so vps_maintenance.ps1 does not duplicate the CPA doctor,
+  # proxy drift, and lane acceptance steps that this orchestrator runs explicitly.
   $maintenanceArgs = @(
     "-Profile", "bwg",
     "-RunIntegration",
+    "-PlanOnly",
     "-Config", $maintenanceConfig,
     "-TargetConfig", $TargetConfig
   )
   $probeArgs = @("-Profile", "bwg", "-Config", $launcherConfig)
+  $acceptArgs = @(
+    "-Profile", "bwg",
+    "-Config", $launcherConfig,
+    "-PublicName", "fq.sciman.top",
+    "-RealityPublicPort", "443"
+  )
+  $obfsPasswordFile = Resolve-LaneObfsPasswordFile -ConfigPath $launcherConfig -Profile "bwg"
+  if ($obfsPasswordFile) {
+    $acceptArgs += @("-ObfsPasswordFile", $obfsPasswordFile)
+  }
+
   Invoke-LocalStep -Name "control-plane-plan" -Path $maintenanceScript -Arguments $maintenanceArgs
   Invoke-LocalStep -Name "cpa-doctor-pre" -Path $cpaScript -Arguments $probeArgs
   Invoke-LocalStep -Name "v2ray-agent-read" -Path $v2rayScript -Arguments $probeArgs
   Invoke-LocalStep -Name "renewtls-read" -Path $renewTlsScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "vasma-xray-read" -Path $vasmaScript -Arguments ($probeArgs + @("-Kernel", "xray"))
-  Invoke-LocalStep -Name "vasma-singbox-read" -Path $vasmaScript -Arguments ($probeArgs + @("-Kernel", "sing-box"))
+  # Read-only mode of vasma_kernel_update_cron.ps1 inspects both xray and
+  # sing-box wrappers, pin freshness, cron lines, and logs in one SSH pass.
+  Invoke-LocalStep -Name "vasma-kernel-read" -Path $vasmaScript -Arguments ($probeArgs + @("-Kernel", "xray"))
   Invoke-LocalStep -Name "proxy-hardening-read" -Path $proxyDriftScript -Arguments $probeArgs
   Invoke-LocalStep -Name "system-maintenance-read" -Path $systemScript -Arguments $probeArgs
   Invoke-LocalStep -Name "google-ipv4-read" -Path $googleScript -Arguments $probeArgs
@@ -193,10 +214,16 @@ try {
     Invoke-RemoteStep -Name "v2ray-agent-update-run-now" `
       -Command "bash /usr/local/sbin/vps-launcher-v2ray-agent-update.sh --apply" `
       -IdleTimeoutSeconds 180 -HardTimeoutSeconds 360
+    Invoke-LocalStep -Name "cpa-doctor-post" -Path $cpaScript -Arguments $probeArgs
+    Invoke-LocalStep -Name "proxy-hardening-post" -Path $proxyDriftScript -Arguments $probeArgs
+    Invoke-LocalStep -Name "proxy-lane-acceptance" -Path $proxyAcceptScript -Arguments $acceptArgs
+    Invoke-LocalStep -Name "control-plane-final-inventory" -Path $maintenanceScript -Arguments $maintenanceArgs
   }
-
-  Invoke-LocalStep -Name "cpa-doctor-post" -Path $cpaScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "control-plane-final-inventory" -Path $maintenanceScript -Arguments $maintenanceArgs
+  else {
+    # Observe performs no remote writes; run lane acceptance once and skip
+    # duplicate post-mutation doctor/inventory passes.
+    Invoke-LocalStep -Name "proxy-lane-acceptance" -Path $proxyAcceptScript -Arguments $acceptArgs
+  }
 }
 catch {
   $script:exitCode = 1
@@ -216,6 +243,7 @@ $summary = [ordered]@{
   profile = "bwg"
   mode = $Mode
   status = if ($script:exitCode -eq 0) { "PASS" } else { "FAIL" }
+  duration_seconds = [Math]::Round(([DateTime]::UtcNow - $runStarted).TotalSeconds, 2)
   log = $logPath
   steps = @($script:steps)
 }

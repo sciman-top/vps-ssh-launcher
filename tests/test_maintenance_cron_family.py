@@ -459,6 +459,40 @@ function Invoke-VpsMaintenanceCli {
             self.assertIn("same target file", completed.stdout + completed.stderr)
             self.assertFalse((root / "runs").exists())
 
+    def test_vps_maintenance_plan_only_rejects_conflicting_flags(self) -> None:
+        powershell = shutil.which("pwsh")
+        if powershell is None:
+            self.skipTest("PowerShell 7 is unavailable")
+        source = Path(__file__).parents[1] / "scripts/vps_maintenance.ps1"
+        for extra_args in (
+            ["-Apply", "-RemoteWrite"],
+            ["-AutoApply"],
+            ["-VerifyHealth"],
+            ["-LaneAcceptance"],
+        ):
+            with self.subTest(extra_args=extra_args):
+                completed = subprocess.run(
+                    [
+                        powershell,
+                        "-NoProfile",
+                        "-File",
+                        str(source),
+                        "-Profile",
+                        "bwg",
+                        "-RunIntegration",
+                        "-PlanOnly",
+                        *extra_args,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    check=False,
+                )
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn("-PlanOnly", completed.stdout + completed.stderr)
+
     def test_vps_maintenance_task_is_observe_only(self) -> None:
         text = (
             Path(__file__).resolve().parents[1]
@@ -860,6 +894,11 @@ apt-get() {
         self.assertIn("cpa-doctor-post", text)
         self.assertIn("proxy_hardening_drift.ps1", text)
         self.assertIn("proxy-hardening-read", text)
+        self.assertIn("proxy-lane-acceptance", text)
+        self.assertIn('"-PlanOnly"', text)
+        self.assertIn("vasma-kernel-read", text)
+        self.assertNotIn("vasma-singbox-read", text)
+        self.assertIn("duration_seconds", text)
         self.assertNotIn("DeactivateOAuthLuna", text)
         self.assertNotIn("RotatePath", text)
 

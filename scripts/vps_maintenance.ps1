@@ -11,7 +11,8 @@ param(
   [switch]$RemoteWrite,
   [switch]$AutoApply,
   [switch]$VerifyHealth,
-  [switch]$LaneAcceptance
+  [switch]$LaneAcceptance,
+  [switch]$PlanOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,6 +85,9 @@ if (-not $RunIntegration) {
 }
 if ($LaneAcceptance -and $Profile -ne "bwg") {
   throw "-LaneAcceptance is restricted to bwg."
+}
+if ($PlanOnly -and ($Apply -or $AutoApply -or $VerifyHealth -or $LaneAcceptance)) {
+  throw "-PlanOnly cannot be combined with -Apply, -AutoApply, -VerifyHealth, or -LaneAcceptance."
 }
 
 # A vasma reinstall or a menu reconfigure silently restores the stock REALITY
@@ -268,6 +272,14 @@ try {
     $planExit = Invoke-VpsMaintenanceCli -Python $python -Arguments $planArgs -LogPath $logPath
     if ($planExit -ne 0) {
       throw "Maintenance plan was not admissible; exit code $planExit. See $logPath"
+    }
+
+    if ($PlanOnly) {
+      # -PlanOnly is for orchestrators (e.g. bwg_full_maintenance.ps1) that run
+      # CPA doctor, drift, and acceptance as their own explicit steps. Skip the
+      # piggybacked observe checks and do not overwrite the full-observe ledger.
+      Write-Output "MAINTENANCE_RUN_OK profile=$Profile plan=$planPath log=$logPath apply=False auto_apply=False plan_only=True"
+      return
     }
 
     if ($Apply -or $AutoApply) {
