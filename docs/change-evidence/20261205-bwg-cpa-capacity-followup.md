@@ -33,6 +33,16 @@ pwsh -NoProfile -File scripts/cpa_bwg_guardrails.ps1 -Observe
 
 ## 停止与回滚
 
+### 单发与工具续轮受控验收
+
+2026-12-05 北京时间约 02:45，重新读取 `/healthz`：ChatGPT lane 无在途、排队、hold 或模型冷却。经现役公网入口只发一次 `cpa_stream_acceptance.py --model gpt-6.1-sol --timeout 60`，返回 `PASS`、HTTP 200、9 个事件、`completed_ms=7006.494`、文本为预期 pong、`retries=0`，request ID 为 `05085af7e33e48ff81a746d56bd9a20d`。这只是该单发的受控成功。
+
+随后以同模型执行两步确定性函数夹具：首轮强制调用无参数 `capacity_fixture`，正常完成（7179 ms，7 个事件，输出类型 function_call）；把返回的 output 原样纳入历史，附加对应 call_id 的固定函数结果 pong，第二轮禁用工具继续。第二轮在 6493 ms 收到 `service_unavailable_error / server_is_overloaded`，未完成、未输出可见文字。每轮只有一次请求、零重试；失败后停止所有模型探测。临时夹具程序已删除，未持久化模型正文。
+
+结果复现了“第一步成功、续轮失败”，但无同时间无工具对照，不能证明工具历史导致拒绝。该临时探针使用普通 HTTP 客户端，不等于官方桌面客户端完整信封；不据此归因官方客户端。生产 v8.1.15 对应提交 `720de54a1` 的 executor 包含请求转换、reasoning replay 和终态错误转换，尚无证据证明其中某一变换导致本次失败，不修改这些路径。
+
+本机 `codex-cli 0.172.0` 的登录元数据为 API-key 模式，无 OAuth tokens，不能完成“同账号官方直连 vs CPA”有效对照。不复制 VPS OAuth 凭据到本机，不切换现役登录；直连差异仍未验证。该受控失败不能写成故障修复成功，也不以再次探测等待窗口作为验收。
+
 ### 后续宿主配置修正
 
 用户继续授权修复后，发现现役 `model_providers.codex_local_access` 未显式配置 `request_max_retries` 和 `stream_max_retries`。顶层同名键不能单独证明 provider 的实际预算。本次在用户目录 `.codex/config.toml` 的该 provider 下显式设置二者为 `0`；未改 endpoint、key、模型或其他表。写入前构造候选并以 TOML 结构比较确认仅两键变化，保存原始字节备份 `config.toml.capacity-backup-20261205T024057`，写后解析回读通过。
