@@ -526,3 +526,40 @@ upstream 锚 `38fe9295`），五叠层经三方合并重移植；WorkBuddy CN �
 - **排查手筋**：边车普通 `serve` 只留一行 502 表格行。先直连边车发一发非流式请求读
   原始错误体，不必切 `serve debug`；`auth status` 必须带服务的完整环境（含
   `ZCODE_PROXY_CREDENTIAL_SECRET`），否则会报凭据损坏的假象。
+
+### 2026-12-05 复核：`server_is_overloaded` 是上游逐发裁定，不是"简单全局过载"
+
+用户质疑把 ChatGPT 车道"HTTP 200 未成功"归为"既有上游过载"是否成立，以及对话为何开头
+能回应而随后迅速 capacity。本节以当日实拉证据为准（admission journal 26h、线上保留的
+5 份转储结构、状态页与 issue），全程只读、零上游探针、零变更；受控续轮见
+[20261205 容量复核](../change-evidence/20261205-bwg-cpa-capacity-followup.md)。
+
+- **错误体由上游生成**：三份容量转储里发往上游的请求原样带 `originator=Codex Desktop`、
+  `User-Agent`、`session-id`、`thread-id`、`x-codex-turn-metadata`（cloak 关闭=真客户端
+  指纹）；上游经 Cloudflare 回 HTTP 200 SSE，首字节 0.5–3.1s，第 4 帧
+  `response.failed{service_unavailable_error, server_is_overloaded, retry-after 320–344s}`，
+  无可见文本。同一响应头自报 `X-Codex-Primary-Used-Percent: 0`（300 分钟窗）与
+  `X-Codex-Secondary-Used-Percent: 1`（10080 分钟窗），额度未耗尽。
+- **网关新增的头只有两个**：`chatgpt-account-id` 与 `x-codex-routing-hint: model=<模型>`。
+  后者是官方 Codex 原生对每个 ChatGPT 后端请求都带的头（上游源码
+  `codex_executor_request.go` 的 `applyCodexRoutingHint` 注释，引 openai/codex
+  rust-v0.155.0 `build_routing_hint_header`），不是本栈的异常变量。
+- **26h 实测 55 发自然请求：37 成功、17 被甩（30.9%）**。按模型 luna 13/44、gpt-6.1-sol
+  3/9、gpt-6.2-sol 1/1；按会话内位置第 1 发 36%（5/14）、第 2 发 20%、第 3 发 25%、
+  第 4 发起 36%；空闲 ≥10 分钟后的第一发 9 发 4 败。成功请求输入 1.7 万–23.9 万 token，
+  被甩的含 41KB 小请求（18:12:22Z 一发 5.97 万 token 成功，12 秒后小请求被甩）。
+  大小、突发用量、会话位置都不是判别项。
+- **"开头正常、随后 capacity"的算术**：每次工具调用是一发新请求，开头没有任何特权；按
+  31% 逐发独立计，前 3 发撞上被甩的概率 67%、前 5 发 84%。被甩后同模型按上游
+  retry-after 冷却约 5.4 分钟（CPA 凭据×模型 + admission 模型级镜像，26h 内 5 次
+  `model_cooldown` 拒绝，`retry_after=273–340`），窗内该模型必然失败。
+- **外部实拉**：status 页最新一起事故是 12-02 00:23Z 的 minor（01:38Z 已解决），12-03 起
+  无新事故；openai/codex 自 12-02 起新增 ≥12 个同症状 issue。长期 issue #43337、
+  #56346、#64598、#64986、#63577 记录同形（HTTP 200 后流内 capacity、300–375s 重试）
+  出现在**官方直连通道**（macOS 官方 CLI、Windows 桌面端，无代理），并写明"同出口其他
+  账号 0 错误、前一日同账号 220 发 0 错误"，即账号级；抽查的四个长期线程均无 OpenAI
+  成员回复，支持渠道只确认订阅与额度正常。CLIProxyAPI #8789（经 CPA 502、同主机直连
+  正常）未说明对照是否同账号，零评论关闭，不构成网关路径致因的证据。
+- **边界**：当前是全局波还是本号被降优先级，网关侧日志无法区分；唯一判别是同账号官方
+  客户端直连对照，本机 CLI 为 API-key 模式，尚未完成（见上台账）。网关行为（透传 +
+  镜像 retry-after）符合设计：不改冷却、不加探针、不换号、不换身份头。
