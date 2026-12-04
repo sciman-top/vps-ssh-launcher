@@ -128,7 +128,7 @@ A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override
 
 本机侧取证（只列文件名/时间戳/JWT 声明元数据，未读任何 token 值）：
 
-- 本机 Cockpit Tools 的 WorkBuddy 账号库 `~/.antigravity_cockpit/workbuddy_accounts/*.json`（加密信封，未解密），文件名经比对为 `md5(账号 uid)`，6 条记录对应 `6eba391d`、`b08fc269`、`297fa82d`、`35a358ae`、`eb624ce3`、`072197f7`。
+- 本机 Cockpit Tools 的 WorkBuddy 账号库 `~/.antigravity_cockpit/workbuddy_accounts/*.json`（加密信封，未解密），文件名经比对为 `md5(账号 uid)`。**历史曾持有 6 个号**（`6eba391d`、`b08fc269`、`297fa82d`、`35a358ae`、`eb624ce3`、`072197f7`，见 `.bak` 停用文件）；**用户手动删除后现仅存 1 条现行记录 `35a358ae`**（`c1e7e715…`，12-03 18:10Z 写入），其余记录调度器不读。12-03 18:10Z 之后日志无任何 WorkBuddy 刷新/切号/重登动作（每 10 分钟的"手动批量刷新"是 CodeBuddy CN 空转循环 `success=0 elapsed=1ms`，与 WorkBuddy 无关；WorkBuddyAutoCheckin 只有调度启动行、无执行）。
 - Cockpit 日志（`~/.antigravity_cockpit/logs/app.log.*`，UTC 化）：12-02 14:06–14:20Z 用户在本机对 WorkBuddy 账号池做了一轮"手动刷新 → 切号 → OAuth 重登"，覆盖 `297fa82d`（14:14:50Z 重登成功）、`b08fc269`（14:19:23Z 重登成功）、`6eba391d`（14:13:50Z 手动刷新）、`35a358ae`（14:19:31Z 刷新+切号）；日志中留下 `refresh token failed: idsvc token: invalid_grant: refresh token revoked`。
 - 本机 WorkBuddy 客户端日志（`~/.workbuddy/logs/main.log`）同一时刻（14:15:00Z）记录 `Auth owner changed (6eba391d -> 297fa82d)`；客户端认证库 `workbuddy-desktop.info` 内现持 `297fa82d` 的旧会话（`sid=310ffc33…`，11-04 登录、从未续期）。
 
@@ -149,4 +149,4 @@ bwg 侧（`sid`=Keycloak 会话 ID 前 8 位，来自现行凭据与备份的 JW
 
 **救不回**：离线会话已被服务端删除（"Offline user session not found"），凭据文件里的 token 结构完好但会话不存在，任何刷新都被拒——唯一恢复途径是用户本人在管理面重新 OAuth（`login_region=cn`）。维持既有处置：不停用、等重登。
 
-**风险预警与收敛原则**：`eb624ce3` 当前 bwg 与本机持有同一个会话 `d791ef01`（12-03 08:45Z 登录、本机 12-03 10:10Z 又 OAuth 一次为同一新会话）——任何一方再刷新，另一方即死。收敛原则：**一个 WorkBuddy 会话只能有一方持有与续期**；bwg 托管的账号不要在本机 Cockpit/客户端做刷新、切号或重登。12-03 台账的"多端并发持有"推断由本日对账坐实。
+**风险更正（同日，用户指出 Cockpit 里只剩一个号）**：`eb624ce3` 的本机记录已随删除失效，现在 bwg 单方持有会话 `d791ef01`，**不是风险号**；上文 10:10Z 的 OAuth 动作实为对 `35a358ae`（Cockpit 现行唯一记录），初稿张冠李戴。收敛原则不变：**一个 WorkBuddy 会话只能有一方持有与续期**；今后若在本机 Cockpit/客户端重新登录或刷新任何 bwg 托管账号，即重演 12153。12-03 台账的"多端并发持有"推断由本日对账坐实。
