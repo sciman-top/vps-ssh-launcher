@@ -541,11 +541,16 @@ def _go_matcher_binary() -> tuple[tempfile.TemporaryDirectory[str], str]:
     source = root / "main.go"
     source.write_text(_GO_MATCHER_SRC, encoding="utf-8")
     binary = root / "matcher.exe"
+    # A cold build of this regexp-heavy fixture takes a few seconds alone. The
+    # cache is per process, so each parallel test worker builds its own copy,
+    # and on a loaded Windows runner two of them exceeded 60 s together
+    # (CI run 47396212830). The timeout bounds this build step only; it does
+    # not wait on any behavior under test.
     proc = subprocess.run(
         [go, "build", "-o", str(binary), str(source)],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=240,
         check=False,
     )
     if proc.returncode:
