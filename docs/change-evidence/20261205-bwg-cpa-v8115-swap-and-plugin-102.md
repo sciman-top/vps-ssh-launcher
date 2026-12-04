@@ -97,6 +97,7 @@ A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override
 
 - WorkBuddy 凭据现状（doctor `workbuddy-realm-counts=cn:9,intl:7`）：CN 9 个全部启用（换芯前备份 `…175420…/auth-disabled-pre.json` 即如此），INTL 7 个全部 disabled，与台账一致；本次未改动任何凭据文件的启用状态。
 - CN 9 个中有 2 个在插件的 credits sweep 与 scheduled active ping 上返回 `HTTP 401: <html>`（`credits sweep done: total=9 refreshed=7 failed=2`）；这两个文件自 12-02/12-03 起未被改写，插件差分不触及 billing/ping 请求代码。容器日志随重建丢失，无法直接证明换芯前已在报 401，"既有"是推断。窗口内真实流量 25/25 成功，路由未落到这两个号上。处置（重新登录或停用）属用户裁决。
+- 同日追问复核（19:00–19:05Z，只读，未输出任何 token）：这两个号截至 18:17Z 仍在 scheduled active ping、credits sweep 与按账号模型发现（`GET …/console/enterprises/personal/models -> 401`）上收到 `HTTP 401: <html>`，其余 7 个 CN 号两轮探测全部成功。两个 accessToken **未过期**（分别到 12-31 04:35Z、12-30 10:39Z，refreshToken 到 2027-01-02/01-01），签发方、受众与声明结构和健康账号相同；keepalive 助手 dry-run 判 9 个号全部 `fresh`、`due=0`，即低频续期 cron 不会碰它们。与 [12-03 台账](20261203-bwg-cpa-v8112-swap.md) 的 session-dead（12153）同类（token 未过期而被拒），但本机 `%LOCALAPPDATA%\cockpit-tools` 内未检出这两个号，多端并发持有会话这一根因在本例未取得证据。26h 内 WorkBuddy 车道 137 发全部成功，admission 无相关 hold。处置仍属用户裁决：重新登录（`login_region=cn`，仅限用户本人）或停用。
 
 ## 补记：投影与 strict doctor（18:15–18:17Z）
 
