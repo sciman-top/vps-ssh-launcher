@@ -123,3 +123,30 @@ A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override
 - **插件 1.0.2 负缓存回归**：对照上游源码属实（`workbuddy/models.go` 的 `fetchDynamicModelsFromAnyAuth` 以空键记账且不查窗口）。上游仓 Issues 与 Discussions 均关闭，从 fork `sciman-top/cpa-workbuddy-plugin` 提交 `luode0320/cpa-workbuddy-plugin#4`：聚合路径以 `dynamicModelsAggregateKey` 记账并查窗口、任一账号成功时解除窗口、改用既有测试接缝并补 4 个单测。WSL Go 1.26.10 整模块 `go test ./...` 通过（188s），两组变异对照均按预期变红，`models.go` 去 CR 后 `gofmt -d` 零差异。生产保持上游 1.0.2 发布件不变，待上游合并发版后按固定流程采纳。
 - **Antigravity 自然流量验收**：17:58–19:12Z 车道只有 17:58:35Z 一发验收探针，仍无自然流量，继续挂账。
 - **只读复核**：`scripts/cpa_bwg_guardrails.ps1 -Observe` 返回 `DOCTOR_CONTRACT_OBSERVE_OK`（updater、health、policy、admission、compose、nginx 语法均 OK）。
+
+## 补记：两个 401 号的根因补查（20:0x–20:4xZ，全部只读）
+
+本机侧取证（只列文件名/时间戳/JWT 声明元数据，未读任何 token 值）：
+
+- 本机 Cockpit Tools 的 WorkBuddy 账号库 `~/.antigravity_cockpit/workbuddy_accounts/*.json`（加密信封，未解密），文件名经比对为 `md5(账号 uid)`，6 条记录对应 `6eba391d`、`b08fc269`、`297fa82d`、`35a358ae`、`eb624ce3`、`072197f7`。
+- Cockpit 日志（`~/.antigravity_cockpit/logs/app.log.*`，UTC 化）：12-02 14:06–14:20Z 用户在本机对 WorkBuddy 账号池做了一轮"手动刷新 → 切号 → OAuth 重登"，覆盖 `297fa82d`（14:14:50Z 重登成功）、`b08fc269`（14:19:23Z 重登成功）、`6eba391d`（14:13:50Z 手动刷新）、`35a358ae`（14:19:31Z 刷新+切号）；日志中留下 `refresh token failed: idsvc token: invalid_grant: refresh token revoked`。
+- 本机 WorkBuddy 客户端日志（`~/.workbuddy/logs/main.log`）同一时刻（14:15:00Z）记录 `Auth owner changed (6eba391d -> 297fa82d)`；客户端认证库 `workbuddy-desktop.info` 内现持 `297fa82d` 的旧会话（`sid=310ffc33…`，11-04 登录、从未续期）。
+
+bwg 侧（`sid`=Keycloak 会话 ID 前 8 位，来自现行凭据与备份的 JWT 声明，未输出 token）：
+
+| 账号 | bwg 会话 | 登录 | bwg 最后续期 | 结局 |
+|---|---|---|---|---|
+| `b08fc269` | `8f7f7d6d` | 11-01 09:32Z | 12-02 10:39Z（手工 keepalive） | **死**（12153） |
+| `297fa82d`（旧会话） | `566751c0` | 11-01 09:36Z | 12-02 10:39Z（手工 keepalive 批次） | 12-03 报 401 → 用户重登为 `dc9173ca` |
+| `6eba391d` | `b2453971` | 11-14 09:06Z | 12-03 04:35:02Z（cron 首刷） | **死**（12153） |
+| `072197f7` | `c4f434d4` | 11-14 09:04Z | 12-02 10:53Z（手工 keepalive） | 存活 |
+| `a6c9af95` | `7db44e5e` | 11-14 10:56Z | 12-03 04:35:07Z（cron） | 存活 |
+| `9ed5b37e`/`d4599529`/`da431861`/`eb624ce3`（12-03 重登） | 新会话 | 12-03 08:38–14:10Z | 无 | 存活 |
+
+**机制（实锤）**：三个死亡会话在 bwg 续期后的数小时内都被本机再次刷新或重登——Keycloak 离线会话的 refresh token 是轮换型，第二方拿轮换前的旧 token 去刷即触发 `invalid_grant: refresh token revoked`，服务端吊销整个会话（12153），bwg 手里的新 token 随之作废。Cockpit 12-02 14:06:12Z 对 `297fa82d` 的刷新失败（`revoked`）发生在 bwg 12-02 10:39Z 续期之后约 3.5 小时；`d4599529`/`da431861` 的 12-03 死亡同形（12-02 22:13/22:17Z 本机手动批量刷新之后，同夜重登恢复）。12-03 下午重登的 5 个号此后不再被本机触碰，全部存活至今。`6eba391d` 的吊销时点在服务端不可直接观测，但"本机 12-02 14:13:50Z 刷新旧 token → 会话随后死亡"的时间线与另三例完全同形。
+
+**为什么其它账号没事**：要么是 12-03 之后才登录的新会话、本机从未持有；要么（`072197f7`/`a6c9af95`）虽是老会话且 bwg 刷过，但本机对其最后一次刷新早于 bwg 的续期、之后未再动——Keycloak 只在旧 token 被再次使用时才吊销会话，单方持有+单向轮换是安全的。
+
+**救不回**：离线会话已被服务端删除（"Offline user session not found"），凭据文件里的 token 结构完好但会话不存在，任何刷新都被拒——唯一恢复途径是用户本人在管理面重新 OAuth（`login_region=cn`）。维持既有处置：不停用、等重登。
+
+**风险预警与收敛原则**：`eb624ce3` 当前 bwg 与本机持有同一个会话 `d791ef01`（12-03 08:45Z 登录、本机 12-03 10:10Z 又 OAuth 一次为同一新会话）——任何一方再刷新，另一方即死。收敛原则：**一个 WorkBuddy 会话只能有一方持有与续期**；bwg 托管的账号不要在本机 Cockpit/客户端做刷新、切号或重登。12-03 台账的"多端并发持有"推断由本日对账坐实。
