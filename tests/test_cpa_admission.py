@@ -3932,6 +3932,48 @@ def test_queued_stream_sends_headers_and_heartbeat_before_admission() -> None:
             first_worker.join(timeout=3)
 
 
+def test_stream_heartbeat_covers_wait_for_upstream_headers() -> None:
+    """A leased turn stays alive before CPA has sent any response headers."""
+    request_received = threading.Event()
+    release_headers = threading.Event()
+    calls: list[int] = []
+    payload = (
+        b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+    )
+
+    class SlowHeaders(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            calls.append(1)
+            request_received.set()
+            if not release_headers.wait(3):
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    with _admission_stack(SlowHeaders, heartbeat_interval=0.05) as stack:
+        client, response = _post_admission_request(
+            stack["port"], "/v1/responses", b'{"model":"gpt-6-luna","stream":true}'
+        )
+        try:
+            assert request_received.wait(2)
+            assert response.status == 200
+            # Complete this read while the mock is still withholding headers.
+            assert response.read(len(b": keepalive\n\n")) == b": keepalive\n\n"
+            assert not release_headers.is_set()
+            release_headers.set()
+            assert response.read().endswith(payload)
+            assert calls == [1]
+        finally:
+            release_headers.set()
+            client.close()
+
+
 def test_queued_stream_delivers_queue_timeout_as_terminal_event() -> None:
     first_started = threading.Event()
     release_first = threading.Event()

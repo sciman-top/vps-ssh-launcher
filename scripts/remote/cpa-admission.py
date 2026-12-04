@@ -6467,8 +6467,26 @@ class Handler(BaseHTTPRequestHandler):
             # connection is single-use anyway and closed in the finally block.
             conn._http_vsn = 10
             conn._http_vsn_str = "HTTP/1.0"
-            conn.request(self.command, self.path, body=body_source, headers=headers)
-            response = conn.getresponse()
+            # Admission's queue heartbeat stops once a slot is leased, while
+            # the streaming relay heartbeat cannot start until CPA returns
+            # headers. Keep this intervening upload/header wait alive too:
+            # a slow upstream otherwise leaves an already-open SSE response
+            # silent for the full 300s socket timeout, inviting a reconnect
+            # that resends the same Responses POST.
+            header_heartbeat_thread: threading.Thread | None = None
+            if early_stream:
+                queue_heartbeat_stop.clear()
+                header_heartbeat_thread = threading.Thread(
+                    target=queue_heartbeat_loop, daemon=True
+                )
+                header_heartbeat_thread.start()
+            try:
+                conn.request(self.command, self.path, body=body_source, headers=headers)
+                response = conn.getresponse()
+            finally:
+                if header_heartbeat_thread is not None:
+                    queue_heartbeat_stop.set()
+                    header_heartbeat_thread.join(timeout=2)
             upstream_header_ms = int((time.monotonic() - upstream_started) * 1000)
             retry_after_header = response.getheader("Retry-After")
             retry_after = parse_retry_after(retry_after_header)
