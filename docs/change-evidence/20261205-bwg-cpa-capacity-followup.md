@@ -33,6 +33,14 @@ pwsh -NoProfile -File scripts/cpa_bwg_guardrails.ps1 -Observe
 
 ## 停止与回滚
 
+### 用户 direct 与切回 CPA 的自然现场
+
+用户提供会话 `01a24275-053e-75b1-850f-0a446032c6ea` 的截图并授权只读核对。原始 rollout 的 03:08:17（北京时间，下同）设置为 `model_provider_id=openai`、`gpt-6.1-sol/medium`，03:08:30 输出说明，03:08:31 工具发现返回；随后至 03:20 无新模型产出。截图显示 capacity 和重连 2/5，03:14:35、03:20:31 的限额更新相隔约 356 秒，但缺少 direct 原始错误头，不能直接据此认定等待期限。03:24:47 才切为 `codex_local_access`。这支持官方 provider 路径也有同形症状，但未比对两条路径的账号身份，不是同账号严格 A/B。
+
+03:36 新轮明确使用 `codex_local_access`。对齐 rollout 与 BWG journal：03:36:48 文本请求 completed，03:37:00 工具调用请求 completed，03:37:02 工具结果返回，03:37:10 下一请求 `capacity=true`、4 个 SSE 事件、`first_text_ms=na`、末事件 response.failed。读取 healthz 时该模型冷却剩余 244 秒，同 lane Luna 请求仍成功。未发生该模型以外的整车道冷却；没有清冷却、额外模型探针或中断用户会话。
+
+切换后现役 TOML provider 两个显式重试键再次缺失，说明此前单次文件修改未能保持到本次切换之后；尚未取得 Cockpit 写入调用跟踪，不能严格归因某个生成函数。检查已知 provider JSON、偏好与实例配置，未找到已验证的 TOML 重试覆盖入口，不添加猜测键或后台纠偏任务。03:39:37 再以候选解析、仅两键结构差异、原始字节备份和写后回读恢复 `request_max_retries=0 / stream_max_retries=0`；备份 `config.toml.capacity-backup-20261205T033937`。当前活跃任务加载情况未验证，下一次 Cockpit 切换可能再次覆盖，故只能声明文件配置修复，不能声明持久生成链修复。备份回滚按两键差异操作。
+
 ### 单发与工具续轮受控验收
 
 2026-12-05 北京时间约 02:45，重新读取 `/healthz`：ChatGPT lane 无在途、排队、hold 或模型冷却。经现役公网入口只发一次 `cpa_stream_acceptance.py --model gpt-6.1-sol --timeout 60`，返回 `PASS`、HTTP 200、9 个事件、`completed_ms=7006.494`、文本为预期 pong、`retries=0`，request ID 为 `05085af7e33e48ff81a746d56bd9a20d`。这只是该单发的受控成功。
