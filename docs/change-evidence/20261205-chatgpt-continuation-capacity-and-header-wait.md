@@ -81,8 +81,44 @@ maintenance and exclusive request-drain locks, backs up admission, rendered
 request guard and integrity pin, swaps those three files and restarts only
 cpa-admission. Failure restores that backup and restarts admission again.
 It does not restart Desktop or the CPA Docker container. Production activation
-and natural Desktop acceptance are pending explicit approval for this remote
-service change. No external model probe was sent for this patch.
+was subsequently authorized by the user and completed as recorded below.
+
+## Authorized production activation and acceptance
+
+At 04:10 Asia/Shanghai on 2026-12-05, the transaction rechecked the old
+generation, drained requests, backed up the three generation files and
+activated the candidate. Both integrity checks and the post-start idle check
+passed. Backup directory:
+`/opt/cliproxyapi/backups/20261204T201056.515537549Z-admission-codexreview-20261204`.
+The suffix comes from the reused transaction template; its contents are the
+pre-change generation for this activation. The live source hash matches the
+candidate above. Strict doctor exited 0 with `DOCTOR_CONTRACT_OK`; all
+projection hashes matched. No CPA container or Desktop restart was performed.
+
+A separate ephemeral loopback stack on the VPS loaded the deployed source,
+withheld its mock upstream headers and observed a downstream heartbeat before
+releasing them. The completed response and exactly one mock upstream request
+were verified. External model requests for this simulation: zero.
+
+At 04:14, one controlled two-request sequence used Desktop's configured public
+CPA endpoint and existing client key, requesting gpt-6.1-sol. The first request
+forced one `acceptance_echo` function call with value `pong`; the second sent
+its call output with the complete returned reasoning/tool history and required
+the final text `pong`. No retries, alternate credentials or model switches were
+used. Both requests ended in response.completed and passed output checks:
+
+| Step | CPA request ID | Client elapsed | Journal result |
+| --- | --- | --- | --- |
+| Function call | a74e1de672be45599a0f4f587247df73 | 7.218s | successful=true, capacity=false, tool_call, input=441/output=19 |
+| Tool-result continuation | 3fa57822b1194b50850e26edec9a3dbb | 7.725s | successful=true, capacity=false, stop, input=473/output=32 |
+
+Post-test state: inflight=0, pending=0, failure_streak=0, no model or lane
+cooldowns. This establishes `host_loaded` and a short `controlled_live`
+tool-continuation result through the public path. The actual Desktop process,
+the original long conversation, natural repeated task traffic, and a causal
+reduction in upstream capacity refusal probability remain unverified. The
+successful real requests returned headers in under one second, so the isolated
+slow-header simulation is the direct proof of the patched failure mode.
 
 ## Public references
 
