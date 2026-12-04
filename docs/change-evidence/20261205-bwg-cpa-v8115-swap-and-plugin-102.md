@@ -2,7 +2,7 @@
 
 **性质**：真实远端写入 + release 级证据留档（redaction-first）。时间均为 UTC
 （换芯 `SWAP_OK=2026-12-04T17:54:25Z`，插件 `PLUGIN_SWAP_OK=2026-12-04T17:58:17Z`，
-本地记 2026-12-05）。
+guardrails `-Apply` 18:15Z，strict doctor `DOCTOR_CONTRACT_OK` 18:16Z，本地记 2026-12-05）。
 **授权**：用户指令（2026-12-05）"https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.15，你自主在bwg VPS上调用/执行本项目的个人 VPS 自动化维护功能，直接更新/升级CPA/插件/zcode-start-plan等的最新版，注意防范……多个OAuth账号的封号、限流、降智等的风险/风控，优化缓存命中率、TPS/TTFT/E2E、清洗提示词……如有必要，就修复/优化本项目代码。"
 
 ## 裁决
@@ -66,7 +66,7 @@
 - **zcode-start-plan 定性**：边车访问表 #004（12-03）/ #005（12-04）/ #006（本次）三次验收探针全为 502，该车道除验收探针外零流量；边车进程 pid 1313 自 2026-12-01 起未重启。差异仅在上游错误文案：12-04 为"起步套餐余额不足 code=1005"，本次为 `{"code":0,"msg":"","logid":…}`（上游生成的请求号）。admission 记 `capacity=false`（新文案不含 1005 容量标记），车道未落锁、探针后 `LANE_IDLE`。
 - **cache-canary**：`hit_ratio=0.9956`（4096/4114），与 v8.1.6–v8.1.14 持平，缓存零回退。
 - **容器日志**：`PANIC_FATAL_COUNT=0`、`LEVEL_ERROR_COUNT=0`；五车道验收后全部 `LANE_IDLE`。
-- **strict doctor**：结果见"补记"节（提交投影源后执行 `-Apply`，再跑 strict doctor）。
+- **strict doctor**：`DOCTOR_CONTRACT_OK`（见"补记"节）。
 
 ## 针对性验收与自然流量（换芯后补做，18:04–18:13Z）
 
@@ -95,8 +95,16 @@ A 是插件归一的差分证据：CPA 层的 `workbuddy_developer_role_override
 
 **观察项（早于本次变更，留给用户裁决）**：
 
-- 9 个 WorkBuddy 凭据全部 `disabled=false`（换芯前备份 `…175420…/auth-disabled-pre.json` 即 `workbuddy files=9 disabled=0`），与 v8.1.12 台账"INTL 7 凭据全 disabled"的描述不一致；本次未改动任何凭据文件。
-- 其中 2 个凭据在插件的 credits sweep 与 scheduled active ping 上返回 `HTTP 401: <html>`（`credits sweep done: total=9 refreshed=7 failed=2`）；这两个文件自 12-02/12-03 起未被改写，插件差分不触及 billing/ping 请求代码。容器日志随重建丢失，无法直接证明换芯前已在报 401，"既有"是推断。窗口内真实流量 25/25 成功，路由未落到这两个号上。
+- WorkBuddy 凭据现状（doctor `workbuddy-realm-counts=cn:9,intl:7`）：CN 9 个全部启用（换芯前备份 `…175420…/auth-disabled-pre.json` 即如此），INTL 7 个全部 disabled，与台账一致；本次未改动任何凭据文件的启用状态。
+- CN 9 个中有 2 个在插件的 credits sweep 与 scheduled active ping 上返回 `HTTP 401: <html>`（`credits sweep done: total=9 refreshed=7 failed=2`）；这两个文件自 12-02/12-03 起未被改写，插件差分不触及 billing/ping 请求代码。容器日志随重建丢失，无法直接证明换芯前已在报 401，"既有"是推断。窗口内真实流量 25/25 成功，路由未落到这两个号上。处置（重新登录或停用）属用户裁决。
+
+## 补记：投影与 strict doctor（18:15–18:17Z）
+
+- 四个提交落在 `main` 后执行 `scripts/cpa_bwg_guardrails.ps1 -Apply`：17 个投影源 `PROJECTION_HASH_VERIFIED`，`config-mount-bytes=MATCH`，`GUARDRAILS_APPLIED`；备份 `/root/cpa-guardrails-backup-20261204T181542.600130521Z`。事务在排空锁下重启 CPA 与 admission（容器 `STARTED=2026-12-04T18:15:51Z`）。
+- strict doctor（默认动作）：**`DOCTOR_CONTRACT_OK`**，40 段无 FAIL——`runtime_binary_source=image`、`runtime_binary_hash=MATCH`、`workbuddy-version=cn:1.0.2 intl:uninstalled`、`credential_ban_signals_7d=0`、`oauth_refresh_failures_7d=0`、`oauth_antigravity_refresh_failures_7d=0`、`workbuddy_failover_probe_401_7d=0`，updater/health/policy/admission/compose 语法全 OK，`MODEL_CONTEXT_DRIFT=none`。既有观察项与上代同形：`model_substitution_warnings_7d=1`（单凭据 hydrogen 名变体）、`retained_overload_request_files=3`。
+- 封号信号计数的覆盖面是容器保留日志（重建即清零），是观察项而非门禁。
+- 重启后复核：镜像 `2c7119cd…`，运行时二进制=台账=`fa370fa7…`，插件 `e01843c7…`，五车道空闲无 hold/冷却，`PANIC_FATAL`/`level=error` 计数 0；自然流量随即恢复（18:16Z 起 `glm-5.3-flash-wb` 4/4 成功）。
+- doctor 的 24h 聚合里 `gpt-6-luna` 有 11 条 `HTTP200/capacity`，与上面的过载姿态一致。
 
 ## 回滚
 
