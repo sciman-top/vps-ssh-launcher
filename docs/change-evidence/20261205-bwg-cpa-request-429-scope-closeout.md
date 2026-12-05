@@ -64,9 +64,23 @@
 - 边界：隔离为配置级核实（规则启用、绑定程序正确、放行仅回环），未额外发起外部
   连接做负向探测；“零泄露”指零已登记模式命中，不证明未知指纹不存在。临时目录已清理。
 
+## 补充验收（2026-12-05 18:10–18:18 北京时间：独立审计与边界加固）
+
+- 实现提交：`fa6c3b4`（未改动 CPA `config.yaml` 与容器，保留既有亲和、重试上限、冷却与账号风险状态）。
+- 修复项：
+  1. 解除 `scripts/cpa_client_payload_audit.py` 的自豁免循环漏洞：移除以生产清洗器结果作为漏检前置条件的逻辑，改为独立 Markdown 正文切分 + 隐形字符归一化后直接判定，并补齐跨车道 `zcode_workbuddy_identity` 与 `deepseek_harness_phrase` 检查。
+  2. 修复 `scripts/remote/cpa-admission.py` 三个清洗边界：① 遵循 CommonMark 精确宽度反引号匹配，未闭合单个反引号不再屏蔽后续全文清洗；② `_ZERO_WIDTH_INVISIBLE_CHARS` 补入历史混淆字符 `U+034F`（CGJ），并允许 `DeepSeek Harness` 与第二 Codex 身份句带前导缩进；③ 清除被洗空的 `/chat/completions` 与 `/responses` `system` 项以及仅剩空白字符的 `/messages` `system` 字符串，同时保持非空协议结构与 `user` 轮次交替。
+  3. 同步更新 `scripts/remote/cpa-admission-integrity-pin.txt` 至 `c131e08b582197980a8dd32c765489ea98427fcef88115d8e350b8873392ac8e`。
+- 本地门禁：`scripts/run_gates.ps1 -RunParallel` exit 0（`1996 passed, 32 skipped, 930 subtests passed`，catalog/build/bandit/ruff/format/mypy 172 files 全过）；Go RE2 校验 `checked=7, failures=[]`。
+- BWG 投影与验证：
+  - DryRun：`DRY_RUN_OK baseline=da79da8e… candidate=c131e08b… no_swap=true`、`ADMISSION_IDLE_OK`、`ADMISSION_INTEGRITY_OK`。
+  - 排空换代：`ADMISSION_SWAP_OK pin=c131e08b582197980a8dd32c765489ea98427fcef88115d8e350b8873392ac8e`，备份 `/opt/cliproxyapi/backups/20261205T101717.036430034Z-admission-429audit-20261205`。
+  - 严格 doctor：exit 0，`DOCTOR_CONTRACT_OK`，17 项投影全部 `MATCH`，`admission-integrity=OK`、`admission-health=OK`、`POLICY_OK`、`semantic-policy=OK`、`credential_ban_signals_7d=0`。
+  - 宿主机 `nobody` 加载已投影 `cpa-admission.py` 执行 6 项边界回归：`HOST_NOBODY_AUDIT_HARDEN_SIMULATION_OK cases=6`、`config_mount_match=true`（`55f8d269d79d64da`）、`regex_or_config_warnings=0`、`admission_errors_10m=0`。
+
 ## 验收边界与回滚
 
-- 已达到 `repo_verified -> filesystem_projected -> host_loaded -> controlled_live`，不等同自然客户端或长期风控 `live_accepted`，不保证消除上游容量/配额 429。
+- 已达到 `repo_verified -> filesystem_projected -> host_loaded -> controlled_live`（本轮未发新增公网正向探针，沿用同日同配置受控实战证据并完成宿主机部署态 `nobody` 回归），不等同自然客户端或长期风控 `live_accepted`，不保证消除上游容量/配额 429。
 - 管理接口内存态与当前客户端首轮采集两项缺口均已关闭；仍未实施真实客户端升级，
   升级前须用本次回执作为基线重新采集并比对。
 - 先在维护锁和请求排空锁下恢复 guardrail 备份并重启复验，再按需要恢复 admission 备份中的源、guard 与 pin 并重启 admission；保留原账号风险与冷却状态。Git 回滚不能替代远端恢复。
