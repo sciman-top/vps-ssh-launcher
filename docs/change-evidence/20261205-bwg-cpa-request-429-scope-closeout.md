@@ -77,10 +77,15 @@
   - 排空换代：`ADMISSION_SWAP_OK pin=c131e08b582197980a8dd32c765489ea98427fcef88115d8e350b8873392ac8e`，备份 `/opt/cliproxyapi/backups/20261205T101717.036430034Z-admission-429audit-20261205`。
   - 严格 doctor：exit 0，`DOCTOR_CONTRACT_OK`，17 项投影全部 `MATCH`，`admission-integrity=OK`、`admission-health=OK`、`POLICY_OK`、`semantic-policy=OK`、`credential_ban_signals_7d=0`。
   - 宿主机 `nobody` 加载已投影 `cpa-admission.py` 执行 6 项边界回归：`HOST_NOBODY_AUDIT_HARDEN_SIMULATION_OK cases=6`、`config_mount_match=true`（`55f8d269d79d64da`）、`regex_or_config_warnings=0`、`admission_errors_10m=0`。
+  - 宿主机真实 `AdmissionHandler -> MockUpstream` 回环 HTTP E2E（零外网，隔离状态/锁路径，校验磁盘 `cpa-admission.py` 哈希为 `c131e08b…`）：`HOST_HTTP_E2E_SIMULATION_OK pin=c131e08b58219798 cases=9`（覆盖既有 6 场景 + 未闭合/混宽反引号 + `U+034F` + 缩进身份行 + 被洗空 `/chat/completions` 与 `/messages` `system` 剔除）。
+- 新代际受控实战（2026-12-05T10:49:19Z，公网网关 2 笔最小正向请求，先经新独立离线审计器通过 `pre_audit_ok=true`、`retries=0`，无未清洗负向 A/B）：
+  - `antigravity-oauth`（`gemini-4-hydrogen-xhigh`）：`request_id=cadd313680ea43f79c583f5c4aa17c92`，HTTP 200，PONG，客户端总计 2609.4 ms，服务端 PID `434047` `protocol_result=completed`、`sse_last_event=response.completed`、`sse_terminal_seen=true`、`sse_text_finish=stop`。
+  - `workbuddy-oauth`（`deepseek-v4.1-flash`）：`request_id=91bd545d87f84c98bc024fce4e7cd872`，HTTP 200，PONG，`stop_reason=end_turn`，客户端总计 1135.5 ms，服务端 PID `434047` `protocol_result=completed`。
+  - 后置 `healthz` 为 `ok`，五条车道 `inflight=0`、`pending=0`、`cooldown_active=false`、`failure_streak=0`；近 10 分钟 `regex_or_config_warnings=0`、`admission_level_errors_10m=0`。
 
 ## 验收边界与回滚
 
-- 已达到 `repo_verified -> filesystem_projected -> host_loaded -> controlled_live`（本轮未发新增公网正向探针，沿用同日同配置受控实战证据并完成宿主机部署态 `nobody` 回归），不等同自然客户端或长期风控 `live_accepted`，不保证消除上游容量/配额 429。
+- 新代际 `c131e08b…` 已独立完成 `repo_verified -> filesystem_projected -> host_loaded -> controlled_live` 全链验收，不等同自然客户端或长期风控 `live_accepted`，不保证消除上游容量/配额 429。
 - 管理接口内存态与当前客户端首轮采集两项缺口均已关闭；仍未实施真实客户端升级，
   升级前须用本次回执作为基线重新采集并比对。
 - 先在维护锁和请求排空锁下恢复 guardrail 备份并重启复验，再按需要恢复 admission 备份中的源、guard 与 pin 并重启 admission；保留原账号风险与冷却状态。Git 回滚不能替代远端恢复。
