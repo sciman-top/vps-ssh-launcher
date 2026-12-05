@@ -579,3 +579,29 @@ upstream 锚 `38fe9295`），五叠层经三方合并重移植；WorkBuddy CN �
   其中 19:49:20Z 客户端首次重试早于 admission 冷却到期约 13s，被本地以短 Retry-After 回绝
   （镜像上游窗口的既定行为，代价十余秒）。结论不变：切换直连对该故障无差别，现行可用的
   规避是用非 ChatGPT 车道的模型。
+
+### 2026-12-05 上游扫描：请求级 429 相关条目的适用性
+
+复核"防请求级 429"任务书时实拉上游 issue/PR（2026-11-25 起有更新，只读），逐条对照
+bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 GitHub 为准，下次换芯时复核。
+
+- **#7658（已修）credits 回退无视 `max-retry-credentials` 与 `stop`，扫全池**：
+  "单请求扇出"的旁路先例。生产钉 `antigravity-credits: false`，该路径不启用。
+- **#8745（已修，对 v8.1.13 取证）请求内第二次尝试**：`executeMixedOnce` 在已尝试
+  凭据数达到 `max-retry-credentials` 时退出，上限为 1 时到不了第二号凭据（v8.1.15
+  源码核实）。
+- **#8593（已修）管理 API 释放会话亲和绑定**：
+  `DELETE /v8/management/routing/session-affinity` 按 `session_id` 释放单个会话，或按
+  `auth_index`/`name` 释放单个凭据上的全部绑定，不影响在途请求。源码核实，未实操。
+- **#8584（未合并）上游 429 拒绝守卫**：按 (auth, model, systemInstruction, contents,
+  tools…) 取指纹，首次拒绝后在本地抑制相同请求（2m→30m），并标为 request-scoped；
+  与 admission 的 repeat-reject 同构。合并后是 admission 之后的纵深，不替代 admission
+  （它在 CPA 之前且按车道生效）。其请求头清洗另列 `x-fingerprint`、
+  `x-goog-safety-level`、`x-client-trace-id`；本环境没有客户端发送它们的实证，
+  暂不加入剥离清单，回环抓包出现时再加。
+- **#8832（未修，v8.1.15）Responses WebSocket 路径终端 403 后客户端空转重连**：
+  admission 把 `Upgrade`/`Connection` 作为逐跳头剥离，WebSocket 握手经网关无法完成
+  （代码推断，未实测）；日后放行 WebSocket 须先复核。
+- **#8814（未修）亲和哈希与传输作用域缺口**：涉及 `v1internal` 信封的首消息哈希
+  回退与 proxy-pool 的凭据分池。托管策略不含 proxy-pool；首消息哈希回退对本环境
+  的影响未评估。

@@ -592,6 +592,9 @@ location：doctor 的 `random-route-count` 会 fail-closed，需按本文件重�
   （TTL 6h）保证一次会话仍钉在一个凭据上；子任务亲和已继承该选择。上游 v8 配置说明
   `switch-preview-model` 已无 v8 对应项；
   仓库仍将它钉为 `false`，供兼容旧配置，不把该字段当作 v8 运行时护栏。
+  v8.1.15 另有 `DELETE /v8/management/routing/session-affinity?session_id=…`
+  （或以 `auth_index`/`name` 释放单个凭据上的全部绑定），不重启、不影响在途
+  请求，可在会话钉在耗尽凭据上时手工解绑（源码核实，未实操）。
 - **多 key 放置规则**：每消费者独立 key；最小权限；设置 spend cap；只用 HTTPS；
   钉死模型；监控 401/403/429；不要跨渠道自动回退到质量不同的模型；不要用 relay
   承载敏感数据。多个 key 若共享同一组织/项目额度，轮换 key 不增加配额。
@@ -1537,6 +1540,12 @@ Go 夹具按 v8.1.13 matcher 核对，用真实 Go regexp 执行；不等同于�
 重启及容器内配置哈希比对闭环，单文件 bind-mount 不依赖 watcher 热重载。
 管理接口未授权可读或密钥不可用时，不启用管理面、不重试认证；挂载字节一致和 readiness
 只能作为独立证据，不能替代管理接口内存态读取。
+
+预检只证明托管正则可编译。上游 `request-scoped-errors` 对编译失败的正则和未知
+`action` 都是静默跳过，规则不再命中其形状时同样没有日志（v8.1.15
+`MatchRequestScopedErrorRules`），所以容器日志零正则报错不能证明规则生效。每条
+`match-regexr` 规则的命中与排除形状由 `tests/test_cpa_policy_runtime.py` 在真实
+Go RE2 下断言；Python `re` 只是替身，两者在 `$` 与 `\s` 上语义不同。
 
 doctor 会输出当前 access log 的 HTTP/上游状态和限流标记汇总，以及保留错误
 文件（最近 7 天内最新的 30 个）中的 overload 标记数量；对 499 客户端中断

@@ -22,6 +22,82 @@ from script_validation_support import (
 )
 
 
+# Canonical upstream bodies for the managed oauth.request-scoped-errors rules.
+# Production judges them with Go RE2 (MatchRequestScopedErrorRules), which
+# compiles a pattern on every error and silently skips one that fails to
+# compile; a rule that stops matching its shape likewise fails without a log
+# line. The same bytes are asserted under Python re and under the real engine
+# because the two disagree at the edges: Python `$` also matches before a
+# trailing newline and `\s` is Unicode-aware, while RE2's are ASCII only.
+ANTIGRAVITY_BARE_429_BODIES = (
+    '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}',
+    '{\n  "error": {\n    "code": 429,\n    "message": "Resource has been exhausted (e.g. check quota).",\n    "status": "RESOURCE_EXHAUSTED"\n  }\n}\n',
+    '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}',
+)
+ANTIGRAVITY_DETAILS_429_BODIES = (
+    '{"error":{"code":429,"message":"Rate limit exceeded","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}',
+    '{\n  "error": {\n    "code": 429,\n    "message": "You have exhausted your capacity on this model.",\n    "status": "RESOURCE_EXHAUSTED",\n    "details": [{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}]\n  }\n}\n',
+    '{"error":{"status":"RESOURCE_EXHAUSTED","message":"QUOTA_EXHAUSTED"}}',
+    "auth in short cooldown, 12s remaining",
+)
+CODEX_BARE_RATE_LIMIT_BODIES = (
+    '{"detail":"Rate limit exceeded"}',
+    ' { "detail" : "Rate limit exceeded" } \n',
+)
+CODEX_QUOTA_429_BODIES = (
+    '{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":3600}}',
+    '{"detail":"Rate limit exceeded","resets_in_seconds":300}',
+    '{"error":{"code":"turn_rate_limit_exceeded","message":"Model at capacity"}}',
+)
+
+# Mirrors CLIProxyAPI MatchRequestScopedErrorRules: regexp.Compile, then
+# MatchString against the raw upstream body. A pattern that fails to compile
+# is reported instead of being skipped the way upstream skips it.
+_GO_RE2_MATCH_SRC = r"""package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+)
+
+func main() {
+	var items []struct {
+		Label   string `json:"label"`
+		Pattern string `json:"pattern"`
+		Samples []struct {
+			Text  string `json:"text"`
+			Match bool   `json:"match"`
+		} `json:"samples"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&items); err != nil {
+		panic(err)
+	}
+	failures := []string{}
+	for _, item := range items {
+		re, err := regexp.Compile(item.Pattern)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: compile: %v", item.Label, err))
+			continue
+		}
+		for i, sample := range item.Samples {
+			if got := re.MatchString(sample.Text); got != sample.Match {
+				failures = append(failures, fmt.Sprintf(
+					"%s sample %d: match=%v want=%v", item.Label, i, got, sample.Match))
+			}
+		}
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string][]string{"failures": failures}); err != nil {
+		panic(err)
+	}
+	if len(failures) > 0 {
+		os.Exit(1)
+	}
+}
+"""
+
+
 class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
     def test_retry_cap_is_bounded_but_not_zero(self) -> None:
         """A failed request may fail over, but may not walk the whole pool."""
@@ -1077,33 +1153,19 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         # per-model bucket exhaustion wears this shape and must cool the
         # (auth, model) state so rebind-on=quota can move the session), and
         # details-bearing real quota/rate-limit bodies are never intercepted.
+        # Python re is only a stand-in here; the production engine judges the
+        # same bodies in test_request_scoped_rules_match_canonical_bodies_in_go_re2.
         rules = policy["EXPECTED_OAUTH_REQUEST_SCOPED_ERRORS"]
         agy_pattern = re.compile(rules["antigravity"][0]["match-regexr"][0])
-        for bare_waf_body in (
-            '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}',
-            '{\n  "error": {\n    "code": 429,\n    "message": "Resource has been exhausted (e.g. check quota).",\n    "status": "RESOURCE_EXHAUSTED"\n  }\n}\n',
-            '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}',
-        ):
-            self.assertIsNotNone(agy_pattern.search(bare_waf_body), bare_waf_body)
-        for real_quota_body in (
-            '{"error":{"code":429,"message":"Rate limit exceeded","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}',
-            '{\n  "error": {\n    "code": 429,\n    "message": "You have exhausted your capacity on this model.",\n    "status": "RESOURCE_EXHAUSTED",\n    "details": [{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}]\n  }\n}\n',
-            '{"error":{"status":"RESOURCE_EXHAUSTED","message":"QUOTA_EXHAUSTED"}}',
-            "auth in short cooldown, 12s remaining",
-        ):
+        for bare_body in ANTIGRAVITY_BARE_429_BODIES:
+            self.assertIsNotNone(agy_pattern.search(bare_body), bare_body)
+        for real_quota_body in ANTIGRAVITY_DETAILS_429_BODIES:
             self.assertIsNone(agy_pattern.search(real_quota_body), real_quota_body)
 
         codex_pattern = re.compile(rules["codex"][0]["match-regexr"][0])
-        for bare_codex_429 in (
-            '{"detail":"Rate limit exceeded"}',
-            ' { "detail" : "Rate limit exceeded" } \n',
-        ):
+        for bare_codex_429 in CODEX_BARE_RATE_LIMIT_BODIES:
             self.assertIsNotNone(codex_pattern.search(bare_codex_429), bare_codex_429)
-        for real_codex_429 in (
-            '{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":3600}}',
-            '{"detail":"Rate limit exceeded","resets_in_seconds":300}',
-            '{"error":{"code":"turn_rate_limit_exceeded","message":"Model at capacity"}}',
-        ):
+        for real_codex_429 in CODEX_QUOTA_429_BODIES:
             self.assertIsNone(codex_pattern.search(real_codex_429), real_codex_429)
 
         # Second Antigravity rule stops the #7748 TOS-pause 503 cascade without
@@ -1130,6 +1192,77 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 for issue in policy["validate_config"](dropped_tos_rule)
             )
         )
+
+    def test_request_scoped_rules_match_canonical_bodies_in_go_re2(self) -> None:
+        """Every managed match-regexr rule fires on its shape in the real engine.
+
+        Compile-only validation cannot tell a live rule from a dead one: upstream
+        compiles a pattern on every error and never logs a compile failure or a
+        rule that no longer matches.
+        """
+        import runpy
+        import shutil
+        import subprocess
+
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("go toolchain not installed")
+        policy = runpy.run_path(
+            str(Path(__file__).parents[1] / "scripts/remote/cpa_policy.py")
+        )
+        shapes = {
+            ("antigravity", 0): (
+                ANTIGRAVITY_BARE_429_BODIES,
+                ANTIGRAVITY_DETAILS_429_BODIES,
+            ),
+            ("codex", 0): (CODEX_BARE_RATE_LIMIT_BODIES, CODEX_QUOTA_429_BODIES),
+        }
+        items: list[dict[str, Any]] = []
+        for channel, rules in policy["EXPECTED_OAUTH_REQUEST_SCOPED_ERRORS"].items():
+            for index, rule in enumerate(rules):
+                for pattern in rule.get("match-regexr", []):
+                    # A rule added without canonical bodies must not pass vacuously.
+                    self.assertIn((channel, index), shapes)
+                    matching, non_matching = shapes[(channel, index)]
+                    items.append(
+                        {
+                            "label": f"{channel}[{index}]",
+                            "pattern": pattern,
+                            "samples": [
+                                {"text": body, "match": True} for body in matching
+                            ]
+                            + [{"text": body, "match": False} for body in non_matching],
+                        }
+                    )
+        # RE2 `$` is end-of-text only; Python re accepts the newline-terminated
+        # body. This item fails if the fixture ever falls back to Python semantics.
+        items.append(
+            {
+                "label": "engine-sanity",
+                "pattern": r'^\{"detail":"Rate limit exceeded"\}$',
+                "samples": [
+                    {"text": '{"detail":"Rate limit exceeded"}', "match": True},
+                    {"text": '{"detail":"Rate limit exceeded"}\n', "match": False},
+                ],
+            }
+        )
+        with tempfile.TemporaryDirectory(prefix="cpa-re2-match-") as tmp_dir:
+            (Path(tmp_dir) / "go.mod").write_text(
+                "module cpare2match\n\ngo 1.21\n", encoding="utf-8"
+            )
+            (Path(tmp_dir) / "main.go").write_text(_GO_RE2_MATCH_SRC, encoding="utf-8")
+            proc = subprocess.run(
+                [go, "run", "main.go"],
+                cwd=tmp_dir,
+                input=json.dumps(items),
+                capture_output=True,
+                encoding="utf-8",
+                # Bounds only the cold compile on a loaded parallel runner.
+                timeout=240,
+                check=False,
+            )
+        self.assertIn(proc.returncode, (0, 1), proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["failures"], [])
 
     def test_cpa_policy_pins_auth_auto_refresh_workers_and_capacity_statuses(
         self,
