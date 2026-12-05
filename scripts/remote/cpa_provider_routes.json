@@ -173,6 +173,10 @@
       {
         "name": "hy4flash",
         "max-context-length": 1000000
+      },
+      {
+        "name": "mimo-v2.6-pro",
+        "max-context-length": 1000000
       }
     ]
   },
