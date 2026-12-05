@@ -36,9 +36,37 @@
 
 后置 healthz 为 ok，五条车道 inflight/pending/failure_streak 均为 0；10 分钟配置/正则告警与 admission 错误为 0。SSE helper 的 `done=false` 表示未收到 OpenAI `[DONE]` 哨兵，不否定已经确认的 Responses `response.completed` 终态。
 
+## 补充验收（2026-12-05 17:46–17:55 北京时间）
+
+用户授权代理执行剩余两项后完成：
+
+### 管理接口内存态读回
+
+- 原始管理密钥位于 BWG `/root/.cpa-management-key`（root、0600），此前仅检查
+  `config.yaml` 的 bcrypt 哈希就判定不可用，属于检查范围不完整。
+- 单次只读 `GET /v8/management/config`，密钥仅在服务器内存读取、未回显、未落盘、
+  认证失败不重试。结果 `management_memory_readback=OK`、`mismatch_count=0`，
+  比对范围：`routing`、`oauth.providers.antigravity.sensitive-patterns-replace`、
+  `oauth.providers.antigravity.connection-pool`、`oauth.request-scoped-errors`。
+  该缺口已关闭。
+
+### 当前客户端首轮零外发采集
+
+- 隔离方式：按程序路径的 Windows 防火墙出站规则（Block Any + Allow 127.0.0.1），
+  规则带唯一标记 `CPA-429-CAPTURE-*`，经 UAC 由隐藏辅助进程建立；采集后全部删除，
+  `remaining_rules=0`。未改动 Codex App 或其他程序的规则。
+- 采集器仅监听回环、不转发；客户端使用临时配置目录与虚拟密钥，不读取真实凭据。
+- Claude Code `2.1.332`：14 个工具、19 个请求头、1 份系统模板摘要；六条车道
+  `leak_count=0`、`idempotent=true`。
+- Codex CLI `0.174.0`：8 个工具、17 个请求头（含 `Originator`、`X-Codex-*`）、
+  2 份模板摘要；六条车道 `leak_count=0`、`idempotent=true`。
+- 两份回执仅含脱敏头名、结构、模板摘要与审计结果，不含提示原文、密钥或会话 ID 值。
+- 边界：隔离为配置级核实（规则启用、绑定程序正确、放行仅回环），未额外发起外部
+  连接做负向探测；“零泄露”指零已登记模式命中，不证明未知指纹不存在。临时目录已清理。
+
 ## 验收边界与回滚
 
 - 已达到 `repo_verified -> filesystem_projected -> host_loaded -> controlled_live`，不等同自然客户端或长期风控 `live_accepted`，不保证消除上游容量/配额 429。
-- 管理接口内存配置读取仍为 **BLOCKED_HASH_ONLY**：现有配置只有 bcrypt 哈希，未尝试认证、未启用或改动管理面。挂载一致、重启、策略与受控请求不能替代管理内存态读回。
-- 当前客户端首轮零外发新采集 **NOT_RUN**：本机非管理员，未取得可验证的进程出站隔离。历史样本不是当前所有客户端首轮证据；未实施客户端升级。
+- 管理接口内存态与当前客户端首轮采集两项缺口均已关闭；仍未实施真实客户端升级，
+  升级前须用本次回执作为基线重新采集并比对。
 - 先在维护锁和请求排空锁下恢复 guardrail 备份并重启复验，再按需要恢复 admission 备份中的源、guard 与 pin 并重启 admission；保留原账号风险与冷却状态。Git 回滚不能替代远端恢复。

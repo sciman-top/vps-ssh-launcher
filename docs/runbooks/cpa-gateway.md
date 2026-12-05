@@ -1588,6 +1588,11 @@ bcrypt 哈希并回写 config.yaml）或直接写哈希。`-Apply` 在 `allow-re
 而密钥不足 32 字符时拒绝执行；`remote-management` 段不在 Apply 改动白名单
 内，直接落在 config.yaml 上的状态会被原样保留。
 
+原始管理密钥的托管位置是 BWG `/root/.cpa-management-key`（root、0600）；
+`config.yaml` 中的 `secret-key` 只是校验用 bcrypt 哈希，不能当作密钥使用，也无法
+还原。需要管理接口只读核验时，在服务器内存中读取该文件，不回显、不落盘，认证
+失败即停止。仅凭 `config.yaml` 为哈希就判定“无可用管理密钥”是错误结论。
+
 ## apply 细节
 
 `-Apply` 会读取 `%APPDATA%\vps-ssh-launcher\providers.env` 默认私有 env（也可
