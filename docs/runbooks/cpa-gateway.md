@@ -1534,6 +1534,17 @@ strict doctor 扫描活动 `type=codex` OAuth JSON 的到期元数据、保留�
 回执是捕获时证据，规则变化后需要重新捕获，不能用历史回执证明新规则生效。
 Go 夹具按 v8.1.13 matcher 核对，用真实 Go regexp 执行；不等同于生产 translator/executor 回放。
 
+升级基线同时比较显式 `instructions/system/developer` 提示内容的 SHA-256 摘要与顺序，
+不保存原文，也不把普通 user/assistant 对话纳入模板摘要。相同结构下的提示变化仍阻断升级，
+动态模板值变化需要人工审查；缺少 `prompt_template_format` 的旧基线必须重审。
+“零泄露”仅表示零已登记模式命中，不能证明未知指纹不存在。
+
+身份治理仅匹配已知声明上下文，保留普通产品讨论、引用和 Markdown 代码；
+原生 Antigravity RE2 只作整段开头的补充，避免越过 admission 的代码保护边界。
+托管的 Antigravity/Codex 请求级规则列表与 Antigravity 身份规则列表由仓库整体管理；
+投影遇到未知手工编辑会拒绝覆盖并保留原配置。其他 OAuth 通道保持独立。
+已识别的旧版托管身份列表允许迁移，不能把任意自定义规则混入该列表。
+
 原生 Antigravity `sensitive-words-replace` 保持空表，仅保留强锚定身份句规则，
 以免修改合法产品名、路径和代码。前置 admission 负责按车道处理已知包装和请求头。
 `-Apply` 在 SSH 前对托管规则做 Go RE2 预检；配置事务以备份、持久化写入、排空、

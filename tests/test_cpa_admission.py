@@ -5445,11 +5445,11 @@ def test_neutralize_agent_identity_sentences_keeps_paths_and_product_mentions() 
     )
     assert (
         neutralize_sentences("You are DeepSeek Harness, a coding agent.")
-        == "You are Assistant Framework, a coding agent."
+        == "You are a coding assistant, a coding agent."
     )
     assert (
         neutralize_sentences("see deepseek harness docs, model deepseek-v4.1-flash")
-        == "see assistant framework docs, model deepseek-v4.1-flash"
+        == "see deepseek harness docs, model deepseek-v4.1-flash"
     )
     assert (
         neutralize_sentences("you are ZCode, an interactive agent")
@@ -5545,16 +5545,17 @@ def test_neutralize_agent_identity_text_rewrites_only_the_identity_sentence() ->
     normalized, stats = neutralize("/v1/responses", body, "antigravity-oauth")
     parsed = json.loads(normalized)
 
-    assert stats == {"developer_parts": 1, "handoff_parts": 1, "user_parts": 1}
+    assert stats == {"developer_parts": 1}
     assert parsed["input"][0]["content"] == "You are a coding agent."
     assert parsed["input"][1]["content"] == (
         "Another language model started to solve this problem and produced a "
-        'summary of its thinking process. It quoted "You are a coding agent" '
+        'summary of its thinking process. It quoted "You are Codex, an agent '
+        'based on GPT-5" '
         "and mentioned ChatGPT desktop, OpenAI, and ~/.codex/config.toml."
     )
     assert (
         parsed["input"][2]["content"][0]["text"]
-        == "log line: 'you are a coding assistant' appears here"
+        == "log line: 'you are ZCode' appears here"
     )
     assert parsed["input"][2]["content"][1] == {"type": "input_image", "image_url": "x"}
     assert (
@@ -5618,7 +5619,7 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     assert stats == {"developer_parts": 1, "system_parts": 1, "user_parts": 1}
     assert (
         parsed["messages"][0]["content"]
-        == "You are Assistant Framework. Use model deepseek-v4.1-flash."
+        == "You are a coding assistant. Use model deepseek-v4.1-flash."
     )
     assert parsed["messages"][1]["content"][0]["text"] == "You are a coding assistant."
     assert (

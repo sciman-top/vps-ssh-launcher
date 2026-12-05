@@ -84,3 +84,32 @@ def test_failed_replace_keeps_prior_config_and_removes_candidate(
             writer()(target, "new: true\n", 0o600)
     assert target.read_bytes() == b"old: true\n"
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_managed_oauth_lists_refuse_operator_changes_without_mutation() -> None:
+    from copy import deepcopy
+    import runpy
+
+    policy = runpy.run_path(str(SOURCE.parent / "cpa_policy.py"))
+    expected = policy["EXPECTED_OAUTH_REQUEST_SCOPED_ERRORS"]
+    source = SOURCE.read_text(encoding="utf-8")
+    block = source.split("oauth_request_scoped_after = ", 1)[1].split(
+        'oauth_block_after["request-scoped-errors"] = oauth_request_scoped_after', 1
+    )[0]
+    block = "oauth_request_scoped_after = " + block
+    operator = {"status": 403, "match": ["operator-specific"], "action": "stop"}
+    for channel in ("antigravity", "codex"):
+        rules = deepcopy(expected)
+        rules[channel].append(operator)
+        before = deepcopy(rules)
+        with pytest.raises(SystemExit, match="REFUSE operator edits"):
+            exec(block, {"oauth_block_after": {"request-scoped-errors": rules}})
+        assert rules == before
+    rules = deepcopy(expected)
+    rules["operator-lane"] = [operator]
+    namespace = {"oauth_block_after": {"request-scoped-errors": rules}}
+    exec(block, namespace)
+    assert rules["operator-lane"] == [operator]
+    before = deepcopy(rules)
+    exec(block, namespace)
+    assert rules == before

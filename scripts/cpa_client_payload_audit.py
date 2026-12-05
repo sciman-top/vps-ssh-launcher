@@ -1060,6 +1060,12 @@ def simulate_and_audit_request(
 
     for loc, text in _extract_auditable_text_blocks(out_payload_1):
         for rule_name, pattern in _LEAK_CHECKS_BY_LANE.get(lane, ()):
+            if rule_name not in {"claude_billing_header", "empty_metadata_shell"}:
+                # Identity checks share production's code and prose boundary.
+                # A quoted product name is valid task content, not a leak.
+                eligible = adm["_neutralize_lane_identity_sentences"](text, lane)
+                if eligible == text:
+                    continue
             if pattern.search(text):
                 leaks.append({"kind": "text", "rule": rule_name, "location": loc})
 
@@ -1079,7 +1085,42 @@ def simulate_and_audit_request(
 def summarize_request_shape(
     headers: dict[str, str], payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """Build a redacted structural fingerprint for client pre-upgrade diffing."""
+    """Build a redacted structural and prompt-template fingerprint for upgrade review.
+
+    Only explicit system/developer/instructions content is hashed. Ordinary
+    user/assistant turns are excluded. Dynamic values inside these templates
+    still change the digest and require review; hashes do not establish that
+    changed content is safe, nor persist its plaintext for later inspection.
+    """
+    prompt_templates: list[str] = []
+
+    def add_template(location: str, content: Any) -> None:
+        encoded = json.dumps(
+            content, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        )
+        prompt_templates.append(
+            location + ":" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        )
+
+    for key in ("instructions", "system"):
+        if key in payload:
+            add_template(key, payload[key])
+    for key in ("messages", "input"):
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        template_index = 0
+        for item in items:
+            if (
+                isinstance(item, dict)
+                and item.get("role") in ("system", "developer")
+                and item.get("type") in (None, "message")
+            ):
+                add_template(
+                    f"{key}.prompt[{template_index}].{item['role']}",
+                    item.get("content"),
+                )
+                template_index += 1
     tools = payload.get("tools")
     tool_names: list[str] = []
     tool_definitions: list[str] = []
@@ -1119,6 +1160,10 @@ def summarize_request_shape(
         "tool_names": sorted(set(tool_names)),
         "tool_definitions": sorted(tool_definitions),
         "field_shapes": sorted(field_shapes),
+        # An older structural-only baseline must require review even when the
+        # current request contains no explicit prompt templates.
+        "prompt_template_format": ["sha256-v1"],
+        "prompt_templates": sorted(prompt_templates),
     }
 
 
@@ -1133,6 +1178,8 @@ def diff_request_shapes(
         "tool_names",
         "tool_definitions",
         "field_shapes",
+        "prompt_template_format",
+        "prompt_templates",
     ):
         old_set = set(baseline.get(field, []))
         new_set = set(current.get(field, []))

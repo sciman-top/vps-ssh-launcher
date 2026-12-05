@@ -178,30 +178,29 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # reached the upstream as `~/.agentx/config.toml`); it was emptied on
     # 2026-12-03 and kept empty after a real-shape replay passed without it.
     ("oauth", "providers", "antigravity", "sensitive-words-replace"): {},
-    # Identity lines of the other coding agents, as ordered RE2 rules that run
-    #  before the word map above and match the sentence or product phrase only. A
-    #  whole-word "zcode" key would rewrite every `.zcode/skills` path in a ZCode
-    #  prompt; DeepSeek Harness names itself by product phrase (#7553).
+    # Native RE2 is a start-of-text fallback only. Admission handles known
+    # multiline identity blocks and protects Markdown code. Never match a bare
+    # product phrase: ordinary discussion is valid task content.
     ("oauth", "providers", "antigravity", "sensitive-patterns-replace"): [
         {
             "pattern": (
-                r"(?i)\byou are (?:claude code, anthropic['\x{2019}]s official cli"
+                r"(?i)\Ayou are (?:claude code, anthropic['\x{2019}]s official cli"
                 r" for claude(?:,\s*running within the claude agent sdk)?|"
                 r"a claude agent,\s*built on anthropic['\x{2019}]s claude agent sdk)\b\.?"
             ),
             "replacement": "You are a coding assistant.",
         },
         {
-            "pattern": r"(?i)\bdeepseek harness\b",
-            "replacement": "Assistant Framework",
+            "pattern": r"(?i)\Ayou are deepseek harness\b",
+            "replacement": "You are a coding assistant",
         },
         {
-            "pattern": r"(?i)\byou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+            "pattern": r"(?i)\Ayou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
             "replacement": "You are a coding assistant",
         },
         {
             "pattern": (
-                r"(?i)\byou are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
+                r"(?i)\Ayou are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
                 r"(?:\s*(?:the )?codex cli is an open[- ]source project led by openai\.)?"
             ),
             "replacement": "You are a coding agent.",
@@ -213,7 +212,7 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
         # answers with a bare 429 (#7553, #5751). cpa-admission.py carries the
         # same clause for developer and user text on this lane.
         {
-            "pattern": r"(?im)^as codex, you are\b",
+            "pattern": r"(?i)\Aas codex, you are\b",
             "replacement": "As a coding assistant, you are",
         },
     ],

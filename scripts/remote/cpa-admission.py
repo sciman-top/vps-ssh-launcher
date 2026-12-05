@@ -3713,19 +3713,10 @@ def normalize_antigravity_image_detail(
     return out, changed
 
 
-# Upstream content filters key on the sentence with which a coding agent
-# introduces itself. Antigravity returns the bare 429 for it in the system
-# instruction and in user text (CLIProxyAPI #7553; the 2026-11-18 controlled
-# probe; the 2026-11-22 forked session whose compaction handoff summary quoted
-# "You are Codex, an agent based on GPT-5"). WorkBuddy and the ZCode start plan
-# serve official-client plans through third-party code, so naming another agent
-# in the prompt only discloses the client. CLIProxyAPI cleans systemInstruction
-# for Antigravity only, and by whole-word replacement; this pass rewrites the
-# identity sentence alone, so paths such as `.zcode/skills` and ordinary
-# mentions of a product keep their bytes. Bare product tokens in user text have
-# passed through every accepted session, so they are left alone here. The
-# ChatGPT lane is excluded: Codex's identity sentence is the official client's
-# own shape there.
+# Known cross-client identity declarations are normalized only on foreign
+# lanes. Bare 429 is ambiguous, so ordinary brand mentions and quoted task
+# content are never evidence of a trigger. Markdown code remains literal;
+# native Codex/Claude routes retain their client identity.
 AGENT_IDENTITY_SENTENCES = (
     (
         # Claude Code Desktop appends ", running within the Claude Agent SDK."
@@ -3733,7 +3724,7 @@ AGENT_IDENTITY_SENTENCES = (
         # line (#7904). Consuming the optional SDK clause prevents leaving a
         # dangling ", running within the Claude Agent SDK." fragment behind.
         re.compile(
-            r"\byou are (?:claude code, anthropic['\u2019]s official cli for claude"
+            r"(?m)^[ \t]*you are (?:claude code, anthropic['\u2019]s official cli for claude"
             r"(?:,\s*running within the claude agent sdk)?|"
             r"a claude agent,\s*built on anthropic['\u2019]s claude agent sdk)\b\.?",
             re.IGNORECASE,
@@ -3741,15 +3732,14 @@ AGENT_IDENTITY_SENTENCES = (
         "You are a coding assistant.",
     ),
     (
-        # DeepSeek Harness names itself by product phrase, not in one fixed
-        # sentence (#7553: three occurrences in its developer prompt drew the
-        # 429; "Assistant Framework" cleared them).
-        re.compile(r"\bdeepseek harness\b", re.IGNORECASE),
-        "Assistant Framework",
+        # Require an identity declaration; product discussions remain literal.
+        re.compile(r"(?m)^you are deepseek harness\b", re.IGNORECASE),
+        "You are a coding assistant",
     ),
     (
         re.compile(
-            r"\byou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b", re.IGNORECASE
+            r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+            re.IGNORECASE,
         ),
         "You are a coding assistant",
     ),
@@ -3760,7 +3750,7 @@ AGENT_IDENTITY_SENTENCES = (
         # attribution trigger; swallowing the optional OpenAI second sentence
         # keeps punctuation whole.
         re.compile(
-            r"\byou are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
+            r"(?m)^[ \t]*you are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
             r"(?:\s*(?:the )?codex cli is an open[- ]source project led by openai\.)?",
             re.IGNORECASE,
         ),
@@ -3771,7 +3761,7 @@ AGENT_IDENTITY_SENTENCES = (
         # "GPT-5.1-codex-max"): stopping at the digits left a dangling
         # "-terra," after the replacement.
         re.compile(
-            r"\byou are (?:an? )?codex\b(?:, (?:an? )?(?:coding |interactive )?agent)?"
+            r"(?m)^[ \t]*you are (?:an? )?codex\b(?:, (?:an? )?(?:coding |interactive )?agent)?"
             r"(?:,? based on gpt-[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9]+)*)?",
             re.IGNORECASE,
         ),
@@ -3788,7 +3778,7 @@ _NON_ANTIGRAVITY_CODING_PLAN_LANES = frozenset(
 _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
     (
         re.compile(
-            r"\byou are antigravity,\s*a powerful agentic ai (?:coding )?assistant"
+            r"(?m)^[ \t]*you are antigravity,\s*a powerful agentic ai (?:coding )?assistant"
             r" designed by the google deepmind team\b[^.\r\n]*",
             re.IGNORECASE,
         ),
@@ -3906,19 +3896,56 @@ def _replace_normalized_matches(text: str, rules: Any) -> str:
 
 def _strip_empty_metadata_tag_shells(text: str) -> str:
     """Strip empty metadata shells (including nested/invisible-spaced shells) idempotently."""
-    for _ in range(4):
-        updated = _replace_normalized_matches(text, ((_EMPTY_METADATA_TAG_SHELL, ""),))
-        if updated == text:
-            break
-        text = updated
+    normalized = preprocess_sanitize_text(text)
+    tags = re.compile(
+        r"</?(system-reminder|billing-header|claude-code-attribution)>", re.IGNORECASE
+    )
+    stack: list[tuple[str, int, bool]] = []
+    spans: list[tuple[int, int]] = []
+    previous = 0
+    for match in tags.finditer(normalized):
+        if stack and normalized[previous : match.start()].strip():
+            tag, start, _ = stack[-1]
+            stack[-1] = (tag, start, False)
+        name = match.group(1).lower()
+        if not match.group(0).startswith("</"):
+            stack.append((name, match.start(), True))
+        elif stack and stack[-1][0] == name:
+            _, start, empty = stack.pop()
+            if empty:
+                while spans and spans[-1][0] >= start:
+                    spans.pop()
+                spans.append((start, match.end()))
+            elif stack:
+                tag, parent_start, _ = stack[-1]
+                stack[-1] = (tag, parent_start, False)
+        elif stack:
+            tag, start, _ = stack[-1]
+            stack[-1] = (tag, start, False)
+        previous = match.end()
+    if not spans:
+        return text
+    offsets = [i for i, char in enumerate(text) if preprocess_sanitize_text(char)]
+    for start, end in reversed(spans):
+        original_start, original_end = offsets[start], offsets[end - 1] + 1
+        if start == 0 or normalized[start - 1] in "\r\n":
+            while original_start and not preprocess_sanitize_text(
+                text[original_start - 1]
+            ):
+                original_start -= 1
+        while original_end < len(text) and not preprocess_sanitize_text(
+            text[original_end]
+        ):
+            original_end += 1
+        text = text[:original_start] + text[original_end:]
     return text
 
 
 def neutralize_agent_identity_sentences(text: str) -> str:
-    return _replace_normalized_matches(text, AGENT_IDENTITY_SENTENCES)
+    return _neutralize_lane_identity_sentences(text, "")
 
 
-def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
+def _neutralize_plain_identity_text(text: str, lane_name: str) -> str:
     text = _replace_normalized_matches(text, ((_CLAUDE_BILLING_HEADER_LINE, ""),))
     text = _strip_empty_metadata_tag_shells(text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
@@ -3927,7 +3954,55 @@ def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
         text = _replace_normalized_matches(
             text, _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES
         )
-    return neutralize_agent_identity_sentences(text)
+    return _replace_normalized_matches(text, AGENT_IDENTITY_SENTENCES)
+
+
+def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
+    """Preserve Markdown code spans/fences while cleaning known prompt prose."""
+    pieces: list[str] = []
+    plain_start = 0
+    cursor = 0
+
+    def clean_segment(start: int, end: int) -> str:
+        segment = text[start:end]
+        if start and text[start - 1] not in "\r\n":
+            # A code boundary is not a new line in the original prompt.
+            return _neutralize_plain_identity_text("\x00" + segment, lane_name)[1:]
+        return _neutralize_plain_identity_text(segment, lane_name)
+
+    while cursor < len(text):
+        if text[cursor] not in "`~":
+            cursor += 1
+            continue
+        char = text[cursor]
+        end = cursor
+        while end < len(text) and text[end] == char:
+            end += 1
+        delimiter = text[cursor:end]
+        line_start = text.rfind("\n", 0, cursor) + 1
+        fenced = len(delimiter) >= 3 and not text[line_start:cursor].strip()
+        if char == "~" and not fenced:
+            cursor = end
+            continue
+        if fenced:
+            closing = re.search(
+                r"(?m)^[ \t]{0,3}"
+                + re.escape(char)
+                + "{"
+                + str(len(delimiter))
+                + r",}[ \t]*\r?$",
+                text[end:],
+            )
+            protected_end = len(text) if closing is None else end + closing.end()
+        else:
+            close = text.find(delimiter, end)
+            protected_end = len(text) if close < 0 else close + len(delimiter)
+        pieces.append(clean_segment(plain_start, cursor))
+        pieces.append(text[cursor:protected_end])
+        cursor = protected_end
+        plain_start = cursor
+    pieces.append(clean_segment(plain_start, len(text)))
+    return "".join(pieces)
 
 
 def neutralize_agent_identity_text(

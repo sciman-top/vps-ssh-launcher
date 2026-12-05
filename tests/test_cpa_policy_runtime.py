@@ -924,7 +924,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             [rule["replacement"] for rule in rules],
             [
                 "You are a coding assistant.",
-                "Assistant Framework",
+                "You are a coding assistant",
                 "You are a coding assistant",
                 "You are a coding agent.",
                 "As a coding assistant, you are",

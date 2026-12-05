@@ -1871,30 +1871,29 @@ antigravity_connection_pool_after["max-idle-conns-per-host"] = 2
 antigravity_provider_after["connection-pool"] = antigravity_connection_pool_after
 # Keep product names, paths and code intact; only anchored rules below apply.
 antigravity_provider_after["sensitive-words-replace"] = {}
-# Identity lines of the other coding agents, as ordered RE2 rules that run
-#  before the word map above and match the sentence or product phrase only. A
-#  whole-word "zcode" key would rewrite every `.zcode/skills` path in a ZCode
-#  prompt; DeepSeek Harness names itself by product phrase (#7553).
-antigravity_provider_after["sensitive-patterns-replace"] = [
+# Native RE2 fallback is restricted to start-of-text identity declarations.
+# Admission handles multiline blocks with code protection.
+previous_patterns = antigravity_provider_after.get("sensitive-patterns-replace", [])
+managed_patterns = [
     {
         "pattern": (
-            r"(?i)\byou are (?:claude code, anthropic['\x{2019}]s official cli"
+            r"(?i)\Ayou are (?:claude code, anthropic['\x{2019}]s official cli"
             r" for claude(?:,\s*running within the claude agent sdk)?|"
             r"a claude agent,\s*built on anthropic['\x{2019}]s claude agent sdk)\b\.?"
         ),
         "replacement": "You are a coding assistant.",
     },
     {
-        "pattern": r"(?i)\bdeepseek harness\b",
-        "replacement": "Assistant Framework",
+        "pattern": r"(?i)\Ayou are deepseek harness\b",
+        "replacement": "You are a coding assistant",
     },
     {
-        "pattern": r"(?i)\byou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+        "pattern": r"(?i)\Ayou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
         "replacement": "You are a coding assistant",
     },
     {
         "pattern": (
-            r"(?i)\byou are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
+            r"(?i)\Ayou are a coding agent running in (?:the )?codex cli\b[^.\r\n]*\."
             r"(?:\s*(?:the )?codex cli is an open[- ]source project led by openai\.)?"
         ),
         "replacement": "You are a coding agent.",
@@ -1904,10 +1903,23 @@ antigravity_provider_after["sensitive-patterns-replace"] = [
     # the emptied word table used to mask. Must stay identical to cpa_policy.py
     # (exact-match gate).
     {
-        "pattern": r"(?im)^as codex, you are\b",
+        "pattern": r"(?i)\Aas codex, you are\b",
         "replacement": "As a coding assistant, you are",
     },
 ]
+# These lists are owned as a unit. Refuse unknown edits rather than deleting
+# operator rules or silently allowing their actions to override the stop rules.
+legacy_patterns = [dict(rule) for rule in managed_patterns]
+for rule in legacy_patterns:
+    rule["pattern"] = rule["pattern"].replace(r"(?i)\Ayou are", r"(?i)\byou are").replace(
+        r"(?i)\Aas codex", r"(?im)^as codex"
+    )
+legacy_patterns[1] = {
+    "pattern": r"(?i)\bdeepseek harness\b", "replacement": "Assistant Framework"
+}
+if previous_patterns not in ([], managed_patterns, legacy_patterns):
+    raise SystemExit("REFUSE operator edits in managed sensitive-patterns-replace; preserve and review")
+antigravity_provider_after["sensitive-patterns-replace"] = managed_patterns
 oauth_exclusions = oauth_block_after.get("excluded-models")
 if oauth_exclusions is None:
     oauth_exclusions = {}
@@ -2234,7 +2246,7 @@ if oauth_request_scoped_after is None:
     oauth_request_scoped_after = {}
 if not isinstance(oauth_request_scoped_after, dict):
     raise SystemExit("REFUSE oauth.request-scoped-errors must be a mapping")
-oauth_request_scoped_after["antigravity"] = [
+managed_antigravity_errors = [
     {
         "status": 429,
         "match-regexr": [r'(?s)"status"\s*:\s*"RESOURCE_EXHAUSTED"\s*\}\s*\}\s*$'],
@@ -2246,13 +2258,20 @@ oauth_request_scoped_after["antigravity"] = [
         "action": "stop",
     },
 ]
-oauth_request_scoped_after["codex"] = [
+managed_codex_errors = [
     {
         "status": 429,
         "match-regexr": [r'^\s*\{\s*"detail"\s*:\s*"Rate limit exceeded"\s*\}\s*$'],
         "action": "stop",
     }
 ]
+for channel, rules in (
+    ("antigravity", managed_antigravity_errors), ("codex", managed_codex_errors)
+):
+    previous = oauth_request_scoped_after.get(channel)
+    if previous is not None and previous != rules:
+        raise SystemExit(f"REFUSE operator edits in managed request-scoped-errors.{channel}; preserve and review")
+    oauth_request_scoped_after[channel] = rules
 oauth_block_after["request-scoped-errors"] = oauth_request_scoped_after
 
 # The requests.payload block is owned by cpa_policy: replace it wholesale

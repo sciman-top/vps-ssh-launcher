@@ -1889,6 +1889,11 @@ docker() {{
                     timeout=10,
                     check=False,
                 )
+                if (fixture.get("request-scoped-errors") or {}).get("antigravity"):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("REFUSE operator edits", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 generated = json.loads(result.stdout)
                 expected = json.loads(json.dumps(fixture))
