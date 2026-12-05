@@ -43,3 +43,39 @@ def test_identity_after_code_block_is_cleaned_but_code_is_preserved() -> None:
     assert clean(text, "workbuddy-oauth") == (
         "```text\nYou are ZCode\n```\nYou are a coding assistant, an assistant."
     )
+
+
+def test_unclosed_backtick_and_mismatched_backtick_widths_do_not_bypass_cleaning() -> (
+    None
+):
+    clean = load_admission_module()["_neutralize_lane_identity_sentences"]
+    unclosed = "Note: stray `backtick\nYou are Codex, based on GPT-6."
+    assert clean(unclosed, "antigravity-oauth") == (
+        "Note: stray `backtick\nYou are a coding agent."
+    )
+    mixed_widths = (
+        "Preserve ``inline `You are ZCode` sample`` and stray `tick\n"
+        "  As Codex, you are helpful.\n"
+        "  You are DeepSeek Harness."
+    )
+    cleaned = clean(mixed_widths, "antigravity-oauth")
+    assert "``inline `You are ZCode` sample``" in cleaned
+    assert "As a coding assistant, you are helpful." in cleaned
+    assert "You are a coding assistant." in cleaned
+    assert clean(cleaned, "antigravity-oauth") == cleaned
+
+
+def test_cgj_invisible_char_and_indented_identity_lines_are_cleaned() -> None:
+    clean = load_admission_module()["_neutralize_lane_identity_sentences"]
+    obfuscated = (
+        "x-anthropic-billing-header:\u034f cc_version=2.1.400; cch=abc;\n"
+        "<system-reminder>\u034f</system-reminder>\n"
+        "  You\u034f are Cod\u034fex, based on GPT-6.\n"
+        "  As\u034f Codex, you are concise."
+    )
+    cleaned = clean(obfuscated, "antigravity-oauth")
+    assert "x-anthropic-billing-header" not in cleaned
+    assert "<system-reminder>" not in cleaned
+    assert "You are a coding agent." in cleaned
+    assert "As a coding assistant, you are concise." in cleaned
+    assert clean(cleaned, "antigravity-oauth") == cleaned

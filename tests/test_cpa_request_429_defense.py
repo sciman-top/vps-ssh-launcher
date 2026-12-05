@@ -677,6 +677,127 @@ class TestCpaRequest429Defense(unittest.TestCase):
         self.assertIn("routing.retry.max-retry-credentials", bad_keys)
         self.assertIn("oauth.providers.antigravity.sensitive-words", bad_keys)
 
+    def test_leak_auditor_catches_identity_leaks_even_when_sanitizer_is_bypassed(
+        self,
+    ) -> None:
+        bypass_adm = dict(self.admission)
+        bypass_adm["neutralize_agent_identity_text"] = lambda _path, body, _lane: (
+            body,
+            {},
+        )
+        bypass_adm["_neutralize_lane_identity_sentences"] = lambda text, _lane: text
+        report = simulate_and_audit_request(
+            path="/v1/responses",
+            headers={"Content-Type": "application/json"},
+            payload={
+                "model": "gemini-4-hydrogen-xhigh",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": (
+                            "Another language model started to solve this problem:\n"
+                            "  As\u034f Codex, you are a thoughtful collaborator.\n"
+                            "  You\u200b are ZCode, an assistant."
+                        ),
+                    }
+                ],
+            },
+            lane="antigravity-oauth",
+            admission=bypass_adm,
+            policy=self.policy,
+        )
+        rules = {leak["rule"] for leak in report["leaks"]}
+        self.assertIn("codex_second_identity_line", rules)
+        self.assertIn("zcode_workbuddy_identity", rules)
+        self.assertGreaterEqual(report["leak_count"], 2)
+
+    def test_emptied_system_messages_are_pruned_without_breaking_protocol_turns(
+        self,
+    ) -> None:
+        chat_report = simulate_and_audit_request(
+            path="/v1/chat/completions",
+            headers={"Content-Type": "application/json"},
+            payload={
+                "model": "deepseek-v4.1-flash",
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "<billing-header>\n"
+                                    "x-anthropic-billing-header: cc_version=2.1.400; cch=abcd;\n"
+                                    "</billing-header>\n"
+                                ),
+                            }
+                        ],
+                    },
+                    {"role": "user", "content": "Hello from ~/.codex/config.toml"},
+                ],
+            },
+            lane="workbuddy-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertTrue(chat_report["idempotent"])
+        self.assertEqual(chat_report["leak_count"], 0, chat_report["leaks"])
+        self.assertEqual(
+            chat_report["output_payload"]["messages"],
+            [{"role": "user", "content": "Hello from ~/.codex/config.toml"}],
+        )
+
+        msg_report = simulate_and_audit_request(
+            path="/v1/messages",
+            headers={"Content-Type": "application/json"},
+            payload={
+                "model": "deepseek-v4.1-flash",
+                "system": "x-anthropic-billing-header: cc_version=2.1.400; cch=abcd;\n   ",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            lane="workbuddy-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertTrue(msg_report["idempotent"])
+        self.assertEqual(msg_report["leak_count"], 0, msg_report["leaks"])
+        self.assertNotIn("system", msg_report["output_payload"])
+
+    def test_multiturn_compaction_handoff_with_unclosed_backtick_and_cgj_cleans_idempotently(
+        self,
+    ) -> None:
+        handoff_text = (
+            "Another language model started to solve this problem and left a stray `tick.\n"
+            "  You\u034f are Codex, based on GPT-6.\n"
+            "  As Codex, you are concise.\n"
+            "```python\nYou are Codex, based on GPT-6.\n```\n"
+            "Keep ~/.codex/config.toml untouched."
+        )
+        report = simulate_and_audit_request(
+            path="/v1/responses",
+            headers={"Content-Type": "application/json"},
+            payload={
+                "model": "gemini-4-hydrogen-xhigh",
+                "instructions": "You are Codex, an agent based on GPT-6.",
+                "input": [
+                    {"role": "user", "content": handoff_text},
+                    {"role": "assistant", "content": "Understood."},
+                    {"role": "user", "content": "Continue."},
+                ],
+            },
+            lane="antigravity-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertTrue(report["idempotent"])
+        self.assertEqual(report["leak_count"], 0, report["leaks"])
+        self.assertEqual(report["pass2_stats"], {})
+        cleaned = report["output_payload"]["input"][0]["content"]
+        self.assertIn("You are a coding agent.", cleaned)
+        self.assertIn("As a coding assistant, you are concise.", cleaned)
+        self.assertIn("```python\nYou are Codex, based on GPT-6.\n```", cleaned)
+        self.assertIn("~/.codex/config.toml", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

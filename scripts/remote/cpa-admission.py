@@ -3733,7 +3733,7 @@ AGENT_IDENTITY_SENTENCES = (
     ),
     (
         # Require an identity declaration; product discussions remain literal.
-        re.compile(r"(?m)^you are deepseek harness\b", re.IGNORECASE),
+        re.compile(r"(?m)^[ \t]*you are deepseek harness\b", re.IGNORECASE),
         "You are a coding assistant",
     ),
     (
@@ -3796,7 +3796,7 @@ _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
 # traffic since 2026-11-21.
 _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES = (
     (
-        re.compile(r"^as codex, you are\b", re.IGNORECASE | re.MULTILINE),
+        re.compile(r"(?m)^[ \t]*as codex, you are\b", re.IGNORECASE),
         "As a coding assistant, you are",
     ),
 )
@@ -3810,17 +3810,11 @@ _CLAUDE_BILLING_HEADER_LINE = re.compile(
     re.IGNORECASE,
 )
 # Preprocessing invariants before fingerprint matching:
-# 1) Strip zero-width / invisible format chars so obfuscated tokens cannot
-#    evade anchored identity rules.
+# 1) Strip zero-width / invisible format chars (including U+034F CGJ from
+#    historical CPA obfuscation) so obfuscated tokens cannot evade anchored rules.
 # 2) Normalize non-ASCII horizontal whitespace to plain ASCII space.
-_ZERO_WIDTH_INVISIBLE_CHARS = re.compile(r"[\u200b-\u200d\u2060\ufeff\u00ad]+")
+_ZERO_WIDTH_INVISIBLE_CHARS = re.compile(r"[\u034f\u200b-\u200d\u2060\ufeff\u00ad]+")
 _NON_ASCII_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
-# Empty metadata tag shells left behind after stripping billing/attribution
-# lines; never touches non-empty tags or arbitrary user HTML/XML.
-_EMPTY_METADATA_TAG_SHELL = re.compile(
-    r"<(system-reminder|billing-header|claude-code-attribution)>[ \t\r\n]*</\1>[ \t]*(?:\r?\n)?",
-    re.IGNORECASE,
-)
 _ANTIGRAVITY_HANDOFF_PREAMBLE = "another language model started to solve this problem"
 # Lane -> message roles whose text gets the identity sentence rewritten.
 _AGENT_IDENTITY_TEXT_ROLES = {
@@ -3957,6 +3951,23 @@ def _neutralize_plain_identity_text(text: str, lane_name: str) -> str:
     return _replace_normalized_matches(text, AGENT_IDENTITY_SENTENCES)
 
 
+def _find_inline_code_close(text: str, start: int, width: int) -> int:
+    """Return the end index of the next exact-width backtick run, or -1."""
+    pos = start
+    length = len(text)
+    while pos < length:
+        idx = text.find("`", pos)
+        if idx < 0:
+            return -1
+        run_end = idx
+        while run_end < length and text[run_end] == "`":
+            run_end += 1
+        if run_end - idx == width:
+            return run_end
+        pos = run_end
+    return -1
+
+
 def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
     """Preserve Markdown code spans/fences while cleaning known prompt prose."""
     pieces: list[str] = []
@@ -3995,8 +4006,12 @@ def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
             )
             protected_end = len(text) if closing is None else end + closing.end()
         else:
-            close = text.find(delimiter, end)
-            protected_end = len(text) if close < 0 else close + len(delimiter)
+            protected_end = _find_inline_code_close(text, end, len(delimiter))
+            if protected_end < 0:
+                # CommonMark: an unmatched backtick run is literal text, not a
+                # code span; never suppress cleaning for the rest of the text.
+                cursor = end
+                continue
         pieces.append(clean_segment(plain_start, cursor))
         pieces.append(text[cursor:protected_end])
         cursor = protected_end
@@ -4065,37 +4080,79 @@ def neutralize_agent_identity_text(
             content[:] = kept_parts
         return content
 
-    def rewrite_message(message: Any) -> None:
+    def is_blank_text(value: str) -> bool:
+        return value.strip() == "" or preprocess_sanitize_text(value).strip() == ""
+
+    def rewrite_message(message: Any) -> bool:
+        """Rewrite eligible message content; return True if a system item emptied."""
         if (
             isinstance(message, dict)
             and message.get("role") in roles
             and message.get("type") in (None, "message")
         ):
-            message["content"] = rewrite_content(
-                message.get("content"), message["role"]
-            )
+            role = message["role"]
+            original_content = message.get("content")
+            had_content = bool(original_content)
+            rewritten = rewrite_content(original_content, role)
+            message["content"] = rewritten
+            if role == "system" and had_content:
+                if isinstance(rewritten, list) and not rewritten:
+                    return True
+                if (
+                    isinstance(original_content, str)
+                    and isinstance(rewritten, str)
+                    and rewritten != original_content
+                    and is_blank_text(rewritten)
+                ):
+                    message["content"] = ""
+                    return True
+        return False
+
+    def prune_emptied_system_items(items: list[Any]) -> None:
+        kept: list[Any] = []
+        last_emptied_system: Any = None
+        for item in items:
+            if rewrite_message(item):
+                last_emptied_system = item
+                continue
+            kept.append(item)
+        if not kept and last_emptied_system is not None:
+            kept.append(last_emptied_system)
+        items[:] = kept
 
     route = urlsplit(path).path.rstrip("/")
     if route.endswith("/responses"):
         if "system" in roles and isinstance(payload.get("instructions"), str):
-            payload["instructions"] = swap(payload["instructions"], "system")
+            orig_instructions = payload["instructions"]
+            updated_instructions = swap(orig_instructions, "system")
+            if (
+                updated_instructions != orig_instructions
+                and updated_instructions
+                and is_blank_text(updated_instructions)
+            ):
+                updated_instructions = ""
+            payload["instructions"] = updated_instructions
         items = payload.get("input")
         if isinstance(items, str):
             if "user" in roles:
                 payload["input"] = swap(items, "user")
         elif isinstance(items, list):
-            for item in items:
-                rewrite_message(item)
+            prune_emptied_system_items(items)
     elif route.endswith("/chat/completions"):
         messages = payload.get("messages")
         if not isinstance(messages, list):
             return body, {}
-        for message in messages:
-            rewrite_message(message)
+        prune_emptied_system_items(messages)
     elif route.endswith("/messages"):
         if "system" in roles and "system" in payload:
-            rewritten_system = rewrite_content(payload.get("system"), "system")
-            if rewritten_system in ("", []):
+            orig_system = payload.get("system")
+            rewritten_system = rewrite_content(orig_system, "system")
+            if rewritten_system in ("", []) or (
+                isinstance(orig_system, str)
+                and isinstance(rewritten_system, str)
+                and rewritten_system != orig_system
+                and is_blank_text(rewritten_system)
+            ):
                 payload.pop("system", None)
             else:
                 payload["system"] = rewritten_system

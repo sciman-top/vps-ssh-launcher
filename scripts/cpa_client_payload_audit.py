@@ -83,112 +83,136 @@ func main() {
 }
 """
 
+_AUDIT_ZERO_WIDTH_CHARS = re.compile(r"[\u034f\u200b-\u200d\u2060\ufeff\u00ad]+")
+_AUDIT_NON_ASCII_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+
+
+def _normalize_audit_text(text: str) -> str:
+    text = _AUDIT_ZERO_WIDTH_CHARS.sub("", text)
+    return _AUDIT_NON_ASCII_SPACES.sub(" ", text)
+
+
+def _find_audit_inline_code_close(text: str, start: int, width: int) -> int:
+    pos = start
+    length = len(text)
+    while pos < length:
+        idx = text.find("`", pos)
+        if idx < 0:
+            return -1
+        run_end = idx
+        while run_end < length and text[run_end] == "`":
+            run_end += 1
+        if run_end - idx == width:
+            return run_end
+        pos = run_end
+    return -1
+
+
+def _iter_markdown_prose_segments(text: str) -> list[tuple[bool, str]]:
+    """Split text into prose outside Markdown code fences/spans independently of admission."""
+    segments: list[tuple[bool, str]] = []
+    plain_start = 0
+    cursor = 0
+    length = len(text)
+    while cursor < length:
+        if text[cursor] not in "`~":
+            cursor += 1
+            continue
+        char = text[cursor]
+        end = cursor
+        while end < length and text[end] == char:
+            end += 1
+        width = end - cursor
+        line_start = text.rfind("\n", 0, cursor) + 1
+        fenced = width >= 3 and not text[line_start:cursor].strip()
+        if char == "~" and not fenced:
+            cursor = end
+            continue
+        if fenced:
+            closing = re.search(
+                r"(?m)^[ \t]{0,3}"
+                + re.escape(char)
+                + "{"
+                + str(width)
+                + r",}[ \t]*\r?$",
+                text[end:],
+            )
+            protected_end = length if closing is None else end + closing.end()
+        else:
+            protected_end = _find_audit_inline_code_close(text, end, width)
+            if protected_end < 0:
+                cursor = end
+                continue
+        if cursor > plain_start:
+            midline = bool(plain_start and text[plain_start - 1] not in "\r\n")
+            segments.append((midline, text[plain_start:cursor]))
+        cursor = protected_end
+        plain_start = cursor
+    if plain_start < length:
+        midline = bool(plain_start and text[plain_start - 1] not in "\r\n")
+        segments.append((midline, text[plain_start:length]))
+    return segments
+
+
+_COMMON_EMPTY_METADATA_SHELL = re.compile(
+    r"<(system-reminder|billing-header|claude-code-attribution)>"
+    r"[ \t\r\n\u034f\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
+    re.IGNORECASE,
+)
+_COMMON_BILLING_HEADER_LEAK = re.compile(
+    r"x-anthropic-billing-header\s*:\s*cc_version=", re.IGNORECASE
+)
+_COMMON_CLAUDE_CODE_IDENTITY_LEAK = re.compile(
+    r"(?m)^[ \t]*you are (?:claude code, anthropic['\u2019]s official cli|"
+    r"a claude agent,\s*built on anthropic)",
+    re.IGNORECASE,
+)
+_COMMON_CODEX_IDENTITY_LEAK = re.compile(
+    r"(?m)^[ \t]*you are (?:a coding agent running in (?:the )?codex cli|(?:an? )?codex\b)",
+    re.IGNORECASE,
+)
+_COMMON_DEEPSEEK_HARNESS_LEAK = re.compile(
+    r"(?m)^[ \t]*you are deepseek harness\b", re.IGNORECASE
+)
+_COMMON_ZCODE_WORKBUDDY_LEAK = re.compile(
+    r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+    re.IGNORECASE,
+)
+_COMMON_ANTIGRAVITY_IDENTITY_LEAK = re.compile(
+    r"(?m)^[ \t]*you are antigravity,\s*a powerful agentic ai",
+    re.IGNORECASE,
+)
+
 _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "antigravity-oauth": (
-        (
-            "claude_billing_header",
-            re.compile(r"x-anthropic-billing-header\s*:\s*cc_version=", re.IGNORECASE),
-        ),
-        (
-            "claude_code_identity",
-            re.compile(
-                r"\byou are (?:claude code, anthropic['\u2019]s official cli|a claude agent,\s*built on anthropic)",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "codex_cli_identity",
-            re.compile(
-                r"\byou are (?:a coding agent running in (?:the )?codex cli|(?:an? )?codex\b)",
-                re.IGNORECASE,
-            ),
-        ),
+        ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
+        ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
+        ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
         (
             "codex_second_identity_line",
-            re.compile(r"^as codex, you are\b", re.IGNORECASE | re.MULTILINE),
+            re.compile(r"(?m)^[ \t]*as codex, you are\b", re.IGNORECASE),
         ),
-        (
-            "deepseek_harness_phrase",
-            re.compile(r"\bdeepseek harness\b", re.IGNORECASE),
-        ),
-        (
-            "empty_metadata_shell",
-            re.compile(
-                r"<(system-reminder|billing-header|claude-code-attribution)>"
-                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
-                re.IGNORECASE,
-            ),
-        ),
+        ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
+        ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
     ),
     "workbuddy-oauth": (
-        (
-            "claude_billing_header",
-            re.compile(r"x-anthropic-billing-header\s*:\s*cc_version=", re.IGNORECASE),
-        ),
-        (
-            "claude_code_identity",
-            re.compile(
-                r"\byou are (?:claude code, anthropic['\u2019]s official cli|a claude agent,\s*built on anthropic)",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "codex_cli_identity",
-            re.compile(
-                r"\byou are (?:a coding agent running in (?:the )?codex cli|(?:an? )?codex\b)",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "antigravity_identity",
-            re.compile(
-                r"\byou are antigravity,\s*a powerful agentic ai",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "empty_metadata_shell",
-            re.compile(
-                r"<(system-reminder|billing-header|claude-code-attribution)>"
-                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
-                re.IGNORECASE,
-            ),
-        ),
+        ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
+        ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
+        ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
+        ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
+        ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("antigravity_identity", _COMMON_ANTIGRAVITY_IDENTITY_LEAK),
+        ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
     ),
     "zcode-start-plan": (
-        (
-            "claude_billing_header",
-            re.compile(r"x-anthropic-billing-header\s*:\s*cc_version=", re.IGNORECASE),
-        ),
-        (
-            "claude_code_identity",
-            re.compile(
-                r"\byou are (?:claude code, anthropic['\u2019]s official cli|a claude agent,\s*built on anthropic)",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "codex_cli_identity",
-            re.compile(
-                r"\byou are (?:a coding agent running in (?:the )?codex cli|(?:an? )?codex\b)",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "antigravity_identity",
-            re.compile(
-                r"\byou are antigravity,\s*a powerful agentic ai",
-                re.IGNORECASE,
-            ),
-        ),
-        (
-            "empty_metadata_shell",
-            re.compile(
-                r"<(system-reminder|billing-header|claude-code-attribution)>"
-                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
-                re.IGNORECASE,
-            ),
-        ),
+        ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
+        ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
+        ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
+        ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
+        ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("antigravity_identity", _COMMON_ANTIGRAVITY_IDENTITY_LEAK),
+        ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
     ),
 }
 
@@ -1059,14 +1083,21 @@ def simulate_and_audit_request(
                     )
 
     for loc, text in _extract_auditable_text_blocks(out_payload_1):
+        normalized_full = _normalize_audit_text(text)
+        prose_segments: list[str] | None = None
         for rule_name, pattern in _LEAK_CHECKS_BY_LANE.get(lane, ()):
-            if rule_name not in {"claude_billing_header", "empty_metadata_shell"}:
-                # Identity checks share production's code and prose boundary.
-                # A quoted product name is valid task content, not a leak.
-                eligible = adm["_neutralize_lane_identity_sentences"](text, lane)
-                if eligible == text:
-                    continue
-            if pattern.search(text):
+            if rule_name in {"claude_billing_header", "empty_metadata_shell"}:
+                if pattern.search(normalized_full):
+                    leaks.append({"kind": "text", "rule": rule_name, "location": loc})
+                continue
+            # Judge identity leaks independently of the production sanitizer:
+            # inspect only normalized Markdown prose outside code spans/fences.
+            if prose_segments is None:
+                prose_segments = [
+                    ("\x00" if midline else "") + _normalize_audit_text(seg)
+                    for midline, seg in _iter_markdown_prose_segments(text)
+                ]
+            if any(pattern.search(segment) for segment in prose_segments):
                 leaks.append({"kind": "text", "rule": rule_name, "location": loc})
 
     return {
