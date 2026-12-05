@@ -109,6 +109,9 @@ ADMISSION_LANE_MODELS = {
         # minimax-m4 opened as a bare CN plugin pin 2026-12-04 (user
         # directive) after surfacing via the plugin's dynamic catalog.
         "minimax-m4",
+        # mimo-v2.6-pro was a CN plugin exclusion from the 2026-11-25
+        # snapshot; the 2026-12-05 user directive opened it as a bare pin.
+        "mimo-v2.6-pro",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
     "zhipu-coding-plan": [
@@ -136,6 +139,8 @@ WORKBUDDY_PLUGIN_MODELS = {
         "hy4flash",
         # minimax-m4: bare CN pin opened 2026-12-04 (user directive).
         "minimax-m4",
+        # mimo-v2.6-pro: bare CN pin opened 2026-12-05 (user directive).
+        "mimo-v2.6-pro",
     ],
 }
 WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
@@ -145,6 +150,7 @@ WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
         "glm-5.4-wb",
         "hy4flash",
         "minimax-m4",
+        "mimo-v2.6-pro",
     ],
 }
 

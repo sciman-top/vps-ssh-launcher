@@ -154,7 +154,8 @@
         "glm-5.3-flash-wb",
         "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4"
+        "minimax-m4",
+        "mimo-v2.6-pro"
       ],
       "max_inflight": 1,
       "max_pending": 4,

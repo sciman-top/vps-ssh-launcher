@@ -34,8 +34,9 @@ def test_derived_lanes_match_the_deployable_admission_config() -> None:
 def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
     # The CN lane carries the paid primary, glm-5.4 as a second pin (2026-11-26,
-    # user directive), hy4flash re-opened bare (2026-11-28), and minimax-m4
-    # opened bare (2026-12-04, user directive).
+    # user directive), hy4flash re-opened bare (2026-11-28), minimax-m4 opened
+    # bare (2026-12-04, user directive), and mimo-v2.6-pro opened bare
+    # (2026-12-05, user directive).
     assert cpa_catalog_check.plugin_lane_models(
         manifest, "workbuddy-provider", "cn"
     ) == [
@@ -44,6 +45,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
         "glm-5.4",
         "hy4flash",
         "minimax-m4",
+        "mimo-v2.6-pro",
     ]
     assert (
         cpa_catalog_check.plugin_lane_models(manifest, "workbuddy-ai-provider", "intl")
@@ -62,6 +64,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
         "glm-5.4-wb",
         "hy4flash",
         "minimax-m4",
+        "mimo-v2.6-pro",
     ]
     assert "workbuddy-intl-oauth" not in derived
     # Synthetic multi-realm isolation check (fork alias unfolding).

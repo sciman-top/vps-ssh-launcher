@@ -198,9 +198,9 @@ selected-account、account-failover、conversation-headers 三补丁（intl-syst
 1. 管理页把 `login_region` 切到 `cn` **之后**再发起 CN 登录——这是 token 血统正确性要求，不只操作卫生：上游 issue #36 实证 intl 态下登录的凭据带 IDE 平台血统、走错头族（0.9.58 起登录平台持久化到 auth 文件已修，但血统在登录时铸定，事后不可迁移）。完成后立即把 `login_region` 翻回 `intl`。该值粘性且只影响新登录（存量凭据的请求路由恒按各自 auth 文件的域分派），残留 `cn` 会让后续新登录意外进 CN realm。
 2. 插件候选目录收窄（luode 割接后为 oauth-excluded-models 双通道；此前的
    `models_cn`/`models_intl` pin 已随 mmqz 单插件退役）：CN 收窄到声明
-   pin 集（2026-11-28 起：`deepseek-v4.1-flash`、`glm-5.3-flash`、
-   `glm-5.4`、付费 `hy4flash`）；INTL 声明 pin 为 `deepseek-v4.1-flash-sg`
-   （关闭暗置）。
+   pin 集（2026-12-05 起：`deepseek-v4.1-flash`、`glm-5.3-flash`、
+   `glm-5.4`、付费 `hy4flash`、`minimax-m4`、`mimo-v2.6-pro`）；INTL 声明 pin 为
+   `deepseek-v4.1-flash-sg`（关闭暗置）。
    它们用于收窄候选目录，不能把相同的
    `deepseek-v4.1-flash` 变成 realm-aware 账号选择器。
 
@@ -218,6 +218,12 @@ selected-account、account-failover、conversation-headers 三补丁（intl-syst
    1,000,000 声明（插件不发布规格，WorkBuddy 侧数值未核实），桌面端压缩阈值
    320000。它同样在 `workbuddy_developer_role_override` 里——拒收 `developer`
    角色的是 WorkBuddy 网关（11128），与模型无关。
+
+   次例：`minimax-m4`（2026-12-04 用户指令）与 `mimo-v2.6-pro`（2026-12-05
+   用户指令）同法裸 pin 开放——两者原先都在 2026-11-25 快照的排除名单里，
+   开名即同时离开排除表；均未加别名、未加上下文钉（上游未公布窗口），也
+   不在 `workbuddy_developer_role_override` 表内（与 `hy4flash` 同形）。
+   见[台账](../change-evidence/20261205-bwg-wb-cn-mimo-v2.6-pro-open.md)。
 3. CPA admission 的客户端/状态分流如下（2026-11-17 第二批用户指令后）：
 
    | 请求名 | Admission lane | 持久状态 | 现状 |
