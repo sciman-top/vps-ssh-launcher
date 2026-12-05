@@ -114,7 +114,8 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         (
             "empty_metadata_shell",
             re.compile(
-                r"<(system-reminder|billing-header|claude-code-attribution)>[ \t\r\n]*</\1>",
+                r"<(system-reminder|billing-header|claude-code-attribution)>"
+                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
                 re.IGNORECASE,
             ),
         ),
@@ -145,6 +146,14 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
                 re.IGNORECASE,
             ),
         ),
+        (
+            "empty_metadata_shell",
+            re.compile(
+                r"<(system-reminder|billing-header|claude-code-attribution)>"
+                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
+                re.IGNORECASE,
+            ),
+        ),
     ),
     "zcode-start-plan": (
         (
@@ -169,6 +178,14 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
             "antigravity_identity",
             re.compile(
                 r"\byou are antigravity,\s*a powerful agentic ai",
+                re.IGNORECASE,
+            ),
+        ),
+        (
+            "empty_metadata_shell",
+            re.compile(
+                r"<(system-reminder|billing-header|claude-code-attribution)>"
+                r"[ \t\r\n\u00a0\u1680\u2000-\u200d\u202f\u205f\u2060\u3000\ufeff\u00ad]*</\1>",
                 re.IGNORECASE,
             ),
         ),
@@ -178,17 +195,19 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
 _LEAK_CHECKS_BY_LANE["workbuddy-intl-oauth"] = _LEAK_CHECKS_BY_LANE["workbuddy-oauth"]
 _SUPPORTED_LANES = frozenset((*_LEAK_CHECKS_BY_LANE, "chatgpt-oauth", "claude-oauth"))
 
+_NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version"})
+
 _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     "chatgpt-oauth": (
         "anthropic-",
+        "x-anthropic-",
         "x-claude-",
         "x-stainless-",
         "x-zcode-",
         "x-app",
     ),
     "antigravity-oauth": (
-        "anthropic-beta",
-        "anthropic-dangerous-direct-browser-access",
+        "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-stainless-",
@@ -197,8 +216,7 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-openai-internal-",
     ),
     "workbuddy-oauth": (
-        "anthropic-beta",
-        "anthropic-dangerous-direct-browser-access",
+        "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-stainless-",
@@ -207,8 +225,7 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-openai-internal-",
     ),
     "workbuddy-intl-oauth": (
-        "anthropic-beta",
-        "anthropic-dangerous-direct-browser-access",
+        "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-stainless-",
@@ -217,8 +234,7 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-openai-internal-",
     ),
     "zcode-start-plan": (
-        "anthropic-beta",
-        "anthropic-dangerous-direct-browser-access",
+        "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-stainless-",
@@ -306,6 +322,31 @@ def collect_policy_regex_items(
                                         "label": (
                                             f"config.oauth.request-scoped-errors"
                                             f".{channel}[{r_idx}].match-regexr[{p_idx}]"
+                                        ),
+                                        "pattern": pat,
+                                    }
+                                )
+        api_keys_cfg = config_data.get("api-keys", {})
+        if isinstance(api_keys_cfg, dict):
+            for provider_key, groups in api_keys_cfg.items():
+                if not isinstance(groups, list):
+                    continue
+                for g_idx, group in enumerate(groups):
+                    if not isinstance(group, dict):
+                        continue
+                    for r_idx, rule in enumerate(
+                        group.get("request-scoped-errors") or []
+                    ):
+                        if not isinstance(rule, dict):
+                            continue
+                        for p_idx, pat in enumerate(rule.get("match-regexr") or []):
+                            if isinstance(pat, str):
+                                items.append(
+                                    {
+                                        "label": (
+                                            f"config.api-keys.{provider_key}[{g_idx}]"
+                                            f".request-scoped-errors[{r_idx}]"
+                                            f".match-regexr[{p_idx}]"
                                         ),
                                         "pattern": pat,
                                     }
@@ -670,6 +711,258 @@ def _extract_auditable_text_blocks(payload: dict[str, Any]) -> list[tuple[str, s
     return blocks
 
 
+def _is_leaked_client_identity_header_value(
+    lane: str, value: str, adm: dict[str, Any]
+) -> bool:
+    if lane == "chatgpt-oauth":
+        return not bool(adm["_is_official_codex_header_value"](value))
+    if lane == "antigravity-oauth":
+        return not bool(adm["_is_official_antigravity_header_value"](value))
+    if lane in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
+        return bool(adm["_is_foreign_agent_header_value"](value))
+    if lane == "zcode-start-plan":
+        return not bool(adm["_is_official_zcode_header_value"](value)) and bool(
+            adm["_is_foreign_agent_header_value"](value)
+        )
+    return False
+
+
+def _lookup_nested_or_flat(
+    data: dict[str, Any], *paths: tuple[str, ...]
+) -> tuple[bool, Any]:
+    for path in paths:
+        cur: Any = data
+        found = True
+        for key in path:
+            if isinstance(cur, dict) and key in cur:
+                cur = cur[key]
+            else:
+                found = False
+                break
+        if found:
+            return True, cur
+    return False, None
+
+
+def _is_omitempty_zero_value(value: Any) -> bool:
+    return value in (0, False, "", [], {})
+
+
+def compare_management_memory_policy(
+    mgmt_config: dict[str, Any],
+    policy: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare CPA management-API memory config against expected 429 defense policy.
+
+    Handles Go `omitempty` semantics (absent key equals 0/false/empty list/map)
+    and never echoes secrets or the full config payload.
+    """
+    pol = policy or load_policy_module()
+    expected_paths = pol["EXPECTED_CONFIG_PATHS"]
+    expected_routing = pol["EXPECTED_ROUTING"]
+    expected_rse = pol["EXPECTED_OAUTH_REQUEST_SCOPED_ERRORS"]
+
+    checks: list[tuple[str, Any, tuple[tuple[str, ...], ...]]] = [
+        (
+            "routing.retry.request-retry",
+            expected_paths[("routing", "retry", "request-retry")],
+            (("routing", "retry", "request-retry"), ("request-retry",)),
+        ),
+        (
+            "routing.retry.max-retry-credentials",
+            expected_paths[("routing", "retry", "max-retry-credentials")],
+            (
+                ("routing", "retry", "max-retry-credentials"),
+                ("max-retry-credentials",),
+            ),
+        ),
+        (
+            "routing.cooldown.transient-error-cooldown-seconds",
+            expected_paths[("routing", "cooldown", "transient-error-cooldown-seconds")],
+            (
+                ("routing", "cooldown", "transient-error-cooldown-seconds"),
+                ("transient-error-cooldown-seconds",),
+            ),
+        ),
+        (
+            "requests.streaming.bootstrap-retries",
+            expected_paths[("requests", "streaming", "bootstrap-retries")],
+            (
+                ("requests", "streaming", "bootstrap-retries"),
+                ("streaming", "bootstrap-retries"),
+            ),
+        ),
+        (
+            "routing.strategy",
+            expected_routing["strategy"],
+            (("routing", "strategy"),),
+        ),
+        (
+            "routing.session-affinity",
+            expected_routing["session-affinity"],
+            (("routing", "session-affinity"),),
+        ),
+        (
+            "routing.session-affinity-ttl",
+            expected_routing["session-affinity-ttl"],
+            (("routing", "session-affinity-ttl"),),
+        ),
+        (
+            "routing.session-affinity-rebind-on",
+            expected_routing["session-affinity-rebind-on"],
+            (("routing", "session-affinity-rebind-on"),),
+        ),
+        (
+            "routing.session-affinity-subagents",
+            expected_routing["session-affinity-subagents"],
+            (("routing", "session-affinity-subagents"),),
+        ),
+        (
+            "oauth.providers.antigravity.tos-pause-window",
+            expected_paths[("oauth", "providers", "antigravity", "tos-pause-window")],
+            (
+                ("oauth", "providers", "antigravity", "tos-pause-window"),
+                ("antigravity", "tos-pause-window"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.per-credential-daily-cap",
+            expected_paths[
+                ("oauth", "providers", "antigravity", "per-credential-daily-cap")
+            ],
+            (
+                ("oauth", "providers", "antigravity", "per-credential-daily-cap"),
+                ("antigravity", "per-credential-daily-cap"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.connection-pool.enabled",
+            expected_paths[
+                ("oauth", "providers", "antigravity", "connection-pool", "enabled")
+            ],
+            (
+                ("oauth", "providers", "antigravity", "connection-pool", "enabled"),
+                ("antigravity", "connection-pool", "enabled"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.connection-pool.idle-conn-timeout",
+            expected_paths[
+                (
+                    "oauth",
+                    "providers",
+                    "antigravity",
+                    "connection-pool",
+                    "idle-conn-timeout",
+                )
+            ],
+            (
+                (
+                    "oauth",
+                    "providers",
+                    "antigravity",
+                    "connection-pool",
+                    "idle-conn-timeout",
+                ),
+                ("antigravity", "connection-pool", "idle-conn-timeout"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.connection-pool.max-idle-conns-per-host",
+            expected_paths[
+                (
+                    "oauth",
+                    "providers",
+                    "antigravity",
+                    "connection-pool",
+                    "max-idle-conns-per-host",
+                )
+            ],
+            (
+                (
+                    "oauth",
+                    "providers",
+                    "antigravity",
+                    "connection-pool",
+                    "max-idle-conns-per-host",
+                ),
+                ("antigravity", "connection-pool", "max-idle-conns-per-host"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.sensitive-words",
+            expected_paths[("oauth", "providers", "antigravity", "sensitive-words")],
+            (
+                ("oauth", "providers", "antigravity", "sensitive-words"),
+                ("antigravity", "sensitive-words"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.sensitive-words-replace",
+            expected_paths[
+                ("oauth", "providers", "antigravity", "sensitive-words-replace")
+            ],
+            (
+                ("oauth", "providers", "antigravity", "sensitive-words-replace"),
+                ("antigravity", "sensitive-words-replace"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.sensitive-patterns-replace",
+            expected_paths[
+                ("oauth", "providers", "antigravity", "sensitive-patterns-replace")
+            ],
+            (
+                ("oauth", "providers", "antigravity", "sensitive-patterns-replace"),
+                ("antigravity", "sensitive-patterns-replace"),
+            ),
+        ),
+    ]
+    for channel, rules in expected_rse.items():
+        checks.append(
+            (
+                f"oauth.request-scoped-errors.{channel}",
+                rules,
+                (
+                    ("oauth", "request-scoped-errors", channel),
+                    ("oauth-request-scoped-errors", channel),
+                ),
+            )
+        )
+
+    mismatches: list[dict[str, Any]] = []
+    omitted_zero_keys: list[str] = []
+    for label, expected_val, candidate_paths in checks:
+        found, actual_val = _lookup_nested_or_flat(mgmt_config, *candidate_paths)
+        if not found:
+            if _is_omitempty_zero_value(expected_val):
+                omitted_zero_keys.append(label)
+                continue
+            mismatches.append(
+                {
+                    "key": label,
+                    "reason": "missing",
+                    "expected": expected_val,
+                }
+            )
+            continue
+        if actual_val != expected_val:
+            mismatches.append(
+                {
+                    "key": label,
+                    "reason": "value_mismatch",
+                    "expected": expected_val,
+                    "actual": actual_val,
+                }
+            )
+    return {
+        "ok": not mismatches,
+        "checked": len(checks),
+        "omitted_zero_keys": omitted_zero_keys,
+        "mismatches": mismatches,
+    }
+
+
 def simulate_and_audit_request(
     path: str,
     headers: dict[str, str],
@@ -678,50 +971,92 @@ def simulate_and_audit_request(
     admission: dict[str, Any] | None = None,
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run full admission + CPA simulation, idempotence check, and leak audit."""
+    """Run full 3-step admission + CPA simulation, idempotence check, and leak audit."""
     if lane not in _SUPPORTED_LANES:
         raise ValueError(f"Unsupported audit lane: {lane}")
     adm = admission or load_admission_module()
     pol = policy or load_policy_module()
     filter_headers = adm["filter_upstream_request_headers"]
+    strip_model_switch = adm["strip_antigravity_model_switch_items"]
+    normalize_dev_context = adm["normalize_antigravity_developer_context"]
     neutralize_text = adm["neutralize_agent_identity_text"]
 
     raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
     )
 
-    # Pass 1
-    out_headers_1 = filter_headers(headers, lane)
-    out_bytes_1, stats_1 = neutralize_text(path, raw_bytes, lane)
-    out_payload_1 = json.loads(out_bytes_1.decode("utf-8"))
-    if lane == "antigravity-oauth":
-        out_payload_1 = _apply_antigravity_system_layer(out_payload_1, pol)
-        out_bytes_1 = json.dumps(
-            out_payload_1, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
+    def run_pass(
+        in_headers: dict[str, str], in_bytes: bytes
+    ) -> tuple[dict[str, str], bytes, dict[str, Any], dict[str, Any]]:
+        out_headers = filter_headers(in_headers, lane)
+        stage_bytes, ms_stats = strip_model_switch(path, in_bytes, lane)
+        stage_bytes, dev_stats = normalize_dev_context(path, stage_bytes, lane)
+        stage_bytes, id_stats = neutralize_text(path, stage_bytes, lane)
+        combined_stats: dict[str, Any] = dict(id_stats)
+        if ms_stats:
+            combined_stats["model_switch_stripped"] = ms_stats
+        if dev_stats:
+            combined_stats["developer_context_normalized"] = dev_stats
+        out_payload = json.loads(stage_bytes.decode("utf-8"))
+        if lane == "antigravity-oauth":
+            out_payload = _apply_antigravity_system_layer(out_payload, pol)
+            stage_bytes = json.dumps(
+                out_payload, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+        return out_headers, stage_bytes, out_payload, combined_stats
 
-    # Pass 2 (idempotence check: f(f(x)) == f(x))
-    out_headers_2 = filter_headers(out_headers_1, lane)
-    out_bytes_2, stats_2 = neutralize_text(path, out_bytes_1, lane)
-    out_payload_2 = json.loads(out_bytes_2.decode("utf-8"))
-    if lane == "antigravity-oauth":
-        out_payload_2 = _apply_antigravity_system_layer(out_payload_2, pol)
-        out_bytes_2 = json.dumps(
-            out_payload_2, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
+    # Pass 1 & Pass 2 (idempotence check: f(f(x)) == f(x))
+    out_headers_1, out_bytes_1, out_payload_1, stats_1 = run_pass(headers, raw_bytes)
+    out_headers_2, out_bytes_2, _out_payload_2, stats_2 = run_pass(
+        out_headers_1, out_bytes_1
+    )
 
     idempotent = out_bytes_1 == out_bytes_2 and out_headers_1 == out_headers_2
 
     # Leak audit
     leaks: list[dict[str, str]] = []
     forbidden_prefixes = _FORBIDDEN_HEADERS_BY_LANE.get(lane, ())
-    for h_key in out_headers_1:
+    for h_key, h_val in out_headers_1.items():
         lower = h_key.lower()
-        if any(
+        non_claude_anthropic_leak = (
+            lane != "claude-oauth"
+            and lane != "chatgpt-oauth"
+            and lower.startswith("anthropic-")
+            and lower not in _NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS
+        )
+        if non_claude_anthropic_leak or any(
             lower == pref if not pref.endswith("-") else lower.startswith(pref)
             for pref in forbidden_prefixes
         ):
             leaks.append({"kind": "header", "rule": lower, "location": h_key})
+        elif lower in {
+            "user-agent",
+            "originator",
+        } and _is_leaked_client_identity_header_value(lane, str(h_val), adm):
+            leaks.append(
+                {
+                    "kind": "header_value",
+                    "rule": f"foreign_{lower.replace('-', '_')}",
+                    "location": h_key,
+                }
+            )
+
+    if path.split("?", 1)[0].rstrip("/").endswith("/responses"):
+        items = out_payload_1.get("input")
+        if isinstance(items, list):
+            for idx, item in enumerate(items):
+                dev_text = adm["_model_switch_developer_text"](item)
+                if dev_text is not None and (
+                    dev_text.startswith("<model_switch>")
+                    and dev_text.endswith("</model_switch>")
+                ):
+                    leaks.append(
+                        {
+                            "kind": "text",
+                            "rule": "model_switch_developer_notice",
+                            "location": f"input[{idx}](developer)",
+                        }
+                    )
 
     for loc, text in _extract_auditable_text_blocks(out_payload_1):
         for rule_name, pattern in _LEAK_CHECKS_BY_LANE.get(lane, ()):

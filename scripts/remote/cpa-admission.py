@@ -67,14 +67,17 @@ CPA_TRACE_HEADERS = {"x-cpa-request-id", "x-cpa-admission-reason"}
 STRIPPED_REQUEST_HEADERS = {"accept-encoding"}
 _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
     "anthropic-",
+    "x-anthropic-",
     "x-claude-",
     "x-stainless-",
     "x-zcode-",
 )
 _NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES = (
+    "x-anthropic-",
     "x-claude-",
     "x-stainless-",
 )
+_NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version"})
 _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS = frozenset(
     {
         "anthropic-beta",
@@ -114,6 +117,13 @@ def _is_official_zcode_header_value(value: str) -> bool:
 def _is_foreign_agent_header_value(value: str) -> bool:
     lowered = value.lower()
     return any(token in lowered for token in _FOREIGN_AGENT_HEADER_TOKENS)
+
+
+def _is_non_claude_anthropic_fingerprint_header(lower_name: str) -> bool:
+    return (
+        lower_name.startswith("anthropic-")
+        and lower_name not in _NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS
+    )
 
 
 _CHATGPT_OAUTH_AUXILIARY_MODELS = frozenset({"gpt-6-luna"})
@@ -161,6 +171,7 @@ def filter_upstream_request_headers(
         elif lane_name == "antigravity-oauth":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith("x-zcode-")
@@ -174,6 +185,7 @@ def filter_upstream_request_headers(
         elif lane_name in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith("x-zcode-")
@@ -187,6 +199,7 @@ def filter_upstream_request_headers(
         elif lane_name == "zcode-start-plan":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
             ):
@@ -3863,11 +3876,41 @@ def _replace_normalized_matches(text: str, rules: Any) -> str:
                 continue
             start = offsets[match.start()]
             end = offsets[match.end() - 1] + 1
+            if not replacement:
+                if match.start() == 0 or normalized_text[match.start() - 1] in "\r\n":
+                    prev_limit = (
+                        offsets[match.start() - 1] + 1 if match.start() > 0 else 0
+                    )
+                    while start > prev_limit and not preprocess_sanitize_text(
+                        text[start - 1]
+                    ):
+                        start -= 1
+                if (
+                    match.end() == len(offsets)
+                    or normalized_text[match.end()] in "\r\n"
+                ):
+                    next_limit = (
+                        offsets[match.end()]
+                        if match.end() < len(offsets)
+                        else len(text)
+                    )
+                    while end < next_limit and not preprocess_sanitize_text(text[end]):
+                        end += 1
             value = _as_matched_case(match.group(0), replacement) if replacement else ""
             edits.append((start, end, value))
         for start, end, value in reversed(edits):
             text = text[:start] + value + text[end:]
         normalized_text = preprocess_sanitize_text(text)
+    return text
+
+
+def _strip_empty_metadata_tag_shells(text: str) -> str:
+    """Strip empty metadata shells (including nested/invisible-spaced shells) idempotently."""
+    for _ in range(4):
+        updated = _replace_normalized_matches(text, ((_EMPTY_METADATA_TAG_SHELL, ""),))
+        if updated == text:
+            break
+        text = updated
     return text
 
 
@@ -3877,7 +3920,7 @@ def neutralize_agent_identity_sentences(text: str) -> str:
 
 def _neutralize_lane_identity_sentences(text: str, lane_name: str) -> str:
     text = _replace_normalized_matches(text, ((_CLAUDE_BILLING_HEADER_LINE, ""),))
-    text = _EMPTY_METADATA_TAG_SHELL.sub("", text)
+    text = _strip_empty_metadata_tag_shells(text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
     if lane_name == "antigravity-oauth":
@@ -3931,7 +3974,13 @@ def neutralize_agent_identity_text(
                     original_text = part["text"]
                     updated_text = swap(original_text, role)
                     part["text"] = updated_text
-                    if original_text and updated_text.strip() == "":
+                    if original_text and (
+                        updated_text.strip() == ""
+                        or (
+                            updated_text != original_text
+                            and preprocess_sanitize_text(updated_text).strip() == ""
+                        )
+                    ):
                         part["text"] = ""
                         dropped_last_part = part
                         continue

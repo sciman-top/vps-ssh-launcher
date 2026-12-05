@@ -13,6 +13,7 @@ from typing import Any
 from scripts.cpa_client_payload_audit import (
     capture_loopback_request,
     collect_policy_regex_items,
+    compare_management_memory_policy,
     diff_request_shapes,
     load_admission_module,
     load_policy_module,
@@ -391,6 +392,290 @@ class TestCpaRequest429Defense(unittest.TestCase):
             diff = diff_request_shapes(base_shape, cur_shape)
             self.assertIn("x-new-client-header", diff["header_names"]["added"])
             self.assertIn("new_beta_tool", diff["tool_names"]["added"])
+
+    def test_nested_and_invisible_empty_shells_converge_idempotently(self) -> None:
+        payload = {
+            "model": "deepseek-v4.1-flash",
+            "system": [
+                {
+                    "type": "text",
+                    "text": (
+                        "<system-reminder>\n"
+                        "<billing-header>\u200b\n"
+                        "\ufeffx-anthropic-billing-header: cc_version=2.1.400; cch=abcd1234;\n"
+                        "\u00a0</billing-header>\n"
+                        "</system-reminder>\u200b"
+                    ),
+                },
+                {
+                    "type": "text",
+                    "text": "Keep 👩‍💻 and می‌روم and D:/fixtures/full　width.txt intact.",
+                },
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "\ufeffx-anthropic-billing-header: cc_version=2.1.400; cch=00000000;",
+                        },
+                        {
+                            "type": "text",
+                            "text": "Explain `<billing-header>non-empty</billing-header>`.",
+                        },
+                    ],
+                }
+            ],
+        }
+        for lane in (
+            "antigravity-oauth",
+            "workbuddy-oauth",
+            "workbuddy-intl-oauth",
+            "zcode-start-plan",
+        ):
+            with self.subTest(lane=lane):
+                report = simulate_and_audit_request(
+                    path="/v1/messages",
+                    headers={"Content-Type": "application/json"},
+                    payload=payload,
+                    lane=lane,
+                    admission=self.admission,
+                    policy=self.policy,
+                )
+                self.assertTrue(report["idempotent"])
+                self.assertEqual(report["leak_count"], 0, report["leaks"])
+                self.assertEqual(report["pass2_stats"], {})
+                # Emptied nested/BOM billing blocks must be pruned completely.
+                self.assertEqual(len(report["output_payload"]["system"]), 1)
+                self.assertEqual(
+                    report["output_payload"]["system"][0]["text"],
+                    "Keep 👩‍💻 and می‌روم and D:/fixtures/full　width.txt intact.",
+                )
+                user_parts = report["output_payload"]["messages"][0]["content"]
+                self.assertEqual(len(user_parts), 1)
+                self.assertEqual(
+                    user_parts[0]["text"],
+                    "Explain `<billing-header>non-empty</billing-header>`.",
+                )
+
+    def test_non_claude_lanes_strip_arbitrary_anthropic_and_x_anthropic_headers(
+        self,
+    ) -> None:
+        raw_headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+            "anthropic-client-version": "claude-code/2.1.999",
+            "anthropic-organization-id": "org-123",
+            "x-anthropic-billing-header": "cc_version=2.1.999",
+            "User-Agent": "claude-cli/2.1.999 (external, cli)",
+            "Originator": "Codex Desktop",
+        }
+        for lane in (
+            "antigravity-oauth",
+            "workbuddy-oauth",
+            "workbuddy-intl-oauth",
+            "zcode-start-plan",
+        ):
+            with self.subTest(lane=lane):
+                report = simulate_and_audit_request(
+                    path="/v1/messages",
+                    headers=raw_headers,
+                    payload={
+                        "model": "m",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    },
+                    lane=lane,
+                    admission=self.admission,
+                    policy=self.policy,
+                )
+                self.assertTrue(report["idempotent"])
+                self.assertEqual(report["leak_count"], 0, report["leaks"])
+                kept = {name.lower() for name in report["filtered_header_names"]}
+                self.assertIn("anthropic-version", kept)
+                self.assertNotIn("anthropic-client-version", kept)
+                self.assertNotIn("anthropic-organization-id", kept)
+                self.assertNotIn("x-anthropic-billing-header", kept)
+                self.assertNotIn("user-agent", kept)
+                self.assertNotIn("originator", kept)
+
+        # Native Claude lane keeps all Anthropic headers intact.
+        claude_report = simulate_and_audit_request(
+            path="/v1/messages",
+            headers=raw_headers,
+            payload={
+                "model": "claude-sonnet-5-5",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            lane="claude-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertEqual(claude_report["leak_count"], 0, claude_report["leaks"])
+        claude_kept = {name.lower() for name in claude_report["filtered_header_names"]}
+        self.assertIn("anthropic-client-version", claude_kept)
+        self.assertIn("x-anthropic-billing-header", claude_kept)
+
+    def test_audit_detects_leaked_foreign_user_agent_or_originator(self) -> None:
+        bypass_adm = dict(self.admission)
+        bypass_adm["filter_upstream_request_headers"] = lambda headers, _lane: dict(
+            headers
+        )
+        report = simulate_and_audit_request(
+            path="/v1/responses",
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "claude-cli/2.1.400",
+                "Originator": "antigravity",
+                "anthropic-client-version": "1.0",
+            },
+            payload={"model": "gpt-6.1-sol", "input": "hi"},
+            lane="chatgpt-oauth",
+            admission=bypass_adm,
+            policy=self.policy,
+        )
+        rules = {leak["rule"] for leak in report["leaks"]}
+        self.assertIn("foreign_user_agent", rules)
+        self.assertIn("foreign_originator", rules)
+        self.assertIn("anthropic-client-version", rules)
+
+    def test_full_three_stage_responses_pipeline_strips_model_switch_idempotently(
+        self,
+    ) -> None:
+        payload = {
+            "model": "gemini-4-hydrogen-xhigh",
+            "instructions": (
+                "You are Codex, an agent based on GPT-6.\n"
+                "As Codex, you are an excellent communicator."
+            ),
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "turn 1"}]},
+                {
+                    "role": "developer",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<app-context>workspace=/repo</app-context>",
+                        },
+                        {
+                            "type": "input_text",
+                            "text": "<collaboration_mode>default</collaboration_mode>",
+                        },
+                    ],
+                },
+                {
+                    "role": "developer",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "<model_switch>\n"
+                                "As Codex, you are an excellent communicator.\n"
+                                "</model_switch>"
+                            ),
+                        }
+                    ],
+                },
+                {
+                    "role": "developer",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<skills_instructions>big duplicate</skills_instructions>",
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": 'Check `~/.codex/config.toml` and literal "As Codex, you are".',
+                        }
+                    ],
+                },
+            ],
+        }
+        report = simulate_and_audit_request(
+            path="/v1/responses",
+            headers={"Content-Type": "application/json"},
+            payload=payload,
+            lane="antigravity-oauth",
+            admission=self.admission,
+            policy=self.policy,
+        )
+        self.assertTrue(report["idempotent"])
+        self.assertEqual(report["leak_count"], 0, report["leaks"])
+        self.assertEqual(report["pass2_stats"], {})
+        self.assertIn("model_switch_stripped", report["pass1_stats"])
+        self.assertIn("developer_context_normalized", report["pass1_stats"])
+        out_input = report["output_payload"]["input"]
+        # Displaced <app-context> developer bundle promoted ahead of user turn 1;
+        # <model_switch> and mid-session <skills_instructions> stripped cleanly.
+        self.assertEqual(out_input[0]["role"], "developer")
+        self.assertNotIn("<model_switch>", json.dumps(out_input))
+        self.assertNotIn("<skills_instructions>", json.dumps(out_input))
+        # User code literal and path preserved verbatim.
+        self.assertEqual(
+            out_input[-1]["content"][0]["text"],
+            'Check `~/.codex/config.toml` and literal "As Codex, you are".',
+        )
+
+    def test_management_memory_policy_comparison_handles_go_omitempty(self) -> None:
+        expected = self.policy["EXPECTED_CONFIG_PATHS"]
+        rse = self.policy["EXPECTED_OAUTH_REQUEST_SCOPED_ERRORS"]
+        # Simulate CPA GET /v0/management/config where Go omitempty drops 0, [], {}.
+        mgmt_payload: dict[str, Any] = {
+            "max-retry-credentials": 1,
+            "transient-error-cooldown-seconds": 30,
+            "routing": {
+                "strategy": "round-robin",
+                "session-affinity": True,
+                "session-affinity-ttl": "6h",
+                "session-affinity-rebind-on": "quota",
+                "session-affinity-subagents": True,
+            },
+            "antigravity": {
+                "tos-pause-window": "2h",
+                "per-credential-daily-cap": 150,
+                "connection-pool": {
+                    "enabled": True,
+                    "idle-conn-timeout": "30s",
+                    "max-idle-conns-per-host": 2,
+                },
+                "sensitive-patterns-replace": expected[
+                    ("oauth", "providers", "antigravity", "sensitive-patterns-replace")
+                ],
+            },
+            "oauth-request-scoped-errors": rse,
+            "api-keys": ["should-never-be-echoed"],
+        }
+        result = compare_management_memory_policy(mgmt_payload, self.policy)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mismatches"], [])
+        self.assertIn("routing.retry.request-retry", result["omitted_zero_keys"])
+        self.assertIn(
+            "requests.streaming.bootstrap-retries", result["omitted_zero_keys"]
+        )
+        self.assertIn(
+            "oauth.providers.antigravity.sensitive-words",
+            result["omitted_zero_keys"],
+        )
+        self.assertIn(
+            "oauth.providers.antigravity.sensitive-words-replace",
+            result["omitted_zero_keys"],
+        )
+        self.assertNotIn("should-never-be-echoed", json.dumps(result))
+
+        # Drift must fail loudly.
+        drifted = json.loads(json.dumps(mgmt_payload))
+        drifted["max-retry-credentials"] = 3
+        drifted["antigravity"]["sensitive-words"] = ["Claude"]
+        bad = compare_management_memory_policy(drifted, self.policy)
+        self.assertFalse(bad["ok"])
+        bad_keys = {m["key"] for m in bad["mismatches"]}
+        self.assertIn("routing.retry.max-retry-credentials", bad_keys)
+        self.assertIn("oauth.providers.antigravity.sensitive-words", bad_keys)
 
 
 if __name__ == "__main__":
