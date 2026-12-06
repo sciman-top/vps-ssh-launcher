@@ -2,14 +2,14 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.16-daily-cap.patch` 基于上游 `v8.1.16` /
-`925a45feffcf925e6dc92bbea1c25421d8a07074`：按凭据 UTC 日限制实际推理 HTTP
+`cpa-v8.1.17-daily-cap.patch` 基于上游 `v8.1.17` /
+`b2e9927fc1f8be7e4c801f1bec58a8fe6c2a3f00`：按凭据 UTC 日限制实际推理 HTTP
 发送次数（包含内部重试及 continuation），检查与占用原子化。额度仍为进程内
 状态，重启会清零；不统计 OAuth refresh、目录发现和 CountTokens，不构成账号
 安全保证。补丁保留 envelope effort 行为回归测试，源码适配层由上游实现替代。
 
 上代同文补丁 `cpa-v8.1.13-daily-cap.patch`、`cpa-v8.1.14-daily-cap.patch`、
-`cpa-v8.1.15-daily-cap.patch` 留作溯源对照：叠层正文逐字节相同，仅 hunk 偏移与
+`cpa-v8.1.15-daily-cap.patch`、`cpa-v8.1.16-daily-cap.patch` 留作溯源对照：叠层正文逐字节相同，仅 hunk 偏移与
 blob 索引随基底移动。
 
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
