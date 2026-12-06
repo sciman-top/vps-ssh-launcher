@@ -3168,6 +3168,7 @@ class CpaUpdaterApplyTests(ScriptValidationMixin, unittest.TestCase):
         expected_plugins = json.loads(json.dumps(config["plugins"]))
         expected_plugins["configs"]["workbuddy"]["scheduler_priority_reclaim"] = True
         expected_plugins["configs"]["workbuddy-provider"]["retry_on_4xx"] = 0
+        expected_plugins["configs"]["workbuddy-provider"]["scheduler_mode"] = "session"
         self.assertEqual(transformed["plugins"], expected_plugins)
         cn_plugin = transformed["plugins"]["configs"]["workbuddy-provider"]
         self.assertIs(type(cn_plugin["retry_on_4xx"]), int)

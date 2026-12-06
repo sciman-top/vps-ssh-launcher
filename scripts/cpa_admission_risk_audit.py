@@ -168,7 +168,7 @@ def audit_live_health(snapshot: Any) -> list[Finding]:
         "zhipu-coding-plan": 30,
         "zcode-start-plan": 20,
         "antigravity-oauth": 12,
-        "workbuddy-oauth": 12,
+        "workbuddy-oauth": 6,
     }
     for name in sorted(required):
         lane = lanes[name]

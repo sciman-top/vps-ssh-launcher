@@ -1207,7 +1207,7 @@ docker() {{
                 "lifecycle_auto": False,
                 "token_keepalive": False,
                 "rotation_enabled": False,
-                "scheduler_mode": "credits",
+                "scheduler_mode": "session",
                 "retry_on_4xx": 0,
             }
             cn_section.update(overrides)
@@ -1228,7 +1228,7 @@ docker() {{
         self.assertIn("workbuddy-checkin_auto=true", healthy.stdout)
         self.assertIn("workbuddy-growth_auto=false", healthy.stdout)
         self.assertIn("workbuddy-rotation_enabled=false", healthy.stdout)
-        self.assertIn("workbuddy-scheduler_mode=credits", healthy.stdout)
+        self.assertIn("workbuddy-scheduler_mode=session", healthy.stdout)
         self.assertIn("workbuddy-retry_on_4xx=0", healthy.stdout)
         self.assertIn(
             "workbuddy-intl-plugin=absent note=uninstalled_20261126", healthy.stdout
@@ -1267,7 +1267,7 @@ docker() {{
         self.assertIn("retry_on_4xx:absent", wiped.stdout)
         self.assertIn("oauth_excluded_models:workbuddy-provider", wiped.stdout)
 
-        for mode in (None, "off", "selected", True, ["credits"]):
+        for mode in (None, "off", "credits", "selected", True, ["session"]):
             with self.subTest(scheduler_mode=mode):
                 config = healthy_config()
                 section_config = config["plugins"]["configs"]["workbuddy-provider"]

@@ -602,7 +602,7 @@ expected_rpm = {
     "zhipu-coding-plan": 30,
     "zcode-start-plan": 20,
     "antigravity-oauth": 12,
-    "workbuddy-oauth": 12,
+    "workbuddy-oauth": 6,
 }
 if set(lanes) != set(expected):
     raise SystemExit(1)
@@ -3399,12 +3399,12 @@ SWITCHES = (
 )
 drift = []
 mode = section.get("scheduler_mode")
-if mode == "credits":
-    print("workbuddy-scheduler_mode=credits")
+if mode == "session":
+    print("workbuddy-scheduler_mode=session")
 else:
     mode_state = "absent" if "scheduler_mode" not in section else "unexpected"
     drift.append(f"scheduler_mode:{mode_state}")
-    print(f"workbuddy-scheduler_mode={mode_state.upper()} expected=credits")
+    print(f"workbuddy-scheduler_mode={mode_state.upper()} expected=session")
 
 retry_on_4xx = section.get("retry_on_4xx")
 if type(retry_on_4xx) is int and retry_on_4xx == 0:
@@ -3534,7 +3534,7 @@ print("workbuddy-config=OK")
 print(
     "workbuddy-config-coverage=legacy_section_absent; "
     "luode_switches_checkin_on_growth_lifecycle_keepalive_rotation_off; "
-    "scheduler_mode_credits; intl_plugin_disabled_closed_dark_20261117; "
+    "scheduler_mode_session; intl_plugin_disabled_closed_dark_20261117; "
     "alias_bridge_deepseek_intl_only_hy4flash_free_bare; "
     "legacy_alias_channel_absent; "
     "excluded_surface_present_both_providers; "
