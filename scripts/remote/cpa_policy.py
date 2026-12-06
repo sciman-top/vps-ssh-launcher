@@ -2789,17 +2789,21 @@ def validate_config(
         aliyun_cn_hosts = {"qq.sciman.top", "num01ren.top", "cpa.num01ren.top"}
         aliyun_cn_models = {
             "deepseek-v4.1-flash",
+            "glm-5.3-flash",
+            "glm-5.3-flash-start",
             "glm-5.3-flash-wb",
+            "glm-5.4",
             "glm-5.4-wb",
             "hy4flash",
             "minimax-m4",
             "mimo-v2.6-pro",
-            "glm-5.3-flash-start",
         }
+        has_aliyun_cn = False
         by_host: dict[str, list[dict[str, Any]]] = {}
         aliases: dict[str, str] = {}
         for item in compatibility:
             if isinstance(item, dict) and item.get("name") == "aliyun-cn-cpa":
+                has_aliyun_cn = True
                 parsed_cn = urlparse(str(item.get("base-url", "")))
                 if (
                     parsed_cn.scheme != "https"
@@ -2866,6 +2870,8 @@ def validate_config(
                 f"unexpected openai-compatibility providers: {unexpected_hosts!r}"
             )
         for host in EXPECTED_PROVIDER_MODELS:
+            if has_aliyun_cn and host in {"open.bigmodel.cn", "172.17.0.1"}:
+                continue
             entries = by_host.get(host, [])
             if len(entries) != 1:
                 issues.append(

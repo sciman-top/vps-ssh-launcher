@@ -1561,6 +1561,11 @@ if aliyun_cn_env_path.is_file():
         or not cn_key
     ):
         raise SystemExit("REFUSE /etc/cliproxyapi-aliyun-cn.env invalid")
+    target_providers = [
+        p
+        for p in target_providers
+        if p.get("name") not in {"zhipu-plan", "zcode-start-plan"}
+    ]
     target_providers.append(
         {
             "name": "aliyun-cn-cpa",
@@ -1569,13 +1574,30 @@ if aliyun_cn_env_path.is_file():
             "priority": 10,
             "request-retry": 0,
             "models": [
+                {
+                    "name": "glm-5.3-flash",
+                    "alias": "glm-5.3-flash",
+                    "max-context-length": 1000000,
+                    "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
+                },
+                {
+                    "name": "glm-5.4",
+                    "alias": "glm-5.4",
+                    "max-context-length": 1000000,
+                    "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
+                },
+                {
+                    "name": "glm-5.3-flash-start",
+                    "alias": "glm-5.3-flash-start",
+                    "max-context-length": 1000000,
+                    "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
+                },
                 {"name": "deepseek-v4.1-flash", "alias": "deepseek-v4.1-flash"},
                 {"name": "glm-5.3-flash-wb", "alias": "glm-5.3-flash-wb"},
                 {"name": "glm-5.4-wb", "alias": "glm-5.4-wb"},
                 {"name": "hy4flash", "alias": "hy4flash"},
                 {"name": "minimax-m4", "alias": "minimax-m4"},
                 {"name": "mimo-v2.6-pro", "alias": "mimo-v2.6-pro"},
-                {"name": "glm-5.3-flash-start", "alias": "glm-5.3-flash-start"},
             ],
         }
     )
@@ -2522,6 +2544,10 @@ if plugins_after is not None:
                 raise SystemExit(f"REFUSE plugins.configs.{plugin} must be a mapping")
             if section.get("enabled"):
                 section[field] = value
+        if aliyun_cn_env_path.is_file():
+            wb_section = plugin_configs_after.get("workbuddy-provider")
+            if isinstance(wb_section, dict):
+                wb_section["enabled"] = False
 
 # Only the blocks this transaction owns may differ from the deployed file;
 # everything else must round-trip untouched (v8 root sections).

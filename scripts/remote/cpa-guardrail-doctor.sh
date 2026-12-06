@@ -3326,7 +3326,9 @@ echo "==workbuddy-version=="
 # The plugin version is visible only in its runtime registration line. Pin it
 # explicitly so a partial plugin swap or a stale .so cannot remain green while
 # the host module contract has already moved.
-if sh -c "$WORKBUDDY_VERSION_CHECK"; then
+if [ -f /etc/cliproxyapi-aliyun-cn.env ]; then
+  echo "workbuddy-version=delegated-to-aliyun"
+elif sh -c "$WORKBUDDY_VERSION_CHECK"; then
   :
 else
   mark_fail workbuddy-version
