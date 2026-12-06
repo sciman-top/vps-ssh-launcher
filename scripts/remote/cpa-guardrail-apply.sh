@@ -1405,7 +1405,11 @@ remaining_compatibility = []
 for item in compatibility:
     host = provider_host(item)
     name = item.get("name") if isinstance(item, dict) else None
-    if host in target_hosts or host in legacy_hosts or name == "relay-8003":
+    if (
+        host in target_hosts
+        or host in legacy_hosts
+        or name in {"relay-8003", "aliyun-cn-cpa"}
+    ):
         continue
     remaining_compatibility.append(item)
 
@@ -1539,6 +1543,42 @@ config_after.setdefault("upstream", {}).setdefault("codex", {}).update({
     "disable-codex-cloaking": True,
 })
 api_keys_after = config_after["api-keys"]
+aliyun_cn_env_path = Path("/etc/cliproxyapi-aliyun-cn.env")
+if aliyun_cn_env_path.is_file():
+    cn_env = parse_env(aliyun_cn_env_path.read_text(encoding="utf-8-sig"))
+    cn_url = cn_env.get("ALIYUN_CN_BASE_URL", "").rstrip("/")
+    cn_key = cn_env.get("ALIYUN_CN_API_KEY", "")
+    cn_parsed = urlparse(cn_url)
+    if (
+        cn_parsed.scheme != "https"
+        or cn_parsed.hostname not in {"qq.sciman.top", "num01ren.top", "cpa.num01ren.top"}
+        or cn_parsed.username is not None
+        or cn_parsed.password is not None
+        or cn_parsed.params
+        or cn_parsed.query
+        or cn_parsed.fragment
+        or not cn_parsed.path.endswith("/v1")
+        or not cn_key
+    ):
+        raise SystemExit("REFUSE /etc/cliproxyapi-aliyun-cn.env invalid")
+    target_providers.append(
+        {
+            "name": "aliyun-cn-cpa",
+            "base-url": cn_url,
+            "keys": [{"api-key": cn_key}],
+            "priority": 10,
+            "request-retry": 0,
+            "models": [
+                {"name": "deepseek-v4.1-flash", "alias": "deepseek-v4.1-flash"},
+                {"name": "glm-5.3-flash-wb", "alias": "glm-5.3-flash-wb"},
+                {"name": "glm-5.4-wb", "alias": "glm-5.4-wb"},
+                {"name": "hy4flash", "alias": "hy4flash"},
+                {"name": "minimax-m4", "alias": "minimax-m4"},
+                {"name": "mimo-v2.6-pro", "alias": "mimo-v2.6-pro"},
+                {"name": "glm-5.3-flash-start", "alias": "glm-5.3-flash-start"},
+            ],
+        }
+    )
 api_keys_after["openai-compatibility"] = remaining_compatibility + target_providers
 
 # Codex-family routes (native /responses upstreams) are projected from the

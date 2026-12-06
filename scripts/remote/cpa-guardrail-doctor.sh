@@ -525,17 +525,22 @@ fi
 # sidecar itself: on 2026-11-26T15:09Z its only natural request failed
 # (502 after 8 s) while every gate stayed green. The sidecar must be a
 # running enabled unit bound to the bridge gateway only.
-if systemctl is-enabled --quiet zcode-start-plan.service &&
-   systemctl is-active --quiet zcode-start-plan.service; then
-  echo zcode-sidecar-service=enabled-active
+if [ -f /etc/cliproxyapi-aliyun-cn.env ]; then
+  echo zcode-sidecar-service=delegated-to-aliyun
+  echo zcode-sidecar-listener=delegated-to-aliyun
 else
-  mark_fail zcode-sidecar-service
-fi
-if ss -ltnp 2>/dev/null | grep -E '(^|[[:space:]])172\.17\.0\.1:18082[[:space:]]' |
-   grep -Fq 'zcode-proxy'; then
-  echo zcode-sidecar-listener=OK
-else
-  mark_fail zcode-sidecar-listener
+  if systemctl is-enabled --quiet zcode-start-plan.service &&
+     systemctl is-active --quiet zcode-start-plan.service; then
+    echo zcode-sidecar-service=enabled-active
+  else
+    mark_fail zcode-sidecar-service
+  fi
+  if ss -ltnp 2>/dev/null | grep -E '(^|[[:space:]])172\.17\.0\.1:18082[[:space:]]' |
+     grep -Fq 'zcode-proxy'; then
+    echo zcode-sidecar-listener=OK
+  else
+    mark_fail zcode-sidecar-listener
+  fi
 fi
 if ss -ltn | grep -Eq '(0\.0\.0\.0|\[::\]|\*:)[[:space:]]*:?18082[[:space:]]'; then
   mark_fail zcode-sidecar-public-socket

@@ -2786,9 +2786,61 @@ def validate_config(
     if not isinstance(compatibility, list):
         issues.append("api-keys.openai-compatibility must be a list")
     else:
+        aliyun_cn_hosts = {"qq.sciman.top", "num01ren.top", "cpa.num01ren.top"}
+        aliyun_cn_models = {
+            "deepseek-v4.1-flash",
+            "glm-5.3-flash-wb",
+            "glm-5.4-wb",
+            "hy4flash",
+            "minimax-m4",
+            "mimo-v2.6-pro",
+            "glm-5.3-flash-start",
+        }
         by_host: dict[str, list[dict[str, Any]]] = {}
         aliases: dict[str, str] = {}
         for item in compatibility:
+            if isinstance(item, dict) and item.get("name") == "aliyun-cn-cpa":
+                parsed_cn = urlparse(str(item.get("base-url", "")))
+                if (
+                    parsed_cn.scheme != "https"
+                    or parsed_cn.hostname not in aliyun_cn_hosts
+                    or parsed_cn.username is not None
+                    or parsed_cn.password is not None
+                    or parsed_cn.params
+                    or parsed_cn.query
+                    or parsed_cn.fragment
+                    or not parsed_cn.path.rstrip("/").endswith("/v1")
+                ):
+                    issues.append("openai-compatibility.aliyun-cn-cpa.base-url invalid")
+                if item.get("request-retry") != 0:
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.request-retry must be 0"
+                    )
+                cn_keys = item.get("keys")
+                if (
+                    not isinstance(cn_keys, list)
+                    or len(cn_keys) != 1
+                    or not isinstance(cn_keys[0], dict)
+                    or not str(cn_keys[0].get("api-key") or "").strip()
+                ):
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.keys must have 1 non-empty api-key"
+                    )
+                cn_models = item.get("models")
+                if not isinstance(cn_models, list) or not cn_models:
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.models must be a non-empty list"
+                    )
+                else:
+                    for m in cn_models:
+                        if (
+                            not isinstance(m, dict)
+                            or m.get("alias") not in aliyun_cn_models
+                        ):
+                            issues.append(
+                                f"openai-compatibility.aliyun-cn-cpa unexpected model {m!r}"
+                            )
+                continue
             host = _provider_host(item)
             if host:
                 by_host.setdefault(host, []).append(item)
