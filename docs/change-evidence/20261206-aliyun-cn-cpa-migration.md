@@ -58,3 +58,15 @@
   - 更新 `cpa-guardrail-apply.sh`、`cpa_policy.py`、`cpa-guardrail-doctor.sh`：当 `/etc/cliproxyapi-aliyun-cn.env` 存在时，BWG 移除旧 `zhipu-plan` 与 `zcode-start-plan` 提供商（AI 提供商仅保留 `ai.input.im` 与 `aliyun-cn-cpa` 承接全部 9 个国内模型，保留 3 个 GLM 模型的 `max-context-length: 1000000` 与 `thinking.levels`），并自动禁用 `workbuddy-provider` 插件（`enabled: false`）。
   - 验证：`scripts/run_gates.ps1 -RunParallel` 退出码 0（`2003 passed, 32 skipped, 931 subtests passed`）；BWG `-Apply` `GUARDRAILS_APPLIED`（备份 `/root/cpa-guardrails-backup-20261206T112838.132968572Z`）；BWG `-Observe` 确认 `POLICY_OK`、`17/17 projection-drift=MATCH`、`workbuddy-version=delegated-to-aliyun`、`workbuddy-config=DISABLED`。
   - 经 BWG 单一 Key 端到端单发复验：`glm-5.4` `HTTP 200`（`2.71s`）、`hy4flash` `HTTP 200`（`0.85s`），均经 `cpa.num01ren.top` 路由至 Aliyun 国内出口。
+
+## 第三次增补：Aliyun 全量护栏对齐与一键投影脚本落地（11:54Z–11:59Z）
+
+- **新增仓内一键投影与体检入口**：`scripts/cpa_aliyun_guardrails.ps1`（支持 `-Profile aliyun -Apply` 与 `-Observe`，遵循维护锁可覆写契约 `MAINTENANCE_LOCK_FILE`）。
+- **Aliyun 四项差异全部补齐并实机投影**：
+  - `config.yaml` 补齐 `routing.session-affinity-subagents: true`、`routing.cooldown.transient-error-cooldown-seconds: 30`、`observability.usage` 固定项，以及 `zcode-start-plan` 的 `max-context-length: 1000000` 与 `thinking.levels: [low, medium, high, xhigh]`（`oauth.request-scoped-errors` 仅属 Antigravity 车道，对 Aliyun 记 `N/A`）。
+  - 部署 `/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py`（同源 `809856af…`）、`/etc/cliproxyapi-cn-mgmt.key`（`0600`）与 `/etc/cron.d/cpa-workbuddy-keepalive-cn`（每日 `04:20 UTC` 共用维护锁执行）。
+  - Caddy `cpa.num01ren.top` 新增脱敏 JSON 访问日志（剥离 `Authorization`、`uri`、`tls`，防密钥/随机路径落盘），并启用 Fail2Ban `cpa-cn-gateway`（监控 401/404 暴力扫描，10 分钟 15 次封禁 1 小时；上线 30 秒内即实证自动封禁首个扫描 IP）。
+- **验证与回滚**：
+  - 本地门禁：`scripts/run_gates.ps1 -RunParallel` 退出码 0（`2003 passed, 32 skipped, 933 subtests passed`）。
+  - Aliyun `-Apply`（备份 `/root/cpa-aliyun-guardrails-backup-20261206T115731.540611259Z`）：4 项 `PROJECTION_HASH_VERIFIED`、`ALIYUN_GUARDRAILS_APPLIED`；`-Observe` 返回 `ALIYUN_CPA_OBSERVE=OK`（`config_hardening=OK`、`models_count=9`、`keepalive_cron=PRESENT`、5 枚 CN 账号均 `fresh`、`fail2ban_cpa_cn=OK`、`container_mem=57.81MiB / 384MiB`）。
+  - 回滚入口：自 `/root/cpa-aliyun-guardrails-backup-20261206T115731.540611259Z` 恢复 `config.yaml` 与 `Caddyfile`，删除 `/etc/cron.d/cpa-workbuddy-keepalive-cn` 与 `/etc/fail2ban/{filter,jail}.d/cpa-cn-gateway.conf` 并重载服务。

@@ -1,0 +1,412 @@
+#requires -Version 7
+[CmdletBinding()]
+param(
+  [string]$Profile = "aliyun",
+  [string]$Config = "",
+  [switch]$Apply,
+  [switch]$Observe,
+  [int]$CommandTimeout = 180
+)
+
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
+. (Join-Path $scriptDir "lib\project_environment.ps1")
+
+if ($Apply -and $Observe) {
+  throw "Choose either -Apply or -Observe, not both."
+}
+if (-not $Apply -and -not $Observe) {
+  $Observe = $true
+}
+
+Initialize-WindowsProcessEnvironment
+$script:Python = Resolve-ProjectPython -ProjectRoot $repoRoot -AllowPyLauncher
+
+function Get-RepoFileInfo {
+  param([Parameter(Mandatory = $true)][string]$RelPath)
+  $full = Join-Path $repoRoot $RelPath
+  if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+    throw "Required source missing: $RelPath"
+  }
+  $bytes = [IO.File]::ReadAllBytes($full)
+  $sha = [BitConverter]::ToString(
+    [Security.Cryptography.SHA256]::HashData($bytes)
+  ).Replace("-", "").ToLowerInvariant()
+  return @{
+    Path = $full
+    Base64 = [Convert]::ToBase64String($bytes)
+    Sha256 = $sha
+  }
+}
+
+$admPy = Get-RepoFileInfo "scripts/remote/cpa-admission.py"
+$admJson = Get-RepoFileInfo "scripts/remote/cpa-admission.json"
+$routesJson = Get-RepoFileInfo "scripts/remote/cpa_provider_routes.json"
+$keepalivePy = Get-RepoFileInfo "scripts/remote/cpa_workbuddy_keepalive.py"
+
+$transport = @{
+  Python = $script:Python
+  ProjectRoot = $repoRoot
+  Profile = $Profile
+  IdleTimeoutSeconds = $CommandTimeout
+  RemoteTempPrefix = "cpa-aliyun-guardrails"
+  StreamStdin = $true
+}
+if (-not [string]::IsNullOrWhiteSpace($Config)) {
+  $transport.Config = $Config
+}
+
+if ($Observe) {
+  $observeScript = @'
+set -Eeuo pipefail
+echo "==aliyun-cpa-observe=="
+date -u +%Y-%m-%dT%H:%M:%SZ
+
+echo "==services=="
+for svc in cpa-admission-cn.service zcode-start-plan.service fail2ban.service frps.service; do
+  echo "${svc}=$(systemctl is-active "$svc" 2>/dev/null || echo inactive)"
+done
+docker ps --filter name=cli-proxy-api-cn --format 'container={{.Names}} status={{.Status}}'
+docker stats --no-stream cli-proxy-api-cn --format 'container_mem={{.MemUsage}} ({{.MemPerc}})'
+
+echo "==projection-hashes=="
+check_sha() {
+  local path="$1" expected="$2" label="$3"
+  if [ ! -f "$path" ]; then
+    echo "drift=${label} MISSING"
+    return 1
+  fi
+  local actual
+  actual=$(sha256sum "$path" | awk '{print $1}')
+  if [ "$actual" = "$expected" ]; then
+    echo "drift=${label} MATCH"
+  else
+    echo "drift=${label} MISMATCH got=${actual:0:12} want=${expected:0:12}"
+    return 1
+  fi
+}
+DRIFT_FAIL=0
+check_sha /opt/cliproxyapi-cn/cpa-admission.py "__ADM_PY_SHA__" "cpa-admission.py" || DRIFT_FAIL=1
+check_sha /opt/cliproxyapi-cn/cpa-admission.json "__ADM_JSON_SHA__" "cpa-admission.json" || DRIFT_FAIL=1
+check_sha /opt/cliproxyapi-cn/cpa_provider_routes.json "__ROUTES_SHA__" "cpa_provider_routes.json" || DRIFT_FAIL=1
+check_sha /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py "__KEEPALIVE_SHA__" "cpa-workbuddy-keepalive.py" || DRIFT_FAIL=1
+
+echo "==config-hardening=="
+python3 - <<'PY'
+import json, urllib.request, yaml
+from pathlib import Path
+
+cfg = yaml.safe_load(Path("/opt/cliproxyapi-cn/config.yaml").read_text(encoding="utf-8"))
+issues = []
+kv = cfg.get("server", {}).get("kv-store", {})
+if kv.get("sync-mode") != "batch" or kv.get("ttl-refresh-threshold") != 0.5:
+    issues.append("kv-store")
+routing = cfg.get("routing", {})
+if routing.get("strategy") != "round-robin":
+    issues.append("routing.strategy")
+if routing.get("session-affinity") is not True or routing.get("session-affinity-ttl") != "6h":
+    issues.append("routing.session-affinity")
+if routing.get("session-affinity-subagents") is not True:
+    issues.append("routing.session-affinity-subagents")
+if routing.get("cooldown", {}).get("transient-error-cooldown-seconds") != 30:
+    issues.append("routing.cooldown.transient")
+if routing.get("retry", {}).get("request-retry") != 0:
+    issues.append("routing.retry.request-retry")
+usage = cfg.get("observability", {}).get("usage", {})
+if usage.get("usage-statistics-enabled") is not True or usage.get("redis-usage-queue-retention-seconds") != 3600:
+    issues.append("observability.usage")
+wb = cfg.get("plugins", {}).get("configs", {}).get("workbuddy-provider", {})
+if (
+    wb.get("enabled") is not True
+    or wb.get("scheduler_mode") != "session"
+    or wb.get("retry_on_4xx") != 0
+    or wb.get("checkin_auto") is not True
+    or wb.get("token_keepalive") is not False
+    or wb.get("rotation_enabled") is not False
+):
+    issues.append("workbuddy-provider")
+zcode_ok = False
+for p in cfg.get("api-keys", {}).get("openai-compatibility", []):
+    if p.get("name") == "zcode-start-plan":
+        for m in p.get("models", []):
+            if (
+                m.get("alias") == "glm-5.3-flash-start"
+                and m.get("max-context-length") == 1000000
+                and m.get("thinking", {}).get("levels") == ["low", "medium", "high", "xhigh"]
+            ):
+                zcode_ok = True
+if not zcode_ok:
+    issues.append("zcode-start-plan.context_or_thinking")
+
+print("config_hardening=" + ("OK" if not issues else "DRIFT:" + ",".join(issues)))
+
+# Check admission /healthz
+with urllib.request.urlopen("http://127.0.0.1:8318/healthz", timeout=5) as r:
+    h = json.loads(r.read())
+wb_lane = h["lanes"]["workbuddy-oauth"]
+print("admission_wb=" + json.dumps({
+    "rpm": wb_lane.get("requests_per_minute"),
+    "min_interval_seconds": wb_lane.get("state", {}).get("min_interval_seconds"),
+    "hold_reason": wb_lane.get("state", {}).get("hold_reason"),
+}))
+
+# Check models
+info = json.loads(Path("/opt/cliproxyapi-cn/public-route.json").read_text(encoding="utf-8"))
+req = urllib.request.Request("http://127.0.0.1:8318/v1/models", headers={"Authorization": "Bearer " + info["client_api_key"]})
+with urllib.request.urlopen(req, timeout=10) as r:
+    models = sorted(m["id"] for m in json.loads(r.read())["data"])
+print(f"models_count={len(models)} models={models}")
+if issues:
+    raise SystemExit(1)
+PY
+
+echo "==keepalive-and-cron=="
+if [ -f /etc/cron.d/cpa-workbuddy-keepalive-cn ]; then
+  echo "keepalive_cron=PRESENT"
+else
+  echo "keepalive_cron=ABSENT"
+  DRIFT_FAIL=1
+fi
+if [ -f /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py ]; then
+  python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
+    --auth-dir /opt/cliproxyapi-cn/auth \
+    --management-key-file /etc/cliproxyapi-cn-mgmt.key \
+    --management-url http://127.0.0.1:8317 \
+    --lock-file /run/vps-ssh-launcher-maintenance.lock
+fi
+
+echo "==fail2ban=="
+if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
+  fail2ban-client status cpa-cn-gateway | tr '\n' ' '; echo ""
+  echo "fail2ban_cpa_cn=OK"
+else
+  echo "fail2ban_cpa_cn=ABSENT"
+  DRIFT_FAIL=1
+fi
+
+if [ "$DRIFT_FAIL" -ne 0 ]; then
+  echo "ALIYUN_CPA_OBSERVE=DRIFT"
+  exit 1
+fi
+echo "ALIYUN_CPA_OBSERVE=OK"
+'@
+  $observeScript = $observeScript.Replace("__ADM_PY_SHA__", $admPy.Sha256).Replace(
+    "__ADM_JSON_SHA__", $admJson.Sha256
+  ).Replace("__ROUTES_SHA__", $routesJson.Sha256).Replace(
+    "__KEEPALIVE_SHA__", $keepalivePy.Sha256
+  )
+  $transport.Command = $observeScript
+  Invoke-LauncherRemoteCommand @transport
+  exit 0
+}
+
+$applyScript = @'
+set -Eeuo pipefail
+MAINTENANCE_LOCK_FILE="${MAINTENANCE_LOCK_FILE:-/run/vps-ssh-launcher-maintenance.lock}"
+exec 9>"$MAINTENANCE_LOCK_FILE"
+flock -n 9 || { echo "REFUSE aliyun_cpa_busy maintenance lock held"; exit 1; }
+
+TS=$(date -u +%Y%m%dT%H%M%S.%NZ)
+BK="/root/cpa-aliyun-guardrails-backup-${TS}"
+install -d -m 700 "$BK"
+for f in /opt/cliproxyapi-cn/config.yaml /opt/qq-codex-bot/caddy/Caddyfile \
+         /opt/cliproxyapi-cn/cpa-admission.py /opt/cliproxyapi-cn/cpa-admission.json \
+         /opt/cliproxyapi-cn/cpa_provider_routes.json; do
+  if [ -f "$f" ]; then
+    cp -a "$f" "$BK/$(basename "$f")"
+  fi
+done
+echo "BACKUP_DIR=$BK"
+
+python3 - <<'PY'
+import base64, hashlib, json, os, yaml
+from pathlib import Path
+
+def write_verified(path: Path, b64: str, expected_sha: str, mode: int) -> None:
+    data = base64.b64decode(b64)
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha:
+        raise SystemExit(f"SHA mismatch for {path}: {actual} != {expected_sha}")
+    tmp = path.with_name(f".{path.name}.new")
+    tmp.write_bytes(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    print(f"PROJECTION_HASH_VERIFIED path={path} sha={actual[:12]}")
+
+write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.py"), "__ADM_PY_B64__", "__ADM_PY_SHA__", 0o644)
+write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.json"), "__ADM_JSON_B64__", "__ADM_JSON_SHA__", 0o644)
+write_verified(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json"), "__ROUTES_B64__", "__ROUTES_SHA__", 0o644)
+write_verified(Path("/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py"), "__KEEPALIVE_B64__", "__KEEPALIVE_SHA__", 0o755)
+
+# Project all CN hardening & performance settings into /opt/cliproxyapi-cn/config.yaml
+cfg_path = Path("/opt/cliproxyapi-cn/config.yaml")
+cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+
+server = cfg.setdefault("server", {})
+server["shutdown-timeout"] = 15
+server["kv-store"] = {"sync-mode": "batch", "ttl-refresh-threshold": 0.5}
+
+routing = cfg.setdefault("routing", {})
+routing["strategy"] = "round-robin"
+routing["session-affinity"] = True
+routing["session-affinity-ttl"] = "6h"
+routing["session-affinity-rebind-on"] = "quota"
+routing["session-affinity-subagents"] = True
+routing.setdefault("cooldown", {})["transient-error-cooldown-seconds"] = 30
+routing["retry"] = {"request-retry": 0, "max-retry-credentials": 3}
+
+cfg.setdefault("requests", {})["streaming"] = {
+    "keepalive-seconds": 15,
+    "send-keepalive-before-ft": True,
+}
+
+obs = cfg.setdefault("observability", {})
+obs["logs"] = {"error-logs-max-files": 5, "logs-max-total-size-mb": 16}
+obs["usage"] = {
+    "usage-statistics-enabled": True,
+    "redis-usage-queue-retention-seconds": 3600,
+}
+
+wb = cfg.setdefault("plugins", {}).setdefault("configs", {}).setdefault("workbuddy-provider", {})
+wb.update({
+    "enabled": True,
+    "scheduler_mode": "session",
+    "retry_on_4xx": 0,
+    "checkin_auto": True,
+    "growth_auto": False,
+    "lifecycle_auto": False,
+    "token_keepalive": False,
+    "rotation_enabled": False,
+})
+
+for p in cfg.get("api-keys", {}).get("openai-compatibility", []):
+    if p.get("name") == "zcode-start-plan":
+        for m in p.get("models", []):
+            if m.get("alias") == "glm-5.3-flash-start":
+                m["max-context-length"] = 1000000
+                m["thinking"] = {"levels": ["low", "medium", "high", "xhigh"]}
+
+tmp = cfg_path.with_name(".config.yaml.new")
+tmp.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+os.chmod(tmp, 0o600)
+os.replace(tmp, cfg_path)
+print("CN_CONFIG_HARDENING_APPLIED")
+
+# Ensure /etc/cliproxyapi-cn-mgmt.key exists (0600) for keepalive cron
+info = json.loads(Path("/opt/cliproxyapi-cn/public-route.json").read_text(encoding="utf-8"))
+mgmt_key = info.get("management_secret_key", "").strip()
+if not mgmt_key:
+    raise SystemExit("management_secret_key missing in public-route.json")
+key_file = Path("/etc/cliproxyapi-cn-mgmt.key")
+ktmp = key_file.with_name(".cliproxyapi-cn-mgmt.key.new")
+ktmp.write_text(mgmt_key + "\n", encoding="utf-8")
+os.chmod(ktmp, 0o600)
+os.replace(ktmp, key_file)
+print("MGMT_KEY_FILE_READY")
+
+# Add safe redacted access log to cpa.num01ren.top in Caddyfile for Fail2Ban
+caddy_path = Path("/opt/qq-codex-bot/caddy/Caddyfile")
+ctxt = caddy_path.read_text(encoding="utf-8")
+log_marker = "# CPA_CN_SAFE_ACCESS_LOG"
+if log_marker not in ctxt:
+    anchor = "cpa.num01ren.top {\n"
+    if anchor not in ctxt:
+        raise SystemExit("cpa.num01ren.top site block not found in Caddyfile")
+    log_block = """cpa.num01ren.top {
+\t# CPA_CN_SAFE_ACCESS_LOG (strip Authorization & secret URI path)
+\tlog {
+\t\toutput file /data/cpa-access.log {
+\t\t\troll_size 16mb
+\t\t\troll_keep 3
+\t\t}
+\t\tformat filter {
+\t\t\twrap json
+\t\t\tfields {
+\t\t\t\trequest>headers>Authorization delete
+\t\t\t\trequest>uri delete
+\t\t\t\trequest>tls delete
+\t\t\t}
+\t\t}
+\t}
+"""
+    caddy_path.write_text(ctxt.replace(anchor, log_block, 1), encoding="utf-8")
+    print("CADDY_SAFE_LOG_ADDED")
+else:
+    print("CADDY_SAFE_LOG_ALREADY_PRESENT")
+PY
+
+# Install WorkBuddy CN keepalive cron (/etc/cron.d, shared maintenance lock)
+cat > /etc/cron.d/cpa-workbuddy-keepalive-cn <<'CRON'
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+20 4 * * * root /usr/bin/python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py --auth-dir /opt/cliproxyapi-cn/auth --management-key-file /etc/cliproxyapi-cn-mgmt.key --management-url http://127.0.0.1:8317 --lock-file /run/vps-ssh-launcher-maintenance.lock --apply >> /var/log/cpa-workbuddy-keepalive-cn.log 2>&1
+CRON
+chmod 644 /etc/cron.d/cpa-workbuddy-keepalive-cn
+echo "KEEPALIVE_CRON_INSTALLED"
+
+# Reload Caddy and ensure log file exists before enabling Fail2Ban jail
+docker exec caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null
+echo "CADDY_RELOADED_OK"
+
+LOG_FILE="/opt/qq-codex-bot/data/caddy/data/cpa-access.log"
+touch "$LOG_FILE"
+chmod 640 "$LOG_FILE"
+
+cat > /etc/fail2ban/filter.d/cpa-cn-gateway.conf <<'F2BF'
+[Definition]
+failregex = ^.*"remote_ip":"<HOST>".*"status":(401|404)\b.*$
+ignoreregex =
+F2BF
+
+cat > /etc/fail2ban/jail.d/cpa-cn-gateway.conf <<'F2BJ'
+[cpa-cn-gateway]
+enabled = true
+port = http,https
+filter = cpa-cn-gateway
+logpath = /opt/qq-codex-bot/data/caddy/data/cpa-access.log
+backend = auto
+maxretry = 15
+findtime = 600
+bantime = 3600
+ignoreip = 127.0.0.1/8 ::1
+F2BJ
+
+fail2ban-client reload
+fail2ban-client status cpa-cn-gateway
+echo "FAIL2BAN_CPA_CN_READY"
+
+# Restart CPA container & admission to pick up hardened config
+docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never
+systemctl restart cpa-admission-cn.service
+for i in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:8318/healthz >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+sleep 3
+
+# Keepalive dry-run verification
+python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
+  --auth-dir /opt/cliproxyapi-cn/auth \
+  --management-key-file /etc/cliproxyapi-cn-mgmt.key \
+  --management-url http://127.0.0.1:8317 \
+  --lock-file /run/vps-ssh-launcher-maintenance.lock
+
+echo "ALIYUN_GUARDRAILS_APPLIED"
+'@
+
+$applyScript = $applyScript.Replace("__ADM_PY_B64__", $admPy.Base64).Replace(
+  "__ADM_PY_SHA__", $admPy.Sha256
+).Replace("__ADM_JSON_B64__", $admJson.Base64).Replace(
+  "__ADM_JSON_SHA__", $admJson.Sha256
+).Replace("__ROUTES_B64__", $routesJson.Base64).Replace(
+  "__ROUTES_SHA__", $routesJson.Sha256
+).Replace("__KEEPALIVE_B64__", $keepalivePy.Base64).Replace(
+  "__KEEPALIVE_SHA__", $keepalivePy.Sha256
+)
+
+$transport.Command = $applyScript
+Invoke-LauncherRemoteCommand @transport
