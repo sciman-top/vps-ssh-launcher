@@ -33,3 +33,17 @@
 
 - **BWG 回退**：删除 `/etc/cliproxyapi-aliyun-cn.env`，自 `/opt/cliproxyapi/backups/20261206T101839Z-wb-cn-migrated-to-aliyun` 还原 5 枚 WorkBuddy CN 凭据，启用 `zcode-start-plan.service`，再运行 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`（或自 `/root/cpa-guardrails-backup-20261206T102417.449256627Z` 恢复）。
 - **Aliyun 回退**：恢复 `/opt/qq-codex-bot/caddy/Caddyfile.bak.20261206T101650Z` 并 `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`，停止 `cpa-admission-cn.service`、`zcode-start-plan.service` 与 `docker compose -f /opt/cliproxyapi-cn/compose.yml down`。
+
+## 增补：`cpa.num01ren.top` 域名切流、远程管理面启用、8 模型收口与 BWG 凭据撤除（10:42Z–10:48Z）
+
+- **独立备案域名切流与管理面**：
+  - 验证 `cpa.num01ren.top` 解析至 `8.163.41.198`，Caddy 通过 Let's Encrypt 自动签发正式 TLS 证书；`qq.sciman.top` 恢复为纯 `qq-codex-bot` 站点。
+  - `cpa.num01ren.top`（`:443`）提供高熵随机路径 API 入口（关 gzip、`flush_interval -1` 保 SSE 零缓冲）、远程管理面（`/management.html` 开 gzip、`/v0/management/*`、`/v8/management/*`），根路径返回 `404`。
+  - Aliyun `/opt/cliproxyapi-cn/config.yaml` 开启 `management.allow-remote: true` 并排除 `hy4flash`，精准暴露 8 模型（`deepseek-v4.1-flash`、`glm-5.3-flash`、`glm-5.3-flash-start`、`glm-5.3-flash-wb`、`glm-5.4`、`glm-5.4-wb`、`mimo-v2.6-pro`、`minimax-m4`）；客户端与管理面明文入口统一保存在 Aliyun 本机 `/opt/cliproxyapi-cn/public-route.json`（`0600`）。
+- **BWG 凭据撤除与重新投影**：
+  - 将 BWG `/opt/cliproxyapi/auth/` 下全部 9 枚 WorkBuddy CN 凭据归档迁出至 `/opt/cliproxyapi/backups/20261206T104547Z-bwg-wb-cn-archived`（`remaining_cn=0`，7 枚禁用 INTL 凭据完整保留）。
+  - 同步 BWG `/etc/cliproxyapi-aliyun-cn.env` 指向 `cpa.num01ren.top` 并运行 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`（`GUARDRAILS_APPLIED`，备份 `/root/cpa-guardrails-backup-20261206T104608.120361496Z`）。
+- **双端公网受控实战验收**：
+  - 公网 `https://cpa.num01ren.top/`：`HTTP 404`；`/management.html`：`HTTP 200`（gzip `1.31 MB`、`3.77s`）；`/v8/management/config`：`HTTP 200`；`/v1/models`：精准 8 模型。
+  - 公网直连单发探活：`deepseek-v4.1-flash` `HTTP 200`（`1.85s`）、`glm-5.4` `HTTP 200`（`2.82s`）、`glm-5.3-flash-start` 抵达上游（同 502 基线）。
+  - 经 BWG 单一 Key 单发探活：`deepseek-v4.1-flash` `HTTP 200`（`2.09s`），且 BWG `cpa-workbuddy-keepalive.py` 扫描 `scanned=0`。
