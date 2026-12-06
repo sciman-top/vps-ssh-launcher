@@ -1058,6 +1058,18 @@ def load_config(
                     f"lanes[{index}].requests_per_minute must not exceed "
                     f"{ADMISSION_RPM_MAX_CEILING}"
                 )
+        # Optional per-lane minimum spacing between normal admissions (seconds).
+        # Absent => None (no spacing floor), preserving older projected JSONs.
+        min_interval = raw_lane.get("min_interval_seconds")
+        if min_interval is not None:
+            min_interval = _positive_number(
+                min_interval, f"lanes[{index}].min_interval_seconds"
+            )
+            if min_interval > ADMISSION_RPM_WINDOW_SECONDS:
+                raise ValueError(
+                    f"lanes[{index}].min_interval_seconds must not exceed "
+                    f"{ADMISSION_RPM_WINDOW_SECONDS}"
+                )
         # Optional bounded recovery probe for a mirrored capacity cooldown.
         # Absent => 0 (disabled), which keeps the historical blind window for
         # any older projected JSON. A positive value re-tests recovery one
@@ -1095,6 +1107,7 @@ def load_config(
                 ),
                 "pooled_models": normalized_pooled,
                 "requests_per_minute": rpm,
+                "min_interval_seconds": min_interval,
             }
         )
     expected_model_lanes = _shared_route_model_lanes(
@@ -4392,6 +4405,8 @@ class LaneState:
         # lazily on each admission attempt.
         self._rpm_max: int | None = config.get("requests_per_minute")
         self._rpm_window: deque[float] = deque()
+        self._min_interval_seconds: float | None = config.get("min_interval_seconds")
+        self._last_admitted_at: float | None = None
         self._lane_name = str(config.get("name") or "")
         self._antigravity_models = (
             tuple(config.get("models") or ())
@@ -4874,6 +4889,32 @@ class LaneState:
         reopen = self._rpm_window[0] + ADMISSION_RPM_WINDOW_SECONDS
         return max(1, _ceil_remaining_seconds(reopen, now))
 
+    def _rate_wait_seconds(self, now: float) -> float:
+        """Seconds before the next normal admission satisfies RPM and spacing guards."""
+        wait = 0.0
+        if self._rpm_max is not None:
+            self._prune_rpm(now)
+            if len(self._rpm_window) >= self._rpm_max and self._rpm_window:
+                wait = max(
+                    wait,
+                    (self._rpm_window[0] + ADMISSION_RPM_WINDOW_SECONDS) - now,
+                )
+        if (
+            self._min_interval_seconds is not None
+            and self._last_admitted_at is not None
+        ):
+            wait = max(
+                wait,
+                (self._last_admitted_at + self._min_interval_seconds) - now,
+            )
+        return wait
+
+    def _record_admission_timestamp(self, now: float) -> None:
+        if self._rpm_max is not None:
+            self._prune_rpm(now)
+            self._rpm_window.append(now)
+        self._last_admitted_at = now
+
     def _record_model_capacity(
         self, model: str, retry_after: int | None, now: float
     ) -> None:
@@ -5223,9 +5264,7 @@ class LaneState:
                         ):
                             self._model_probe_inflight.add(model)
                             self.inflight += 1
-                            if self._rpm_max is not None:
-                                self._prune_rpm(now)
-                                self._rpm_window.append(now)
+                            self._record_admission_timestamp(now)
                             self._model_probe_at[model] = (
                                 now + self._early_probe_interval
                             )
@@ -5245,53 +5284,36 @@ class LaneState:
                         if self.open_until:
                             self.probe_inflight = True
                             self.inflight += 1
-                            if self._rpm_max is not None:
-                                self._prune_rpm(now)
-                                self._rpm_window.append(now)
+                            self._record_admission_timestamp(now)
                             return lease(True, "half_open", 0, probe=True)
-                        # Per-lane request-rate guard (opt-in via
-                        # requests_per_minute). It shapes *normal* admissions
-                        # only: recovery probes above bypass it so a cooldown
-                        # can still be re-tested. It smooths bursty fan-out
-                        # (parallel titles/summaries) toward a per-credential
-                        # cadence so a single shared account is not pushed past
-                        # the upstream's IP/account-level rate window; it is a
-                        # dispersal control, never a quota/ban workaround.
-                        # A request that arrives after the rolling window is
-                        # full waits in the same bounded FIFO as concurrency
-                        # waiters instead of failing mid-stream. Only a full
-                        # queue or an exhausted queue budget is refused, so a
-                        # short window delay does not become a desktop stream
-                        # failure.
-                        if self._rpm_max is not None:
-                            self._prune_rpm(now)
-                            if len(self._rpm_window) >= self._rpm_max:
-                                if not queued:
-                                    if self.pending >= self._max_pending:
-                                        return lease(
-                                            False,
-                                            "rate_limited",
-                                            self._rpm_retry_after(now),
-                                        )
-                                    self._enqueue_pending_ticket(ticket, model)
-                                    queued = True
-                                remaining = deadline - now
-                                if remaining <= 0:
-                                    return lease(
-                                        False,
-                                        "rate_limited",
-                                        self._rpm_retry_after(now),
-                                    )
-                                wait_for = min(
-                                    remaining,
-                                    ADMISSION_QUEUE_POLL_SECONDS,
-                                    max(0.05, float(self._rpm_retry_after(now))),
-                                )
-                                self._condition.wait(timeout=wait_for)
-                                continue
+                        # Per-lane request-rate & spacing guard (opt-in via
+                        # requests_per_minute / min_interval_seconds). It shapes
+                        # *normal* admissions only: recovery probes above bypass
+                        # it so a cooldown can still be re-tested. It smooths
+                        # bursty fan-out toward a per-credential cadence so a
+                        # single shared account is not pushed past the upstream's
+                        # rate window; it is a dispersal control, never a
+                        # quota/ban workaround.
+                        rate_wait = self._rate_wait_seconds(now)
+                        if rate_wait > 0:
+                            retry_after = max(1, math.ceil(rate_wait))
+                            if not queued:
+                                if self.pending >= self._max_pending:
+                                    return lease(False, "rate_limited", retry_after)
+                                self._enqueue_pending_ticket(ticket, model)
+                                queued = True
+                            remaining = deadline - now
+                            if remaining <= 0:
+                                return lease(False, "rate_limited", retry_after)
+                            wait_for = min(
+                                remaining,
+                                ADMISSION_QUEUE_POLL_SECONDS,
+                                max(0.05, rate_wait),
+                            )
+                            self._condition.wait(timeout=wait_for)
+                            continue
                         self.inflight += 1
-                        if self._rpm_max is not None:
-                            self._rpm_window.append(now)
+                        self._record_admission_timestamp(now)
                         return lease(True, "admitted", 0)
                     if not queued:
                         if self.pending >= self._max_pending:
@@ -5626,8 +5648,9 @@ class LaneState:
                 "reset_probe_in": max(
                     0, _ceil_remaining_seconds(self._reset_probe_not_before, now)
                 ),
-                # Optional per-lane request-rate guard observability.
+                # Optional per-lane request-rate & spacing guard observability.
                 "requests_per_minute": self._rpm_max,
+                "min_interval_seconds": self._min_interval_seconds,
                 "rpm_window_used": (
                     None
                     if self._rpm_max is None

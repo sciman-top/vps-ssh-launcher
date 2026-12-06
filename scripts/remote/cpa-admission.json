@@ -160,7 +160,8 @@
       "max_inflight": 1,
       "max_pending": 4,
       "queue_timeout_seconds": 120,
-      "requests_per_minute": 6,
+      "requests_per_minute": 10,
+      "min_interval_seconds": 4,
       "cooldown_schedule_seconds": [
         60,
         120,

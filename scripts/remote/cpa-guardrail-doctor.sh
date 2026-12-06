@@ -602,7 +602,7 @@ expected_rpm = {
     "zhipu-coding-plan": 30,
     "zcode-start-plan": 20,
     "antigravity-oauth": 12,
-    "workbuddy-oauth": 6,
+    "workbuddy-oauth": 10,
 }
 if set(lanes) != set(expected):
     raise SystemExit(1)

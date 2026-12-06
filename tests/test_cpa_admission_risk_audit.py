@@ -405,7 +405,7 @@ class ContractTests(unittest.TestCase):
                     },
                 },
                 "workbuddy-oauth": {
-                    "requests_per_minute": 6,
+                    "requests_per_minute": 10,
                     "state": {
                         "inflight": 0,
                         "pending": 0,

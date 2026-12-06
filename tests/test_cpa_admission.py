@@ -966,7 +966,7 @@ def test_antigravity_proxy_stops_after_risk_response_without_replaying(
         proxy_overrides={"state_path": risk_state_path(tmp_path)},
     ) as stack:
         proxy = stack["proxy"]
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         body = b'{"model":"gemini-3.8-flash-high","messages":[]}'
         try:
             client.request("POST", "/v1/messages", body)
@@ -3127,7 +3127,7 @@ def test_large_spooled_antigravity_bare_429_does_not_crash_and_arms_repeat_rejec
             proxy_overrides={"state_path": risk_state_path(tmp_path)},
         ) as stack:
             proxy = stack["proxy"]
-            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
             # Exceeds the 64-byte spool threshold so `del body` executes before
             # upstream I/O, verifying record_antigravity_repeat_reject_arm uses
             # the precomputed digest without raising UnboundLocalError.
@@ -3759,6 +3759,42 @@ def test_per_lane_rate_guard_is_absent_by_default() -> None:
         state.release(lease, capacity_error=False, retry_after=None)
     assert state.snapshot()["requests_per_minute"] is None
     assert state.snapshot()["rpm_window_used"] is None
+    assert state.snapshot()["min_interval_seconds"] is None
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, False, "4", 61])
+def test_config_rejects_invalid_min_interval_seconds(tmp_path: Any, bad: Any) -> None:
+    raw = json.loads(
+        (
+            Path(__file__).parents[1] / "scripts" / "remote" / "cpa-admission.json"
+        ).read_text(encoding="utf-8")
+    )
+    raw["lanes"][0]["min_interval_seconds"] = bad
+    path = tmp_path / "admission.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="min_interval_seconds"):
+        load_config(path, route_manifest_path=ROUTE_MANIFEST_PATH)
+
+
+def test_min_interval_seconds_paces_consecutive_admissions() -> None:
+    """A lane with min_interval_seconds enforces spacing even when RPM has budget."""
+
+    loaded = config()
+    lane_config = dict(lane(loaded, "workbuddy-oauth"))
+    lane_config["requests_per_minute"] = 10
+    lane_config["min_interval_seconds"] = 5
+    lane_config["queue_timeout_seconds"] = 0
+    state = LaneState(lane_config)
+
+    first = state.acquire()
+    assert first.admitted
+    state.release(first, capacity_error=False, retry_after=None)
+
+    blocked = state.acquire()
+    assert not blocked.admitted
+    assert blocked.reason == "rate_limited"
+    assert 1 <= blocked.retry_after <= 5
+    assert state.snapshot()["min_interval_seconds"] == 5
 
 
 def test_lease_waited_ms_reports_a_timeout_against_the_queue_budget() -> None:
@@ -3858,7 +3894,7 @@ def test_proxy_preserves_chunked_stream_framing() -> None:
             return
 
     with _admission_stack(UpstreamHandler) as stack:
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         client.request(
             "POST",
             "/v1/responses",
@@ -7300,6 +7336,7 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
         dict(lane) for lane in loaded["lanes"] if lane["name"] == "workbuddy-oauth"
     )
     lane_cfg["requests_per_minute"] = 2
+    lane_cfg["min_interval_seconds"] = None
     lane_cfg["max_inflight"] = 1
     lane_cfg["max_pending"] = 0
     lane_cfg["queue_timeout_seconds"] = 1
@@ -9246,7 +9283,7 @@ def test_non_sse_fixed_length_truncation_is_not_reported_as_success(
 
     with _admission_stack(Upstream) as stack:
         proxy = stack["proxy"]
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         caplog.set_level(logging.INFO)
         try:
             client.request(
@@ -10577,7 +10614,7 @@ def test_json_risk_latches_before_response_eof(
         proxy_overrides={state_arg: path},
     ) as stack:
         proxy = stack["proxy"]
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         try:
             client.request("POST", "/v1/chat/completions", json.dumps({"model": model}))
             response = client.getresponse()
@@ -10628,7 +10665,7 @@ def test_workbuddy_json_frequency_family_persists_no_hold(tmp_path: Path) -> Non
         proxy_overrides={"workbuddy_state_path": path},
     ) as stack:
         proxy = stack["proxy"]
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         try:
             client.request(
                 "POST",
@@ -10791,7 +10828,7 @@ def test_invalid_gateway_key_cannot_latch_oauth_account(
         proxy_overrides={state_arg: state_path},
     ) as stack:
         proxy = stack["proxy"]
-        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+        client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
         try:
             for _ in range(2):
                 client.request("POST", "/v1/responses", json.dumps({"model": model}))
@@ -11372,7 +11409,7 @@ def test_antigravity_repeat_reject_pauses_unchanged_payload_before_upstream(
             proxy_overrides={"state_path": risk_state_path(tmp_path)},
         ) as stack:
             proxy = stack["proxy"]
-            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
             body = b'{"model":"gemini-3.8-flash-high","messages":[]}'
 
             def wait_lane_idle() -> None:
@@ -11479,7 +11516,7 @@ def test_antigravity_credential_switch_429_does_not_park_model_or_arm_repeat_rej
             proxy_overrides={"state_path": risk_state_path(tmp_path)},
         ) as stack:
             proxy = stack["proxy"]
-            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=3)
+            client = http.client.HTTPConnection("127.0.0.1", stack["port"], timeout=8)
             body = b'{"model":"gemini-4-argon-high","messages":[]}'
 
             def wait_lane_idle() -> None:
