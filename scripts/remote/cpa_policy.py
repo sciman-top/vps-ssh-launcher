@@ -42,6 +42,14 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # container upgrades or restarts. 15s matches the updater's Docker stop
     # grace window so in-flight turns can finish cleanly without hanging stop.
     ("server", "shutdown-timeout"): 15,
+    # Local bbolt KV store tuning (CLIProxyAPI v8.1.16+, #8805):
+    # - "batch" coalesces concurrent writes via crash-safe fsync'd db.Batch.
+    # - 0.5 skips redundant sliding-TTL fsyncs on hot-path KVExpire and
+    #   same-value CAS renewals (e.g. 7d thought-signature ownership,
+    #   reasoning replay cache, session IDs, device profiles) while >= 50%
+    #   TTL remains, trimming disk I/O jitter without weakening durability.
+    ("server", "kv-store", "sync-mode"): "batch",
+    ("server", "kv-store", "ttl-refresh-threshold"): 0.5,
     ("routing", "force-model-prefix"): True,
     ("routing", "retry", "request-retry"): 0,
     # Bound the upstream credentials one client request may traverse.
@@ -2163,6 +2171,12 @@ def _same_value(actual: Any, expected: Any) -> bool:
         return type(actual) is bool and actual is expected
     if isinstance(expected, int):
         return type(actual) is int and actual == expected
+    if isinstance(expected, float):
+        return (
+            isinstance(actual, (int, float))
+            and not isinstance(actual, bool)
+            and float(actual) == expected
+        )
     return actual == expected
 
 

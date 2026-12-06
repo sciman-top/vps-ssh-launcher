@@ -2356,6 +2356,21 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         config["server"]["shutdown-timeout"] = 15
         self.assertEqual(policy["validate_config"](config), [])
 
+        config["server"]["kv-store"]["sync-mode"] = "sync"
+        issues = policy["validate_config"](config)
+        self.assertTrue(
+            any("server.kv-store.sync-mode" in issue for issue in issues), issues
+        )
+        config["server"]["kv-store"]["sync-mode"] = "batch"
+        config["server"]["kv-store"]["ttl-refresh-threshold"] = True
+        issues = policy["validate_config"](config)
+        self.assertTrue(
+            any("server.kv-store.ttl-refresh-threshold" in issue for issue in issues),
+            issues,
+        )
+        config["server"]["kv-store"]["ttl-refresh-threshold"] = 0.5
+        self.assertEqual(policy["validate_config"](config), [])
+
         admission = json.loads(
             (repo_root / "scripts/remote/cpa-admission.json").read_text(
                 encoding="utf-8"

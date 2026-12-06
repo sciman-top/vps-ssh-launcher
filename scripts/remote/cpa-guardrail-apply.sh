@@ -2368,6 +2368,11 @@ server_after = config_after.setdefault("server", {})
 if not isinstance(server_after, dict):
     raise SystemExit("REFUSE server must be a mapping")
 server_after["shutdown-timeout"] = 15
+server_kv_store_after = server_after.setdefault("kv-store", {})
+if not isinstance(server_kv_store_after, dict):
+    raise SystemExit("REFUSE server.kv-store must be a mapping")
+server_kv_store_after["sync-mode"] = "batch"
+server_kv_store_after["ttl-refresh-threshold"] = 0.5
 # No implicit pre-first-byte replay: ExecuteStream bootstrap retries reset the
 # inner credential attempt budget even with request-retry=0 and cap=1.
 requests_streaming_after = requests_after.setdefault("streaming", {})
@@ -2494,12 +2499,20 @@ after_unapproved = deepcopy(config_after)
 for key in allowed_changed_blocks:
     before_unapproved.pop(key, None)
     after_unapproved.pop(key, None)
-# Within server, only server.shutdown-timeout is owned by this transaction;
-# server.host, server.port, server.tls, and remote-management must stay untouched.
+# Within server, only server.shutdown-timeout and
+# server.kv-store.{sync-mode,ttl-refresh-threshold} are owned by this
+# transaction; server.host, server.port, server.tls, and remote-management must
+# stay untouched.
 for mapping in (before_unapproved, after_unapproved):
     server_block = mapping.get("server")
     if isinstance(server_block, dict):
         server_block.pop("shutdown-timeout", None)
+        kv_store_block = server_block.get("kv-store")
+        if isinstance(kv_store_block, dict):
+            kv_store_block.pop("sync-mode", None)
+            kv_store_block.pop("ttl-refresh-threshold", None)
+            if not kv_store_block:
+                server_block.pop("kv-store", None)
         if not server_block:
             mapping.pop("server", None)
 if before_unapproved != after_unapproved:

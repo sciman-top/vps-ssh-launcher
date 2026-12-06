@@ -5947,6 +5947,14 @@ class CpaAdmissionContractParityTests(unittest.TestCase):
     def test_shutdown_timeout_stream_probe_and_doctor_observability_wired(self) -> None:
         self.assertIn('server_after["shutdown-timeout"] = 15', self.apply_source)
         self.assertIn('server_block.pop("shutdown-timeout", None)', self.apply_source)
+        self.assertIn('server_kv_store_after["sync-mode"] = "batch"', self.apply_source)
+        self.assertIn(
+            'server_kv_store_after["ttl-refresh-threshold"] = 0.5', self.apply_source
+        )
+        self.assertIn('kv_store_block.pop("sync-mode", None)', self.apply_source)
+        self.assertIn(
+            'kv_store_block.pop("ttl-refresh-threshold", None)', self.apply_source
+        )
         self.assertIn(
             'new_body_buffer = "client_body_buffer_size 2m;"', self.apply_source
         )
