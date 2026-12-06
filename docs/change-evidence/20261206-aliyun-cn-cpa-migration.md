@@ -47,3 +47,14 @@
   - 公网 `https://cpa.num01ren.top/`：`HTTP 404`；`/management.html`：`HTTP 200`（gzip `1.31 MB`、`3.77s`）；`/v8/management/config`：`HTTP 200`；`/v1/models`：精准 8 模型。
   - 公网直连单发探活：`deepseek-v4.1-flash` `HTTP 200`（`1.85s`）、`glm-5.4` `HTTP 200`（`2.82s`）、`glm-5.3-flash-start` 抵达上游（同 502 基线）。
   - 经 BWG 单一 Key 单发探活：`deepseek-v4.1-flash` `HTTP 200`（`2.09s`），且 BWG `cpa-workbuddy-keepalive.py` 扫描 `scanned=0`。
+
+## 第二次增补：Aliyun 管理面补全 + `hy4flash` 开放 + BWG 彻底去冗余（11:11Z–11:29Z）
+
+- **Aliyun 补全**：
+  - `Caddyfile` 补齐 `/v1/models`（精确匹配）与 `/v0/resource/plugins/*`（开 gzip），管理面系统信息模型列表与 WorkBuddy 插件面板（`/v0/resource/plugins/workbuddy-provider/panel`）均恢复 `HTTP 200`，裸 `/v1/chat/completions` 保持 `HTTP 404`。
+  - 自 Aliyun `oauth.excluded-models.workbuddy-provider` 移除 `hy4flash`，Aliyun 完整暴露全部 9 个国内模型（`deepseek-v4.1-flash`、`glm-5.3-flash`、`glm-5.3-flash-start`、`glm-5.3-flash-wb`、`glm-5.4`、`glm-5.4-wb`、`hy4flash`、`mimo-v2.6-pro`、`minimax-m4`）。
+- **BWG 彻底去冗余与插件禁用（提交 `121a6ba`）**：
+  - 核实 BWG `/opt/cliproxyapi/auth/` 实际仅存 8 个文件（1 枚 Codex + 7 枚禁用 INTL，0 枚 CN 凭据；此前侧边栏显示 17 为浏览器旧缓存）。
+  - 更新 `cpa-guardrail-apply.sh`、`cpa_policy.py`、`cpa-guardrail-doctor.sh`：当 `/etc/cliproxyapi-aliyun-cn.env` 存在时，BWG 移除旧 `zhipu-plan` 与 `zcode-start-plan` 提供商（AI 提供商仅保留 `ai.input.im` 与 `aliyun-cn-cpa` 承接全部 9 个国内模型，保留 3 个 GLM 模型的 `max-context-length: 1000000` 与 `thinking.levels`），并自动禁用 `workbuddy-provider` 插件（`enabled: false`）。
+  - 验证：`scripts/run_gates.ps1 -RunParallel` 退出码 0（`2003 passed, 32 skipped, 931 subtests passed`）；BWG `-Apply` `GUARDRAILS_APPLIED`（备份 `/root/cpa-guardrails-backup-20261206T112838.132968572Z`）；BWG `-Observe` 确认 `POLICY_OK`、`17/17 projection-drift=MATCH`、`workbuddy-version=delegated-to-aliyun`、`workbuddy-config=DISABLED`。
+  - 经 BWG 单一 Key 端到端单发复验：`glm-5.4` `HTTP 200`（`2.71s`）、`hy4flash` `HTTP 200`（`0.85s`），均经 `cpa.num01ren.top` 路由至 Aliyun 国内出口。
