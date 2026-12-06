@@ -1,0 +1,35 @@
+# Aliyun 独立国内车道 CPA 部署与 BWG 单一 Key 串联留证（2026-12-06）
+
+**性质**：真实远端写入 + 跨机迁移留证（redaction-first）。时间均为 UTC（打包传输 `10:12Z–10:13Z`，Aliyun 上线与公网验收 `10:15Z–10:17Z`，BWG 停用本地 CN 凭据 `10:18Z`，BWG 串联投影与端到端验收 `10:24Z–10:25Z`）。
+**授权**：用户指令（2026-12-06）确认保留 `qq-codex-bot`、迁移 5 枚存活 WorkBuddy CN 凭据与 Zhipu/ZCode 至 Aliyun、采用方案 1 + 方案 3（Aliyun 独立可用 + 接入 BWG 单一 Key），并授权连续自动落地与优化。
+
+## 架构与落点
+
+- **Aliyun（国内直连三车道，保留 `qq-codex-bot` 与 `frps`）**：
+  - `/opt/cliproxyapi-cn/`：`cli-proxy-api-fork:v8.1.16-daily-cap`（`mem_limit: 384m`，`127.0.0.1:8317`）+ `workbuddy-provider:1.0.2`（`scheduler_mode: session`、`retry_on_4xx: 0`、仅 5 枚存活 CN 凭据 `a6c9af95`/`b08fc269`/`d4599529`/`da431861`/`eb624ce3`）+ `zhipu-plan` + `zcode-start-plan`。
+  - `/opt/zcode-start-plan/` 与 `zcode-start-plan.service`：仅监听 `docker0` 网桥 `172.17.0.1:18082`，不对公网监听。
+  - `cpa-admission-cn.service`（`127.0.0.1:8318`）：运行 `cpa-admission.py`（`0091cefd…`），对 `workbuddy-oauth` 实施 `min_interval_seconds: 4` + `requests_per_minute: 10` 平滑限流。
+  - Caddy 入口（`/opt/qq-codex-bot/caddy/Caddyfile`，备份 `Caddyfile.bak.20261206T101650Z`）：`num01ren.top` 尚未配置 A 记录，故先复用已解析并持有有效 ZeroSSL 证书的 `qq.sciman.top`（`:443`）+ 高熵随机路径前缀（关闭 gzip、`flush_interval -1` 保 SSE 零缓冲），`admin-ui` 仍保留独立 `handle` 块与 gzip。
+- **BWG（境外主网关 + 单一 Key 委派国内车道）**：
+  - 备份并停用 BWG 本地已迁移的 5 枚 WorkBuddy CN 凭据（`/opt/cliproxyapi/backups/20261206T101839Z-wb-cn-migrated-to-aliyun`，标 `disabled: true` / `migrated_to_aliyun_20261206`），并停止/禁用 BWG 本地 `zcode-start-plan.service`，确保双端零并发持证。
+  - 在 BWG 本机写入脱敏环境文件 `/etc/cliproxyapi-aliyun-cn.env`（`0600 root:root`，不入库），经仓内提交 `276e7b5`（`cpa_policy.py`、`cpa-guardrail-apply.sh`、`cpa-guardrail-doctor.sh`）将 `aliyun-cn-cpa` 投影为高优先级（`priority: 10`、`request-retry: 0`）受控上游。
+
+## 验证证据
+
+- **本地门禁**：`scripts/cpa_bwg_guardrails.ps1 -AuditProjection` `PASS`；`scripts/run_gates.ps1 -RunParallel` 退出码 0（`2003 passed, 32 skipped, 931 subtests passed`）。
+- **Aliyun 公网直连单发验收（方案 3）**：
+  - 未鉴权 `/v1/models`：`HTTP 401`；鉴权 `/v1/models`：`HTTP 200`（9 模型齐备）。
+  - 5 枚 WorkBuddy CN 凭据 `active ping success`（国内 IP）。
+  - `deepseek-v4.1-flash`：`HTTP 200`、`PONG`、`0.93s`。
+  - `glm-5.4`（Zhipu）：`HTTP 200`、`PONG`、`1.77s`。
+  - `glm-5.3-flash-start`（ZCode）：`0.42s` 正常抵达上游（返回上游既成 502 基线，零内部鉴权错）。
+  - 实机资源：`cli-proxy-api-cn` 仅占 `47 MiB / 384 MiB`（12.24%），Aliyun 系统可用内存仍余 `909 MiB`，`caddy`/`astrbot`/`napcat`/`frps` 全部健康。
+- **BWG 单一 Key 串联端到端验收（方案 1）**：
+  - `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`：`GUARDRAILS_APPLIED`、`config-mount-bytes=MATCH`、17 项 `PROJECTION_HASH_VERIFIED`（备份 `/root/cpa-guardrails-backup-20261206T102417.449256627Z`）。
+  - 经 BWG 单一 Key 单发探活 `deepseek-v4.1-flash`：`HTTP 200`、`PONG`、`1.26s`；同步核对 Aliyun `cli-proxy-api-cn` 日志确认该请求于 `18:24:51` 由 Aliyun `workbuddy-a6c9af95` 承接并 `200 | 582ms` 返回。
+  - `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Observe`：`POLICY_OK`、`semantic-policy=OK`、`admission-integrity=OK`、`admission-health=OK`、`zcode-sidecar-service=delegated-to-aliyun`（唯一红灯为预期的 `lane-hold-antigravity-oauth=HELD`）。
+
+## 回滚入口
+
+- **BWG 回退**：删除 `/etc/cliproxyapi-aliyun-cn.env`，自 `/opt/cliproxyapi/backups/20261206T101839Z-wb-cn-migrated-to-aliyun` 还原 5 枚 WorkBuddy CN 凭据，启用 `zcode-start-plan.service`，再运行 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`（或自 `/root/cpa-guardrails-backup-20261206T102417.449256627Z` 恢复）。
+- **Aliyun 回退**：恢复 `/opt/qq-codex-bot/caddy/Caddyfile.bak.20261206T101650Z` 并 `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`，停止 `cpa-admission-cn.service`、`zcode-start-plan.service` 与 `docker compose -f /opt/cliproxyapi-cn/compose.yml down`。
