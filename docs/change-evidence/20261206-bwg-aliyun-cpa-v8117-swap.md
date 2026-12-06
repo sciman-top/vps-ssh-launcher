@@ -57,4 +57,11 @@ Guardrails `-Apply` `12:16:59Z`，Aliyun 镜像同步 `12:20:59Z`，Aliyun 换�
 
 ## 证据边界
 
-BWG 与 Aliyun 探针均为受控单发（`n=1`、零重试）；`antigravity-oauth` 因用户已删号并维持 `account_restricted` 锁定未执行生成探针；`chatgpt-oauth` 本次单发撞上游 `server_is_overloaded`（`retry-after: 367s`）按风控纪律未重试，待冷却自然结束后由正常流量承接。
+BWG 与 Aliyun 探针均为受控单发（`n=1`、零重试）；`antigravity-oauth` 因用户已删号并维持 `account_restricted` 锁定未执行生成探针；`chatgpt-oauth` 两次单发（`12:18Z` `retry-after: 367s`、`12:33Z` `retry-after: 321s`）均已抵达 OpenAI 上游并收到 `sequence_number: 3` 的实时 `502 server_is_overloaded`，按风控纪律均未重试。
+
+## 增补复检（12:33Z–12:35Z）
+
+- **BWG `chatgpt-oauth` 冷却后单发补验**：前置 `LANE_BEFORE` 确认 `cooldown_active=false, hold_reason=null, inflight=0, pending=0`；单发 `gpt-6.2-sol`（`6.2s`）返回 OpenAI 上游实时 `502 server_is_overloaded`（`retry-after: 321s`，`sequence_number: 3`），零重试收口，`LANE_AFTER` 归空闲。
+- **BWG 代理硬化与 11 车道只读验收**：
+  - `scripts/proxy_hardening_drift.ps1 -Profile bwg`：**`HARDENING_DRIFT=NONE`**（伪装站、REALITY shortId/target/flow/alt-SNI、Nginx stealth、XHTTP front、Hysteria2 masquerade/obfs、CDN fallback、合并订阅、TLS 证书 `2027-01-10`、Google IPv4、防火墙基线全部 `ok`）。
+  - `scripts/proxy_lane_acceptance.ps1 -Profile bwg`：11 条代理车道（`reality-xray`、`reality-xray-alt`、`reality-fallback`、`reality-xray-public`、`xhttp-reality`、`xhttp-tls`、`cdn-ws`、`hysteria2-base`、`hysteria2-base-public`、`hysteria2-obfs`、`hysteria2-obfs-public`）全部 `PASS`，**`ACCEPTANCE_RESULT=PASS`**。
