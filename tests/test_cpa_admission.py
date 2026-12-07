@@ -10378,6 +10378,107 @@ def test_long_quota_window_refusal_keeps_the_quick_retry_shape() -> None:
         upstream_thread.join(timeout=2)
 
 
+def test_non_200_codex_overload_in_responses_stream_names_its_retry_deadline() -> None:
+    """An early-stream HTTP 502 server_is_overloaded refusal with a bounded
+    nested retry-after (observed 2026-12-06 on gpt-6.2-sol: 367s/321s) arms
+    a model cooldown on release, so the synthesized response.failed event must
+    already carry error.headers["retry-after"] on the first failure instead of
+    forcing Codex to burn a short-backoff reconnect into model_cooldown."""
+
+    overload_body = json.dumps(
+        {
+            "error": {
+                "type": "service_unavailable_error",
+                "code": "server_is_overloaded",
+                "message": "Our servers are currently overloaded.",
+                "headers": {"retry-after": "321"},
+            }
+        },
+        separators=(",", ":"),
+    ).encode()
+    non_capacity_body = b'{"error":{"type":"server_error","message":"boom"}}'
+
+    class Non200CodexUpstream(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            payload = json.loads(body)
+            model = payload.get("model")
+            if model == "gpt-6.2-sol":
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(overload_body)))
+                self.end_headers()
+                self.wfile.write(overload_body)
+            else:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(non_capacity_body)))
+                self.end_headers()
+                self.wfile.write(non_capacity_body)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    upstream, upstream_thread = _serve_local(Non200CodexUpstream)
+    loaded = config()
+    loaded["upstream_port"] = upstream.server_address[1]
+    next(item for item in loaded["lanes"] if item["name"] == "chatgpt-oauth")[
+        "queue_timeout_seconds"
+    ] = 1
+    proxy = AdmissionProxy(loaded)
+    admission = AdmissionServer(("127.0.0.1", 0), proxy)
+    admission_thread = server_thread(admission)
+    admission_thread.start()
+
+    def call(model: str) -> dict[str, Any]:
+        client = http.client.HTTPConnection(
+            "127.0.0.1", admission.server_address[1], timeout=10
+        )
+        try:
+            client.request(
+                "POST",
+                "/v1/responses",
+                body=json.dumps(
+                    {"model": model, "input": "hello", "stream": True}
+                ).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            response = client.getresponse()
+            assert response.status == 200
+            return _failed_event_error(response.read())
+        finally:
+            client.close()
+
+    try:
+        first = call("gpt-6.2-sol")
+        assert first["code"] == "capacity"
+        assert first["retry_after"] == 321
+        assert first["headers"] == {"retry-after": "321"}
+        assert "gpt-6.2-sol overload (HTTP 502)" in first["message"]
+        assert "321s" in first["message"]
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = proxy.lanes["chatgpt-oauth"].snapshot()
+            if state["inflight"] == 0 and state["model_cooldowns"].get("gpt-6.2-sol"):
+                break
+            time.sleep(0.02)
+        assert state["cooldown_scope"] == "model", state
+        assert 300 < state["model_cooldowns"]["gpt-6.2-sol"] <= 321, state
+
+        # Non-capacity upstream 500 on a healthy sibling still withholds headers.
+        sibling = call("gpt-6.1-sol")
+        assert sibling["code"] == "upstream_error"
+        assert "headers" not in sibling
+    finally:
+        admission.shutdown()
+        upstream.shutdown()
+        admission.server_close()
+        upstream.server_close()
+        admission_thread.join(timeout=2)
+        upstream_thread.join(timeout=2)
+
+
 @pytest.mark.parametrize("status", [200, 429, 500])
 @pytest.mark.parametrize("code", [6003, 6004])
 def test_workbuddy_quoted_business_limit_scope(status: int, code: int) -> None:

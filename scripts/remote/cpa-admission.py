@@ -5969,10 +5969,13 @@ class Handler(BaseHTTPRequestHandler):
         defines for an in-stream failure.
 
         ``server_directed`` marks ``retry_after`` as a window the lane will
-        hold until the advertised instant, so an earlier reconnect is refused
-        without reaching the upstream. On the Responses route it is repeated as
-        ``error.headers["retry-after"]``: that nested header map is the only
-        retry advice the Codex client reads out of a ``response.failed`` event
+        hold until the advertised instant (an already-armed cooldown refusal,
+        or a non-streamed ``chatgpt-oauth`` model overload failure whose
+        embedded ``retry-after`` arms a model cooldown on release), so an
+        earlier reconnect is refused without reaching the upstream. On the
+        Responses route it is repeated as ``error.headers["retry-after"]``:
+        that nested header map is the only retry advice the Codex client reads
+        out of a ``response.failed`` event
         (``codex-rs/codex-api/src/sse/responses_error.rs``), and the same
         place the upstream puts its own. A bare ``retry_after`` leaf is
         invisible to it, so the refusal was classified as an ordinary stream
@@ -5983,7 +5986,7 @@ class Handler(BaseHTTPRequestHandler):
         reconnects at +0.23s and +0.44s, against +4.0s when the header was
         present). Callers pass it only for a cooldown window; every other
         value -- a queue shed, a rate guard, a transport heuristic, an
-        upstream verdict this proxy did not turn into a cooldown -- keeps the
+        upstream verdict this proxy does not turn into a cooldown -- keeps the
         old shape and the quick backoff. A window longer than
         CLIENT_RETRY_ADVICE_MAX_SECONDS is treated the same way: the header
         is withheld and only the bare leaf is sent.
@@ -7326,11 +7329,35 @@ class Handler(BaseHTTPRequestHandler):
                         "This is an upstream provider failure, not a local "
                         "cooldown or admission refusal."
                     )
+                elif (
+                    lane_name == "chatgpt-oauth"
+                    and capacity_kind == "model"
+                    and retry_after is not None
+                ):
+                    message = (
+                        f"Upstream reported {observed_model or 'model'} overload "
+                        f"(HTTP {response.status}); retry after {retry_after}s. "
+                        "Sibling models on the lane remain available."
+                    )
                 else:
                     message = (
                         "CPA could not deliver a complete streaming response. "
                         f"Upstream status={response.status}."
                     )
+                # When a non-streamed chatgpt-oauth model overload (e.g. HTTP
+                # 502 server_is_overloaded with nested retry-after) will arm a
+                # model cooldown on release(), surface that bounded retry-after
+                # in error.headers["retry-after"] so Codex's Responses stream
+                # reconnect loop sleeps out the real deadline instead of
+                # immediately burning a retry against the newly armed cooldown.
+                # Other lanes keep the bare-leaf contract unchanged.
+                will_arm_codex_model_cooldown = (
+                    lease is not None
+                    and lane_name == "chatgpt-oauth"
+                    and hold_reason is None
+                    and capacity_kind == "model"
+                    and retry_after is not None
+                )
                 self._send_stream_failure(
                     code=(
                         result_reason
@@ -7339,6 +7366,7 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                     message=message,
                     retry_after=retry_after,
+                    server_directed=will_arm_codex_model_cooldown,
                 )
             if reset_probe:
                 logging.info(
