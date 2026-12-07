@@ -84,17 +84,46 @@
 `retries=0`、`capacity_marker=false`。服务器侧 admission 记为
 `model=gpt-6.1-sol capacity=false protocol_result=completed sse_events=9`，与客户端一致。
 
+## 同日附带修复：doctor 的三项模型上下文红灯
+
+关闭态 doctor 剩余的三项 FAIL（`model-input-modalities`、`model-max-context-length`、
+`model-context-catalog`）自 2026-12-06 CN 迁移起存在，与本叠层无关，一并修复
+（提交 `308e5f9`，护栏 `-Apply` 备份
+`/root/cpa-guardrails-backup-20261207T150322.566412495Z`）：
+
+- **公布值偏小**：BWG 上的 WorkBuddy CN 模型经 `aliyun-cn-cpa` 兼容通道委派到 Aliyun。
+  `oauth.settings.workbuddy-provider` 的 `max-context-length: 1000000` 只作用于插件自行注册的模型，
+  不作用于兼容通道，因此该通道对 `deepseek-v4.1-flash`、`hy4flash`、`mimo-v2.6-pro` 公布默认的
+  272000。投影器现在只为清单钉了值的模型在委派通道写入同一钉值；清单未钉的
+  （`glm-5.3-flash-wb`、`glm-5.4-wb`、`minimax-m4`）保持不钉，清单仍是公布值的唯一来源。
+- **比较基准错位**：两项检查把主机上**全部**兼容通道与清单**全部** `providers` 做全等比较，
+  而委派通道由投影器在清单之外追加，并取代了清单里的 `zhipu-plan`、`zcode-start-plan`
+  两个通道（策略对委派通道另有专门校验：主机、单一密钥、精确模型集合）。两项比较现在以
+  "清单中未被委派的通道"对"主机上非委派的通道"。投影前用 doctor 脚本内真实的比较程序对
+  远端配置做过模拟：两项均 PASS。
+- 结果：`model-input-modalities=OK`、`MODEL_CONTEXT_DRIFT=none`、`MODEL_CONTEXT_MISSING=none`、
+  `MODEL_IDS_UNKNOWN=none`。doctor 此后唯一剩余的 FAIL 为 `lane-hold`
+  （antigravity-oauth `account_restricted` 的预期告警）。
+- 新增测试 `test_delegation_slot_stays_out_of_the_manifest_equality_checks`：对投影器里委派通道
+  的模型字面量求值，逐模型比对清单钉值，并钉住两项比较的范围。
+
 ## 证据边界
 
 - **已证明**：新键经部署所用的配置布局被二进制正确解析并生效（否则 `-Apply` 后的读回与
   单发不可能同时成立）；开启后公网全链端到端正常；关闭态与开启态两次 doctor 的自有项全绿；
   单元测试覆盖重试成功、预算耗尽、默认关闭、输出后绝不重放、退避可被取消、退避翻倍与上限、
   嗅探体字节原样放行、线上过载形状识别、非过载失败原样投递、超预算握手放行。
-- **尚未证明**：单发请求首发即被上游接纳，CPA 日志无重试告警，因此"首发被拒后重试救回"
-  这条路径在本次单发中未被触发。其正确性目前由单元测试（真实 `ExecuteStream` +
-  可编程假上游，重试后客户端收到的字节与首发即成功时逐字节相同）支持，线上效果须由
-  自然流量证实：CPA 容器日志的 `overload rejection before any output` 告警出现，
-  且 admission journal 中 `chatgpt-oauth` 的 `capacity=true` 占比较开启前的 32.4% 下降。
+- **自然流量实战（开启后约 11 分钟，未发额外探针）**：`chatgpt-oauth` 车道迎来两个真实请求，
+  两条设计路径各被触发一次：
+
+  | 时间 (UTC) | admission 记录 | CPA 容器日志 | 判读 |
+  |---|---|---|---|
+  | 14:36:55 | `completed`，`capacity=false`，184 个事件 | 22:36:08 本地 `overload rejection before any output (attempt 1), retrying in 2s` | **首发在握手期被拒 → 2s 后重发一次 → 成功**。客户端收到完整回复，未触发模型冷却；开启前这会是一次失败加约 5 分钟冷却 |
+  | 14:37:35 | `capacity=true`，`status=200`，`first_text_ms=na`，24 个事件后 `response.failed` | 无重试告警 | 拒绝不在握手嗅探范围内（非握手帧已出现，或握手超出嗅探预算），按设计**不重放**，原样流内投递 |
+
+  期间 `lane_reject lane=chatgpt-oauth` 为 0，容器无 `panic`/`fatal error`，`restarts=0`。
+  样本仅 2 个请求，足以证明重试路径在真实流量中生效，不足以估计成功率的变化；
+  `capacity=true` 占比的下降须在更长的窗口上观察。
 - **不构成**：不等于上游过载概率改变；不等于账号风险为零。该重试不遵守上游的
   retry-after 提示，对上游的接触量高于开启前（每次被拒最多多 2 发）。
 - executor 整包测试在整包并发下有一次 `TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest`
