@@ -1530,6 +1530,14 @@ config_after.setdefault("upstream", {}).setdefault("codex", {}).update({
     # sibling (sol/luna/terra share one Plus account) hitting quota
     # does not black out the rest of the credential. Capacity blast-radius only.
     "model-level-cooling": True,
+    # Handshake overload retry (fork overlay, CodexConfig.OverloadRetry; upstream
+    # default false). Off until the flip is authorised; see EXPECTED_CODEX for the
+    # semantics. Written explicitly so doctor can tell "off by policy" from "absent".
+    "overload-retry": {
+        "enabled": False,
+        "max-attempts": 2,
+        "initial-delay": "2s",
+    },
     # zstd request-body compression for the ChatGPT-Codex backend. Retained
     # Codex/Responses request bodies measure 1.09-2.78 MB here and the slow tail
     # of first-byte latency (p99 6.9s over 2419 Responses turns) is paid before

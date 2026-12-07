@@ -319,7 +319,7 @@ go version
 if [ "$ARTIFACT_MODE" = patch ]; then
   go vet ./internal/config ./internal/thinking ./internal/runtime/executor/helps
   go test -count=1 ./internal/config ./internal/thinking ./internal/runtime/executor/helps ./internal/cache ./internal/pluginhost
-  go test -count=1 ./internal/runtime/executor -run "TestAntigravityDailyCap|TestAntigravityFailoverScrub|TestAntigravitySignature"
+  go test -count=1 ./internal/runtime/executor -run "TestAntigravityDailyCap|TestAntigravityFailoverScrub|TestAntigravitySignature|TestCodexOverloadRetry|TestCodexHandshakeSniffingBody"
 else
   go vet ./internal/translator/gemini/openai/responses/
   go test -count=1 ./internal/translator/gemini/openai/responses/

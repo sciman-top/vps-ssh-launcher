@@ -447,6 +447,11 @@ class ScriptValidationMixin:
                         "model-level-cooling": True,
                         "stream-bootstrap-buffering": False,
                         "stream-bootstrap-timeout": "0",
+                        "overload-retry": {
+                            "enabled": False,
+                            "max-attempts": 2,
+                            "initial-delay": "2s",
+                        },
                         "upstream-request-compression": True,
                         "upstream-request-compression-min-bytes": 1024,
                     },

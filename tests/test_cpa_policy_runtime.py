@@ -443,6 +443,48 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn('requests_streaming_after["bootstrap-retries"] = 0', apply_source)
 
+    def test_codex_handshake_overload_retry_is_declared_off_until_a_deliberate_flip(
+        self,
+    ) -> None:
+        """The fork's handshake overload retry ships off; a stray enable is a policy issue.
+
+        The retry is narrower than the bootstrap replay disabled above (it holds handshake
+        frames only and never replays after output), but it still resends a request the
+        upstream refused, so turning it on must be a reviewed change of this expectation
+        and not a config edit that goes unnoticed.
+        """
+        import runpy
+
+        repo_root = Path(__file__).resolve().parents[1]
+        policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
+        expected = policy["EXPECTED_CODEX"]["overload-retry"]
+        self.assertIs(expected["enabled"], False)
+        self.assertEqual(expected["max-attempts"], 2)
+        self.assertEqual(expected["initial-delay"], "2s")
+        apply_source = (
+            repo_root / "scripts" / "remote" / "cpa-guardrail-apply.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"overload-retry": {', apply_source)
+        doctor_source = (
+            repo_root / "scripts" / "remote" / "cpa-guardrail-doctor.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("|    overload-retry:|", doctor_source)
+        # The build gate must actually run the overlay's tests, not only compile it.
+        rebuild_source = (repo_root / "scripts" / "cpa_fork_rebuild.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "|TestCodexOverloadRetry|TestCodexHandshakeSniffingBody", rebuild_source
+        )
+        patch = (
+            repo_root
+            / "scripts"
+            / "patches"
+            / "cpa-v8.1.17-daily-cap-overload-retry.patch"
+        ).read_bytes()
+        # The combined patch must register the key for the layout the deployment writes.
+        self.assertIn(b"upstream.codex.overload-retry.enabled", patch)
+
     def test_gemini_capacity_marker_is_lane_scoped(self) -> None:
         """RESOURCE_EXHAUSTED must cool the Antigravity lane, and only it.
 

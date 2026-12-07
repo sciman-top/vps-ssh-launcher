@@ -404,6 +404,20 @@ EXPECTED_CODEX = {
     # config_v8 maps oauth.providers.codex.model-level-cooling here). This is a
     # blast-radius control for capacity signals, not a ban/quota bypass.
     "model-level-cooling": True,
+    # Handshake overload retry (fork overlay `cpa-v8.1.17-daily-cap-overload-retry`,
+    # CodexConfig.OverloadRetry; upstream default false). When enabled, a Codex stream the
+    # upstream refused with server_is_overloaded inside the HTTP 200 handshake, before any
+    # generated event, is resent on the same credential after a short backoff instead of
+    # cooling the model for the upstream's ~5 minute retry-after. The hold covers handshake
+    # frames only, so it is not the bootstrap-buffering that was disabled above. A spent
+    # budget reports the same overload, so admission's cooldown mirror is unchanged.
+    # Declared off here: the binary ships with the key off, and enabling it is a separate,
+    # deliberate guardrails -Apply that flips this expectation in the same commit.
+    "overload-retry": {
+        "enabled": False,
+        "max-attempts": 2,
+        "initial-delay": "2s",
+    },
     # zstd compression of ChatGPT-Codex request bodies (config_types.go
     # CodexConfig.UpstreamRequestCompression; default false). Measured on this
     # gateway 2026-11-06: retained Codex/Responses request bodies are 1.09-2.78

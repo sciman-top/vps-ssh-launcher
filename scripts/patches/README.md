@@ -12,6 +12,25 @@
 `cpa-v8.1.15-daily-cap.patch`、`cpa-v8.1.16-daily-cap.patch` 留作溯源对照：叠层正文逐字节相同，仅 hunk 偏移与
 blob 索引随基底移动。
 
+`cpa-v8.1.17-daily-cap-overload-retry.patch` 是同一上游基底上的**合并补丁**
+（daily-cap 全文 + 握手期过载重试），是这一代 fork 二进制的构建输入：
+
+- daily-cap 半部与 `cpa-v8.1.17-daily-cap.patch` 逐字节相同（导出脚本对六个文件逐一比对）。
+- 新增 `CodexConfig.OverloadRetry`（部署路径 `upstream.codex.overload-retry`，
+  上游默认关闭）。开启后，Codex SSE 流若在 HTTP 200 握手阶段、尚未产生任何生成
+  事件时被上游以 `server_is_overloaded` 拒绝，执行器在退避后用同一凭据、同一请求体
+  重发，最多 `max-attempts` 次（默认 2，上限 4），间隔从 `initial-delay`（默认 2s）
+  起逐次翻倍。
+- 扣帧范围只到第一个非握手帧：比上游 `stream-bootstrap-buffering` 窄，不延迟已开始
+  生成的回合，也绝不重放已产生输出的请求。
+- 预算耗尽时返回与上游扣帧路径相同的过载错误，conductor 的冷却与 admission 的
+  冷却镜像行为不变。
+- 新键须在 `internal/config/config_v8.go` 按叶子登记（`walk` 只映射叶子字段），否则
+  `upstream.codex.overload-retry` 会被静默丢弃；`TestCodexOverloadRetryYAMLRoundTrip`
+  钉住这一点。
+- 策略层 `EXPECTED_CODEX["overload-retry"]` 声明为关闭；开启是一次单独的、需要评审的
+  护栏变更，须在同一提交里翻转该期望值。
+
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
 
 ## WorkBuddy 插件历史补丁归档索引
