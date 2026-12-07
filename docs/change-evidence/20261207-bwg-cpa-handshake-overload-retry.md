@@ -130,12 +130,48 @@
   于 300s 超时；该测试走 WebSocket 执行器与 Home 调度，不经过本叠层改动的 SSE 路径，
   单独运行在带补丁与不带补丁的树上均通过（A/B，各约 0.08s），非本叠层引入。
 
+## 同日收紧：重试预算调整为 `max-attempts=1`、`initial-delay=4s`
+
+**背景与授权**：用户评估"每次被拒最多多发 2 次、无视上游约 5 分钟 retry-after 提示"的
+唯一 Plus 账号增量风控代价后，授权按推荐折中方案收紧预算（2026-12-07 23:27 CST）：
+仅保留 1 次握手期重试并将等待拉长至 4s，避免 2s→4s 连续两连撞，同时在 ~32% 过载率下
+仍保留约三分之二的恢复收益（单轮理论过载率 ~32% → ~10%）。
+
+- **仓内变更**（提交 `c19b011`）：`scripts/remote/cpa_policy.py`、
+  `scripts/remote/cpa-guardrail-apply.sh`、`tests/script_validation_support.py`、
+  `tests/test_cpa_policy_runtime.py`、`docs/runbooks/cpa-failure-triage.md` 同步更新为
+  `enabled: True, max-attempts: 1, initial-delay: "4s"`；二进制与镜像不变。
+- **`repo_verified`**：`scripts/run_gates.ps1 -RunParallel` 退出码 0
+  （`CATALOG_CHECK=PASS`、`bandit`、`ruff`、`mypy` 172 文件、
+  `2020 passed, 32 skipped, 941 subtests passed`）；`scripts/check_docs.py` 通过（42 documents）。
+- **BWG 空窗投影（`15:32:13Z`）**：投影前确认 5 条车道全部 `inflight=0, pending=0`；
+  执行 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`：
+  备份 `/root/cpa-guardrails-backup-20261207T153213.932897979Z`、17 项
+  `PROJECTION_HASH_VERIFIED`、`config-mount-bytes=MATCH`、`READY_STATUS=200`、
+  `GUARDRAILS_APPLIED`（退出码 0）。
+- **`filesystem_projected` + `host_loaded`**：
+  - 磁盘 `/opt/cliproxyapi/config.yaml` 与容器运行时 `/v0/management/config` 双双读回
+    `overload-retry={'enabled': True, 'max-attempts': 1, 'initial-delay': '4s'}`、
+    `stream-bootstrap-buffering=False`；
+  - 容器 `cli-proxy-api` `status=running`、`restarts=0`、`started=2026-12-07T15:32:21Z`、
+    `runtime_binary_hash=MATCH`，近 5m 日志 `panic|fatal error` 为 0；
+  - `cpa-admission` `active running`、`NRestarts=0`，`chatgpt-oauth` `inflight=0`、
+    `pending=0`、`hold_reason=null`、`cooldown_active=false`；
+  - `-Observe` 体检：17/17 项 `==projection-drift==` `MATCH`、`POLICY_OK`、
+    `semantic-policy=OK`、`admission-integrity=OK`、`admission-health=OK`、
+    `oauth_codex_files=1`、`oauth_monitor=OK`、`credential_ban_signals_7d=0`；
+    唯一剩余 FAIL 为既有的 `antigravity-oauth:account_restricted`。
+- **证明边界**：遵循最小探测纪律，本次参数收紧未发送外部 OpenAI 生成探针；
+  实际成功率变化与长期账号风险仍需在自然流量窗口上持续观察。
+
 ## 回滚
 
 - **仅关闭重试**（最快，约 1 分钟）：把 `EXPECTED_CODEX["overload-retry"]["enabled"]`
   与 `cpa-guardrail-apply.sh` 的写入值改回 `False`（同提交改对应测试与夹具），
   车道空窗时 `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`。二进制与镜像不变。
-  或使用开启前的护栏备份 `/root/cpa-guardrails-backup-20261207T142541.122158761Z`。
+  或使用开启前的护栏备份 `/root/cpa-guardrails-backup-20261207T142541.122158761Z`
+  （如需仅撤回收紧恢复 `2 / 2s`，则自 `/root/cpa-guardrails-backup-20261207T153213.932897979Z`
+  恢复或回退提交 `c19b011` 后 `-Apply`）。
 - **退回上一代二进制**：在维护锁与排空锁下自
   `/opt/cliproxyapi/backups/20261207T141601.134145696Z-swap-v8117-dailycap-to-overload-retry`
   恢复 `compose.yml` 为 `cli-proxy-api-fork:v8.1.17-daily-cap`
