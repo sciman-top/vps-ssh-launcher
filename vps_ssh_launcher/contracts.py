@@ -15,6 +15,11 @@ DEFAULT_RUN_ALL_MAX_WORKERS = 32
 RUN_ALL_OUTPUT_LIMIT = 64 * 1024
 CHANNEL_POLL_INTERVAL = 0.01
 CHANNEL_READ_BURST = 128
+# After the exit status arrives, how long a channel that exposes an EOF flag
+# may stay silent before its stream is declared complete (seconds). OpenSSH
+# sends the exit status while output is still in flight, so that output is
+# never declared complete on the exit status alone.
+EXIT_STATUS_DRAIN_GRACE_SECONDS = 10.0
 APP_CONFIG_DIR = "vps-ssh-launcher"  # %APPDATA% subdirectory for local state
 EXIT_OK = 0
 EXIT_SSH_ERROR = 1

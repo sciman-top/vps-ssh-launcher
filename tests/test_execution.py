@@ -7,6 +7,7 @@ import io
 import threading
 import time
 import unittest
+from collections.abc import Iterator
 from contextlib import redirect_stdout
 from typing import Any, cast
 from unittest import mock
@@ -56,6 +57,128 @@ class ExecutionTests(unittest.TestCase):
         with mock.patch.object(execution.time, "sleep", side_effect=deliver):
             self.assertEqual(
                 execution.exec_remote(client, "true"), (0, "late output\n", "")
+            )
+
+    @staticmethod
+    def _exit_status_first_channel(first: bytes) -> FakeChannel:
+        """A Paramiko-shaped channel whose exit status is already in hand.
+
+        OpenSSH sends the exit status as soon as the remote process exits, so
+        it is ready from the first poll on; ``eof_received`` stays at
+        Paramiko's initial integer ``0`` until the tail of the stream and EOF
+        arrive.
+        """
+        channel = FakeChannel(stdout_chunks=[first])
+        channel.eof_received = 0  # type: ignore[attr-defined]
+        channel.exit_status_ready = lambda: True  # type: ignore[method-assign]
+        return channel
+
+    def test_exit_status_before_trailing_output_keeps_draining_until_eof(self) -> None:
+        channel = self._exit_status_first_channel(b"first\n")
+        waves = iter([[b"middle\n"], [b"tail\n"], []])
+
+        def deliver(_seconds: float) -> None:
+            wave = next(waves)
+            if wave:
+                channel._stdout_chunks.extend(wave)
+            else:
+                channel.eof_received = True  # type: ignore[attr-defined]
+
+        with mock.patch.object(execution.time, "sleep", side_effect=deliver):
+            self.assertEqual(
+                execution.exec_remote(FakeClient(channel), "true"),
+                (0, "first\nmiddle\ntail\n", ""),
+            )
+
+    def test_exit_status_grace_restarts_while_output_keeps_arriving(self) -> None:
+        channel = self._exit_status_first_channel(b"w1\n")
+        # One wave per fake second for longer than the grace period: every
+        # wave restarts the quiet timer, so the stream is never cut.
+        waves: Iterator[list[bytes]] = iter([[b"w2\n"]] * 12 + [[]])
+        clock = [0.0]
+
+        def deliver(_seconds: float) -> None:
+            clock[0] += 1.0
+            wave = next(waves)
+            if wave:
+                channel._stdout_chunks.extend(wave)
+            else:
+                channel.eof_received = True  # type: ignore[attr-defined]
+
+        with (
+            mock.patch.object(execution.time, "sleep", side_effect=deliver),
+            mock.patch.object(
+                execution.time, "monotonic", side_effect=lambda: clock[0]
+            ),
+            self.assertNoLogs("ssh_tool", level="WARNING"),
+        ):
+            self.assertEqual(
+                execution.exec_remote(FakeClient(channel), "true"),
+                (0, "w1\n" + "w2\n" * 12, ""),
+            )
+
+    def test_exit_status_without_eof_ends_after_bounded_grace_and_warns(self) -> None:
+        channel = self._exit_status_first_channel(b"done\n")
+        clock = [0.0]
+
+        def advance(_seconds: float) -> None:
+            clock[0] += 1.0
+
+        grace = contracts.EXIT_STATUS_DRAIN_GRACE_SECONDS
+        with (
+            mock.patch.object(execution.time, "sleep", side_effect=advance),
+            mock.patch.object(
+                execution.time, "monotonic", side_effect=lambda: clock[0]
+            ),
+            self.assertLogs("ssh_tool", level="WARNING") as captured,
+        ):
+            self.assertEqual(
+                execution.exec_remote(FakeClient(channel), "true"),
+                (0, "done\n", ""),
+            )
+        self.assertEqual(clock[0], grace)
+        self.assertTrue(any("reported no EOF" in line for line in captured.output))
+
+    def test_exit_status_grace_stays_inside_the_idle_timeout(self) -> None:
+        channel = self._exit_status_first_channel(b"done\n")
+        clock = [0.0]
+
+        def advance(_seconds: float) -> None:
+            clock[0] += 1.0
+
+        with (
+            mock.patch.object(execution.time, "sleep", side_effect=advance),
+            mock.patch.object(
+                execution.time, "monotonic", side_effect=lambda: clock[0]
+            ),
+            self.assertLogs("ssh_tool", level="WARNING") as captured,
+        ):
+            # Resolves as a complete stream with a warning at the idle bound,
+            # not as a misleading idle TimeoutError.
+            self.assertEqual(
+                execution.exec_remote(FakeClient(channel), "true", command_timeout=3),
+                (0, "done\n", ""),
+            )
+        self.assertEqual(clock[0], 3)
+        self.assertTrue(any("within 3s" in line for line in captured.output))
+
+    def test_trailing_stderr_after_exit_status_is_kept_too(self) -> None:
+        channel = self._exit_status_first_channel(b"out\n")
+        waves: Iterator[tuple[list[bytes], list[bytes]]] = iter(
+            [([], [b"err\n"]), ([], [])]
+        )
+
+        def deliver(_seconds: float) -> None:
+            out_wave, err_wave = next(waves)
+            channel._stdout_chunks.extend(out_wave)
+            channel._stderr_chunks.extend(err_wave)
+            if not out_wave and not err_wave:
+                channel.eof_received = True  # type: ignore[attr-defined]
+
+        with mock.patch.object(execution.time, "sleep", side_effect=deliver):
+            self.assertEqual(
+                execution.exec_remote(FakeClient(channel), "true"),
+                (0, "out\n", "err\n"),
             )
 
     def test_channel_protocol_errors_have_a_stable_failure_boundary(self) -> None:

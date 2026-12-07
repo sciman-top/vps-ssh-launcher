@@ -16,6 +16,7 @@ from .contracts import (
     CHANNEL_POLL_INTERVAL,
     CHANNEL_READ_BURST,
     EXIT_OK,
+    EXIT_STATUS_DRAIN_GRACE_SECONDS,
     MAX_REMOTE_EXIT_CODE,
     RemoteCommandClient,
 )
@@ -141,6 +142,25 @@ def _read_available_channel_data(
     return progressed
 
 
+def _channel_eof_state(channel: Any) -> tuple[bool, bool]:
+    """Return ``(eof_known, eof_received)`` for one SSH channel.
+
+    ``eof_known`` asks whether the channel exposes a real EOF flag at all;
+    ``eof_received`` asks whether EOF (or a close, which implies it) has been
+    seen. Paramiko keeps ``Channel.eof_received`` falsy but not a ``bool``
+    (the integer ``0``) until EOF arrives, so the two questions cannot be
+    collapsed into one truth test.
+    """
+    if getattr(channel, "closed", False):
+        return True, True
+    value = getattr(channel, "eof_received", None)
+    if callable(value):
+        value = value()
+    if value is None:
+        return False, False
+    return True, bool(value)
+
+
 def _drain_channel(
     channel: Any,
     *,
@@ -171,6 +191,14 @@ def _drain_channel(
         idle_deadline = now + command_timeout
     if command_hard_timeout > 0 and hard_deadline is None:
         hard_deadline = time.monotonic() + command_hard_timeout
+    # Once the exit status is in hand, a channel that exposes an EOF flag is
+    # given this long without further output before its stream is declared
+    # complete. It stays below the idle deadline so a server that never sends
+    # EOF resolves here, with a warning, instead of as a misleading timeout.
+    eof_grace = EXIT_STATUS_DRAIN_GRACE_SECONDS
+    if command_timeout > 0:
+        eof_grace = min(eof_grace, command_timeout)
+    exit_status_quiet_since: float | None = None
 
     while True:
         if hard_deadline is not None and time.monotonic() >= hard_deadline:
@@ -184,23 +212,19 @@ def _drain_channel(
         )
         if progressed and idle_deadline is not None:
             idle_deadline = time.monotonic() + command_timeout
+        if progressed:
+            exit_status_quiet_since = None
 
-        # SSH exit-status can precede EOF and the last output packets. The
-        # channel's EOF accessor is optional (Paramiko currently returns a
-        # boolean, while older doubles may omit it or use a method); after
-        # exit-status no buffered output may be discarded. Any transport
-        # exception becomes a controlled command failure.
+        # SSH exit-status can precede EOF and the last output packets: OpenSSH
+        # sends it as soon as the remote process exits, while most of a large
+        # stream may still be in flight. The channel's EOF flag is optional
+        # (compatibility doubles may omit it or expose a method); where it
+        # exists, exit status alone is never completion, because a false EOF
+        # flag at that instant only means the tail has not arrived yet. Any
+        # transport exception becomes a controlled command failure.
         try:
             exit_status_ready = channel.exit_status_ready()
-            eof_received_value = getattr(channel, "eof_received", None)
-            if callable(eof_received_value):
-                eof_received_value = eof_received_value()
-            eof_known = isinstance(eof_received_value, bool) or getattr(
-                channel, "closed", False
-            )
-            eof_received = bool(eof_received_value) or bool(
-                getattr(channel, "closed", False)
-            )
+            eof_known, eof_received = _channel_eof_state(channel)
             no_pending_output = (
                 not channel.recv_ready() and not channel.recv_stderr_ready()
             )
@@ -208,8 +232,23 @@ def _drain_channel(
             raise RuntimeError(
                 "SSH channel failed while checking its exit state."
             ) from exc
-        if exit_status_ready and no_pending_output and (not eof_known or eof_received):
-            break
+        if exit_status_ready and no_pending_output:
+            if eof_received or not eof_known:
+                break
+            now = time.monotonic()
+            if exit_status_quiet_since is None:
+                exit_status_quiet_since = now
+            elif now - exit_status_quiet_since >= eof_grace:
+                logger.warning(
+                    "Remote exit status arrived but the channel reported no EOF "
+                    "within %.0fs of its last output; treating the stream as "
+                    "complete. A server that does not send EOF causes this; "
+                    "otherwise the output above may be incomplete.",
+                    eof_grace,
+                )
+                break
+        else:
+            exit_status_quiet_since = None
 
         # Output EOF can arrive before SSH delivers its final exit-status
         # packet. Bound that transport wait without truncating any output.
