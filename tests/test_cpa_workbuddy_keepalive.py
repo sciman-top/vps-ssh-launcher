@@ -54,6 +54,7 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         refresh_exp_offset_days: float | None = 25.0,
         access_iat_offset_hours: float = 1.0,
         include_refresh: bool = True,
+        extra: dict[str, Any] | None = None,
     ) -> Path:
         auth_obj: dict[str, Any] = {"domain": "www.codebuddy.cn"}
         if access_exp_offset_days is not None:
@@ -75,6 +76,8 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             "auth": auth_obj,
             "account": {"nickname": "SECRET_NICKNAME", "uid": "SECRET_UID_123456"},
         }
+        if extra:
+            doc.update(extra)
         path = directory / name
         path.write_text(json.dumps(doc), encoding="utf-8")
         return path
@@ -473,6 +476,213 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(sleeps, [17.5])
 
+    def test_session_health_buckets_by_server_confirmed_state(self) -> None:
+        """A future JWT exp is not liveness: only server-side signals leave assumed_alive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_dir = Path(tmp)
+            self._write_auth(
+                auth_dir,
+                "workbuddy-aaaa1111-fresh.json",
+                access_exp_offset_days=20.0,
+                refresh_exp_offset_days=22.0,
+            )
+            # Due for refresh but never rejected: still only "assumed" alive.
+            self._write_auth(
+                auth_dir,
+                "workbuddy-bbbb2222-due.json",
+                access_exp_offset_days=20.0,
+                refresh_exp_offset_days=22.0,
+                access_iat_offset_hours=20.0,
+            )
+            self._write_auth(
+                auth_dir,
+                "workbuddy-cccc3333-dead.json",
+                note="Session dead (12153): re-login required",
+                access_exp_offset_days=20.0,
+            )
+            self._write_auth(
+                auth_dir,
+                "workbuddy-dddd4444-rtdead.json",
+                refresh_exp_offset_days=-0.5,
+            )
+            self._write_auth(
+                auth_dir,
+                "workbuddy-eeee5555-disabled.json",
+                disabled=True,
+                note="Session dead (12153): re-login required",
+            )
+            self._write_auth(
+                auth_dir,
+                "workbuddy-ffff6666-probe.json",
+                access_exp_offset_days=20.0,
+                refresh_exp_offset_days=22.0,
+                extra={"test_failed": True},
+            )
+            self._write_auth(
+                auth_dir,
+                "workbuddy-77777777-nort.json",
+                include_refresh=False,
+            )
+
+            items = self.mod.scan_workbuddy_auths(auth_dir, self.now, 7)
+            summary = self.mod.summarize_session_health(items)
+
+        self.assertEqual(summary["total"], 7)
+        self.assertEqual(summary["assumed_alive"], 2)
+        self.assertEqual(summary["probe_failed"], 1)
+        self.assertEqual(summary["needs_relogin"], 2)
+        self.assertEqual(summary["disabled"], 1)
+        self.assertEqual(summary["unusable"], 1)
+        self.assertEqual(
+            summary["relogin_ids"], ["workbuddy-cccc3333", "workbuddy-dddd4444"]
+        )
+        self.assertEqual(summary["probe_failed_ids"], ["workbuddy-ffff6666"])
+        self.assertEqual(
+            self.mod.format_session_health(summary),
+            "WORKBUDDY_SESSION_HEALTH total=7 assumed_alive=2 probe_failed=1 "
+            "needs_relogin=2 disabled=1 unusable=1 "
+            "relogin_ids=workbuddy-cccc3333,workbuddy-dddd4444 "
+            "probe_failed_ids=workbuddy-ffff6666",
+        )
+        self.assertEqual(
+            self.mod.format_session_health(self.mod.summarize_session_health([])),
+            "WORKBUDDY_SESSION_HEALTH total=0 assumed_alive=0 probe_failed=0 "
+            "needs_relogin=0 disabled=0 unusable=0 relogin_ids=- probe_failed_ids=-",
+        )
+
+    def test_run_emits_exactly_one_health_line_before_summary(self) -> None:
+        for apply, statuses, expected_rc in (
+            (False, None, 0),
+            (True, ["refreshed", "session-dead"], 1),
+        ):
+            with self.subTest(apply=apply), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write_auth(
+                    root,
+                    "workbuddy-00000001-a.json",
+                    access_exp_offset_days=20.0,
+                    refresh_exp_offset_days=22.0,
+                    access_iat_offset_hours=30.0,
+                )
+                self._write_auth(
+                    root,
+                    "workbuddy-00000002-b.json",
+                    access_exp_offset_days=20.0,
+                    refresh_exp_offset_days=22.0,
+                    access_iat_offset_hours=40.0,
+                )
+                key_file = root / "mgmt.key"
+                key_file.write_text(
+                    "SUPER_SECRET_MGMT_KEY_1234567890", encoding="utf-8"
+                )
+                if os.name != "nt":
+                    os.chmod(key_file, 0o600)
+
+                lines: list[str] = []
+
+                def fake_mgmt(
+                    base_url: str,
+                    key: str,
+                    method: str,
+                    path: str,
+                    body: dict[str, Any] | None,
+                    timeout: float,
+                    _statuses: list[str] | None = statuses,
+                ) -> tuple[int, Any]:
+                    if method == "GET":
+                        return 200, {
+                            "files": [
+                                {
+                                    "name": "workbuddy-00000001-a.json",
+                                    "auth_index": "idx-a",
+                                },
+                                {
+                                    "name": "workbuddy-00000002-b.json",
+                                    "auth_index": "idx-b",
+                                },
+                            ]
+                        }
+                    assert body is not None and _statuses is not None
+                    # Oldest-first ordering refreshes idx-b before idx-a.
+                    position = 0 if body["auth_index"] == "idx-b" else 1
+                    return 200, {
+                        "results": [
+                            {
+                                "auth_index": body["auth_index"],
+                                "status": _statuses[position],
+                            }
+                        ]
+                    }
+
+                rc = self.mod.run_keepalive(
+                    auth_dir=root,
+                    management_key_file=key_file,
+                    management_url="http://127.0.0.1:8317",
+                    lead_days=7,
+                    max_per_run=5,
+                    delay_seconds=0.0,
+                    timeout_seconds=10.0,
+                    apply=apply,
+                    now_ts=self.now,
+                    mgmt_request=fake_mgmt,
+                    sleep_fn=lambda _seconds: None,
+                    emit=lines.append,
+                )
+                self.assertEqual(rc, expected_rc)
+                health = [x for x in lines if x.startswith("WORKBUDDY_SESSION_HEALTH ")]
+                self.assertEqual(len(health), 1)
+                summary = [
+                    x for x in lines if x.startswith("WORKBUDDY_KEEPALIVE_RESULT ")
+                ]
+                self.assertEqual(len(summary), 1)
+                # The fake management layer writes no note, so the post-run
+                # rescan still reports both accounts as assumed alive.
+                self.assertIn("total=2 assumed_alive=2 ", health[0])
+                self.assertIn("needs_relogin=0 ", health[0])
+                self.assertLess(lines.index(health[0]), lines.index(summary[0]))
+                self.assertEqual(lines[-1], summary[0])
+                self.assertNotIn("SUPER_SECRET_MGMT_KEY_1234567890", "\n".join(lines))
+
+    def test_aliyun_guardrails_surfaces_relogin_and_keeps_helper_restart_free(
+        self,
+    ) -> None:
+        ps1 = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        # -Observe: a pending re-login is surfaced loudly but stays an observation.
+        self.assertIn("grep -E '^WORKBUDDY_SESSION_HEALTH '", ps1)
+        self.assertIn("WORKBUDDY_RELOGIN_REQUIRED count=", ps1)
+        self.assertIn('echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"', ps1)
+        self.assertIn('echo "ALIYUN_CPA_OBSERVE=DRIFT${WB_RELOGIN}"', ps1)
+
+        # -Apply -KeepaliveOnly is refused without -Apply and never restarts.
+        self.assertIn("[switch]$KeepaliveOnly,", ps1)
+        self.assertIn('throw "-KeepaliveOnly requires -Apply."', ps1)
+        self.assertIn("ALIYUN_GUARDRAILS_APPLIED keepalive_only=1 restart=none", ps1)
+        self.assertIn("/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \\", ps1)
+        self.assertIn("/etc/cron.d/cpa-workbuddy-keepalive-cn \\", ps1)
+        # The cron and logrotate files share a basename; backups must not clobber.
+        self.assertIn('cp -a "$f" "$BK/cron.d-$(basename "$f")"', ps1)
+        self.assertIn('cp -a "$f" "$BK/logrotate.d-$(basename "$f")"', ps1)
+        apply_start = ps1.index("$applyScript = @'")
+        bash_exit = ps1.index("keepalive_only=1 restart=none", apply_start)
+        self.assertLess(bash_exit, ps1.index("caddy reload", apply_start))
+        self.assertLess(bash_exit, ps1.index("up -d --force-recreate", apply_start))
+        self.assertLess(
+            bash_exit,
+            ps1.index("systemctl restart cpa-admission-cn.service", apply_start),
+        )
+        py_helper = ps1.index(
+            'write_verified(Path("/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py")'
+        )
+        py_exit = ps1.index("KEEPALIVE_ONLY_PROJECTION_APPLIED")
+        self.assertLess(py_helper, py_exit)
+        self.assertLess(
+            py_exit,
+            ps1.index('write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.py")'),
+        )
+        self.assertLess(py_exit, ps1.index('"CN_CONFIG_HARDENING_APPLIED"'))
+
     def test_keycloak_offline_session_keepalive_invariant_locked(self) -> None:
         """Prevent regression to expiry-only keepalive that triggers 12153."""
         self.assertGreater(self.mod.DEFAULT_MAX_AGE_HOURS, 0)
@@ -488,6 +698,222 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn("--delay-jitter-seconds 20", aliyun_guardrails)
         self.assertIn("keepalive_cron=DRIFT_OLD_SCHEDULE", aliyun_guardrails)
         self.assertIn("/etc/logrotate.d/cpa-workbuddy-keepalive-cn", aliyun_guardrails)
+        self.assertGreaterEqual(
+            aliyun_guardrails.count("--max-age-hours 16 --lead-days 7 --max-per-run 5"),
+            3,
+        )
+
+    def test_auth_time_does_not_trigger_forced_refresh_when_iat_absent(self) -> None:
+        header = (
+            base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode("ascii")
+        )
+        # Access token without iat, only stale auth_time from 10 days ago.
+        at_payload = (
+            base64.urlsafe_b64encode(
+                json.dumps(
+                    {
+                        "auth_time": int(self.now - 10 * 86400),
+                        "exp": int(self.now + 25 * 86400),
+                        "sid": "sid1234567890",
+                        "jti": "atjti1234567890",
+                    }
+                ).encode("utf-8")
+            )
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        # Refresh token carries a recent iat (2h ago).
+        rt_payload = (
+            base64.urlsafe_b64encode(
+                json.dumps(
+                    {
+                        "iat": int(self.now - 2 * 3600),
+                        "exp": int(self.now + 28 * 86400),
+                        "sid": "sid1234567890",
+                        "jti": "rtjti1234567890",
+                    }
+                ).encode("utf-8")
+            )
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "workbuddy-11112222-noiat.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "type": "workbuddy-provider",
+                        "disabled": False,
+                        "auth": {
+                            "accessToken": f"{header}.{at_payload}.sig",
+                            "refreshToken": f"{header}.{rt_payload}.sig",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            item = self.mod.assess_auth_file(
+                path, self.now, lead_seconds=7 * 86400, max_age_seconds=16 * 3600
+            )
+            self.assertEqual(item.decision, "skip")
+            self.assertEqual(item.reason, "fresh")
+            self.assertEqual(item.sid_prefix, "sid12345")
+            self.assertEqual(item.rt_fp, "rtjti1234567")
+            self.assertEqual(item.at_fp, "atjti1234567")
+
+    def test_rate_limit_429_aborts_remaining_accounts_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root, "workbuddy-00000001-a.json", access_exp_offset_days=1.0
+            )
+            self._write_auth(
+                root, "workbuddy-00000002-b.json", access_exp_offset_days=2.0
+            )
+            key_file = root / "mgmt.key"
+            key_file.write_text("SECRET_KEY_123", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(key_file, 0o600)
+
+            posts: list[Any] = []
+            lines: list[str] = []
+
+            def fake_mgmt(
+                base_url: str,
+                key: str,
+                method: str,
+                path: str,
+                body: dict[str, Any] | None,
+                timeout: float,
+            ) -> tuple[int, Any]:
+                if method == "GET":
+                    return 200, {
+                        "files": [
+                            {
+                                "name": "workbuddy-00000001-a.json",
+                                "auth_index": "idx-a",
+                            },
+                            {
+                                "name": "workbuddy-00000002-b.json",
+                                "auth_index": "idx-b",
+                            },
+                        ]
+                    }
+                posts.append(body)
+                return 200, {
+                    "results": [
+                        {
+                            "auth_index": "idx-a",
+                            "status": "failed",
+                            "detail": "refresh rejected (HTTP 429): Bearer secret.tok eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.sig",
+                        }
+                    ]
+                }
+
+            rc = self.mod.run_keepalive(
+                auth_dir=root,
+                management_key_file=key_file,
+                management_url="http://127.0.0.1:8317",
+                lead_days=7,
+                max_per_run=5,
+                delay_seconds=0.0,
+                timeout_seconds=10.0,
+                apply=True,
+                now_ts=self.now,
+                mgmt_request=fake_mgmt,
+                sleep_fn=lambda _: None,
+                emit=lines.append,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(posts, [{"auth_index": "idx-a"}])
+            joined = "\n".join(lines)
+            self.assertIn("status=rate_limited_abort", joined)
+            self.assertIn("aborted=1", joined)
+            self.assertIn("deferred=1", joined)
+            self.assertNotIn("secret.tok", joined)
+            self.assertNotIn("eyJhbGciOiJSUzI1NiJ9", joined)
+
+    def test_pre_refresh_disk_change_skips_duplicate_refresh_and_post_rotation_logged(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_a = self._write_auth(
+                root, "workbuddy-00000001-a.json", access_exp_offset_days=1.0
+            )
+            p_b = self._write_auth(
+                root, "workbuddy-00000002-b.json", access_exp_offset_days=2.0
+            )
+            key_file = root / "mgmt.key"
+            key_file.write_text("SECRET_KEY_123", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(key_file, 0o600)
+
+            posts: list[Any] = []
+            lines: list[str] = []
+
+            def fake_mgmt(
+                base_url: str,
+                key: str,
+                method: str,
+                path: str,
+                body: dict[str, Any] | None,
+                timeout: float,
+            ) -> tuple[int, Any]:
+                if method == "GET":
+                    return 200, {
+                        "files": [
+                            {
+                                "name": "workbuddy-00000001-a.json",
+                                "auth_index": "idx-a",
+                            },
+                            {
+                                "name": "workbuddy-00000002-b.json",
+                                "auth_index": "idx-b",
+                            },
+                        ]
+                    }
+                posts.append(body)
+                # Simulate plugin rotating p_a on disk, and host concurrently
+                # rotating p_b before p_b's turn arrives.
+                self._write_auth(
+                    root,
+                    p_a.name,
+                    access_exp_offset_days=28.0,
+                    refresh_exp_offset_days=30.0,
+                    access_iat_offset_hours=0.0,
+                )
+                self._write_auth(
+                    root,
+                    p_b.name,
+                    access_exp_offset_days=28.0,
+                    refresh_exp_offset_days=30.0,
+                    access_iat_offset_hours=0.0,
+                )
+                return 200, {
+                    "results": [{"auth_index": "idx-a", "status": "refreshed"}]
+                }
+
+            rc = self.mod.run_keepalive(
+                auth_dir=root,
+                management_key_file=key_file,
+                management_url="http://127.0.0.1:8317",
+                lead_days=7,
+                max_per_run=5,
+                delay_seconds=0.0,
+                timeout_seconds=10.0,
+                apply=True,
+                now_ts=self.now,
+                mgmt_request=fake_mgmt,
+                sleep_fn=lambda _: None,
+                emit=lines.append,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(posts, [{"auth_index": "idx-a"}])
+            joined = "\n".join(lines)
+            self.assertIn("rt_rotated=yes at_rotated=yes", joined)
+            self.assertIn("reason=changed_since_scan", joined)
+            self.assertIn("refreshed=1 failed=0 deferred=0 skipped=1", joined)
 
 
 if __name__ == "__main__":

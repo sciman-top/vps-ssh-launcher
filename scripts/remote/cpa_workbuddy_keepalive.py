@@ -1,21 +1,31 @@
 #!/usr/bin/env python3
-"""Periodic, staggered WorkBuddy CN OAuth token keepalive.
+"""Periodic, staggered WorkBuddy CN OAuth token keepalive and session-health report.
 
 Keeps ``plugins.configs.workbuddy-provider.token_keepalive`` disabled (avoiding
-the plugin's 6x/day full-pool concurrent sweeps and dead-session retries) while
-preventing Keycloak offline-session idle timeouts (12153) and 28/30-day
-access-token expirations by refreshing active CN accounts whenever their
-accessToken age reaches ``--max-age-hours`` (default 12h) or accessToken expiry
-is within ``--lead-days``.
+the plugin's 6x/day full-pool concurrent sweeps and dead-session retries) and
+renews active CN accounts whenever their accessToken age reaches
+``--max-age-hours`` (default 16h) or accessToken expiry is within ``--lead-days``.
+
+What a refresh can and cannot do: it renews the 28-day accessToken and is the
+only server-confirmed liveness probe. A future JWT ``exp`` proves nothing —
+upstream periodically revokes CN offline sessions in bulk (12153 "Offline user
+session not found" / "invalid_grant: refresh token revoked") regardless of
+refresh cadence, host or IP (2026-12-07 fingerprint reconciliation: none of the
+revoked sessions had ever been rotated by any CPA instance). A revoked session
+is recoverable only by the account owner re-logging in, so every run also emits
+``WORKBUDDY_SESSION_HEALTH`` to make the pending re-login visible instead of
+letting the pool shrink silently behind unexpired tokens.
 
 Safety invariants:
 - Read-only by default (dry-run); ``--apply`` is required for network calls.
 - Serializes on the fleet lock ``/run/vps-ssh-launcher-maintenance.lock``
-  (non-blocking: exits 75 when busy).
+  (bounded wait, exits 75 when busy).
 - Loopback-only management endpoint; reads ``/root/.cpa-management-key`` (0600,
   non-symlink) into memory without logging secrets, tokens, nicknames, or UIDs.
-- Single-shot per due account with inter-account delay, bounded per-run cap,
-  and zero automatic retries (fail-closed on error or 12153 session-dead).
+- Single-shot per due account with jittered inter-account delay, pre-refresh
+  on-disk change check (skips if rotated during wait), post-refresh fingerprint
+  verification, immediate batch abort on 429/rate-limit, and zero automatic
+  retries (fail-closed on error or 12153 session-dead).
 """
 
 from __future__ import annotations
@@ -23,8 +33,10 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import time
@@ -51,6 +63,15 @@ EXIT_LOCK_BUSY = 75
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _DEAD_SESSION_MARKERS = ("session dead", "12153")
+_RATE_LIMIT_MARKERS = (
+    "429",
+    "too many requests",
+    "rate limit",
+    "rate-limited",
+    "rate_limit",
+)
+_JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_BEARER_PATTERN = re.compile(r"(?i)bearer\s+\S+")
 
 
 @dataclass(frozen=True)
@@ -64,6 +85,24 @@ class AccountAssessment:
     remaining_seconds: int | None = None
     access_iat: float | None = None
     age_seconds: int | None = None
+    probe_failed: bool = False
+    sid_prefix: str = "na"
+    at_fp: str = "na"
+    rt_fp: str = "na"
+
+
+# Reasons whose credential cannot serve or renew and only a re-login fixes.
+_RELOGIN_REASONS = frozenset({"session_dead_marked", "refresh_token_expired"})
+# Reasons whose file is structurally unusable (no token / no expiry to schedule).
+_UNUSABLE_REASONS = frozenset(
+    {
+        "invalid_json",
+        "non_workbuddy_cn_file",
+        "missing_auth_section",
+        "missing_refresh_token",
+        "unknown_access_expiry",
+    }
+)
 
 
 def _utc_iso(ts: float | None) -> str:
@@ -124,14 +163,64 @@ def jwt_exp_timestamp(token: Any) -> float | None:
 
 
 def jwt_iat_timestamp(token: Any) -> float | None:
-    """Decode only the unverified JWT ``iat`` (or ``auth_time``) numeric claim."""
+    """Decode only the unverified JWT ``iat`` numeric claim.
+
+    Never falls back to ``auth_time``: ``auth_time`` records initial login and
+    does not advance on token refresh, so using it as refresh age would cause
+    every scheduled run to force-refresh once ``auth_time`` exceeds max age.
+    """
     claims = _decode_jwt_claims(token)
     if claims is None:
         return None
-    iat = _parse_timestamp(claims.get("iat"))
-    if iat is not None:
-        return iat
-    return _parse_timestamp(claims.get("auth_time"))
+    return _parse_timestamp(claims.get("iat"))
+
+
+def _token_fingerprint(token: Any) -> str:
+    """Return a non-secret 12-char correlation fingerprint (JWT jti or sha256)."""
+    claims = _decode_jwt_claims(token)
+    if claims is not None:
+        jti = claims.get("jti")
+        if isinstance(jti, str) and jti.strip():
+            return jti.strip()[:12]
+    if isinstance(token, str) and token.strip():
+        digest = hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+        return f"h{digest[:11]}"
+    return "na"
+
+
+def _session_id_prefix(token: Any) -> str:
+    """Return an 8-char redacted Keycloak session ID prefix from JWT ``sid``."""
+    claims = _decode_jwt_claims(token)
+    if claims is None:
+        return "na"
+    sid = claims.get("sid")
+    if isinstance(sid, str) and sid.strip():
+        return sid.strip()[:8]
+    return "na"
+
+
+def _redact_detail(detail: Any, limit: int = 96) -> str:
+    """Sanitize plugin detail text for logs without leaking JWTs or Bearer creds."""
+    if not isinstance(detail, str):
+        return ""
+    text = _JWT_PATTERN.sub("<jwt>", detail)
+    text = _BEARER_PATTERN.sub("Bearer <redacted>", text)
+    text = " ".join(text.split())
+    text = "".join(ch for ch in text if 32 <= ord(ch) <= 126)
+    if len(text) > limit:
+        return text[: limit - 3] + "..."
+    return text
+
+
+def _is_rate_limited(http_code: int, row_status: str, detail: str) -> bool:
+    """Detect upstream 429/rate-limit signals so the batch aborts fail-closed."""
+    if http_code == 429:
+        return True
+    lowered_status = row_status.strip().lower()
+    if lowered_status in {"rate-limited", "rate_limited", "throttled"}:
+        return True
+    lowered_detail = detail.lower()
+    return any(marker in lowered_detail for marker in _RATE_LIMIT_MARKERS)
 
 
 def assess_auth_file(
@@ -152,19 +241,61 @@ def assess_auth_file(
         return AccountAssessment(name, short_id, "skip", "invalid_json")
     if not isinstance(doc, dict):
         return AccountAssessment(name, short_id, "skip", "invalid_json")
+    # Top-level flag written by the plugin's scheduled active ping: the account
+    # is latched out of scheduling until a later ping succeeds.
+    probe_failed = doc.get("test_failed") is True
+    auth = doc.get("auth")
+    refresh_token = (
+        auth.get("refreshToken") or auth.get("refresh_token")
+        if isinstance(auth, dict)
+        else None
+    )
+    access_token = (
+        auth.get("accessToken") or auth.get("access_token")
+        if isinstance(auth, dict)
+        else None
+    )
+    sid_prefix = _session_id_prefix(refresh_token)
+    if sid_prefix == "na":
+        sid_prefix = _session_id_prefix(access_token)
+    rt_fp = _token_fingerprint(refresh_token)
+    at_fp = _token_fingerprint(access_token)
+
     if doc.get("disabled") is True:
-        return AccountAssessment(name, short_id, "skip", "disabled")
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "disabled",
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+            rt_fp=rt_fp,
+        )
     note = str(doc.get("note") or "").lower()
     if any(marker in note for marker in _DEAD_SESSION_MARKERS):
-        return AccountAssessment(name, short_id, "skip", "session_dead_marked")
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "session_dead_marked",
+            probe_failed=probe_failed,
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+            rt_fp=rt_fp,
+        )
 
-    auth = doc.get("auth")
     if not isinstance(auth, dict):
         return AccountAssessment(name, short_id, "skip", "missing_auth_section")
 
-    refresh_token = auth.get("refreshToken") or auth.get("refresh_token")
     if not isinstance(refresh_token, str) or not refresh_token.strip():
-        return AccountAssessment(name, short_id, "skip", "missing_refresh_token")
+        return AccountAssessment(
+            name,
+            short_id,
+            "skip",
+            "missing_refresh_token",
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+        )
 
     refresh_exp = jwt_exp_timestamp(refresh_token)
     if refresh_exp is not None and refresh_exp <= now_ts:
@@ -174,9 +305,11 @@ def assess_auth_file(
             "skip",
             "refresh_token_expired",
             refresh_exp=refresh_exp,
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+            rt_fp=rt_fp,
         )
 
-    access_token = auth.get("accessToken") or auth.get("access_token")
     access_exp = jwt_exp_timestamp(access_token)
     if access_exp is None:
         access_exp = _parse_timestamp(auth.get("expiresAt") or auth.get("expires_at"))
@@ -187,9 +320,19 @@ def assess_auth_file(
             "skip",
             "unknown_access_expiry",
             refresh_exp=refresh_exp,
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+            rt_fp=rt_fp,
         )
 
     access_iat = jwt_iat_timestamp(access_token)
+    if access_iat is None:
+        access_iat = jwt_iat_timestamp(refresh_token)
+    if access_iat is None:
+        try:
+            access_iat = path.stat().st_mtime
+        except OSError:
+            access_iat = None
     age_seconds = max(0, int(now_ts - access_iat)) if access_iat is not None else None
     remaining = int(access_exp - now_ts)
     if remaining <= 0:
@@ -213,6 +356,10 @@ def assess_auth_file(
             remaining_seconds=remaining,
             access_iat=access_iat,
             age_seconds=age_seconds,
+            probe_failed=probe_failed,
+            sid_prefix=sid_prefix,
+            at_fp=at_fp,
+            rt_fp=rt_fp,
         )
 
     return AccountAssessment(
@@ -225,6 +372,63 @@ def assess_auth_file(
         remaining_seconds=remaining,
         access_iat=access_iat,
         age_seconds=age_seconds,
+        probe_failed=probe_failed,
+        sid_prefix=sid_prefix,
+        at_fp=at_fp,
+        rt_fp=rt_fp,
+    )
+
+
+def summarize_session_health(
+    assessments: list[AccountAssessment],
+) -> dict[str, Any]:
+    """Bucket accounts by server-confirmed session state.
+
+    ``assumed_alive`` deliberately avoids the word "alive": it only means no
+    server-side rejection has been observed yet, because a JWT ``exp`` in the
+    future is not evidence that the offline session still exists.
+    """
+    buckets: dict[str, list[str]] = {
+        "assumed_alive": [],
+        "probe_failed": [],
+        "needs_relogin": [],
+        "disabled": [],
+        "unusable": [],
+    }
+    for item in assessments:
+        if item.reason == "disabled":
+            buckets["disabled"].append(item.short_id)
+        elif item.reason in _RELOGIN_REASONS:
+            buckets["needs_relogin"].append(item.short_id)
+        elif item.reason in _UNUSABLE_REASONS:
+            buckets["unusable"].append(item.short_id)
+        elif item.probe_failed:
+            buckets["probe_failed"].append(item.short_id)
+        else:
+            buckets["assumed_alive"].append(item.short_id)
+    return {
+        "total": len(assessments),
+        **{key: len(ids) for key, ids in buckets.items()},
+        "relogin_ids": buckets["needs_relogin"],
+        "probe_failed_ids": buckets["probe_failed"],
+    }
+
+
+def format_session_health(summary: dict[str, Any]) -> str:
+    """Render one machine-readable health line; ids are file-name prefixes only."""
+
+    def _ids(key: str) -> str:
+        return ",".join(summary[key]) if summary[key] else "-"
+
+    return (
+        f"WORKBUDDY_SESSION_HEALTH total={summary['total']} "
+        f"assumed_alive={summary['assumed_alive']} "
+        f"probe_failed={summary['probe_failed']} "
+        f"needs_relogin={summary['needs_relogin']} "
+        f"disabled={summary['disabled']} "
+        f"unusable={summary['unusable']} "
+        f"relogin_ids={_ids('relogin_ids')} "
+        f"probe_failed_ids={_ids('probe_failed_ids')}"
     )
 
 
@@ -391,6 +595,8 @@ def run_keepalive(
 ) -> int:
     current_ts = time.time() if now_ts is None else now_ts
     mode = "apply" if apply else "dry-run"
+    lead_seconds = max(0, lead_days) * 86400
+    max_age_seconds = max(0, int(max_age_hours * 3600))
     assessments = scan_workbuddy_auths(
         auth_dir, current_ts, lead_days, max_age_hours=max_age_hours
     )
@@ -416,14 +622,22 @@ def run_keepalive(
         emit(
             f"ACCOUNT id={item.short_id} decision={item.decision} "
             f"reason={item.reason} age={age_hours} remaining={rem_days} "
+            f"sid={item.sid_prefix} rt={item.rt_fp} at={item.at_fp} "
             f"access_exp={_utc_iso(item.access_exp)} "
             f"refresh_exp={_utc_iso(item.refresh_exp)}"
         )
 
+    def _emit_health(items: list[AccountAssessment]) -> None:
+        # Exactly one health line per run, immediately before the summary line,
+        # so log consumers can always take the last occurrence.
+        emit(format_session_health(summarize_session_health(items)))
+
     if not selected:
+        _emit_health(assessments)
         emit("WORKBUDDY_KEEPALIVE_RESULT status=noop refreshed=0 failed=0")
         return 0
     if not apply:
+        _emit_health(assessments)
         emit(
             f"WORKBUDDY_KEEPALIVE_RESULT status=dry_run_due due={len(selected)} "
             f"deferred={len(deferred)}"
@@ -436,6 +650,7 @@ def run_keepalive(
         validated_url, key, "GET", "/v0/management/auth-files", None, timeout_seconds
     )
     if list_status != 200 or not isinstance(list_body, (dict, list)):
+        _emit_health(assessments)
         emit(f"WORKBUDDY_KEEPALIVE_ERROR stage=auth_files http={list_status}")
         return 1
 
@@ -455,6 +670,9 @@ def run_keepalive(
 
     refreshed = 0
     failed = 0
+    skipped_changed = 0
+    aborted = 0
+    rate_limited = False
     for idx, item in enumerate(selected):
         if idx > 0 and (delay_seconds > 0 or delay_jitter_seconds > 0):
             extra = (
@@ -465,10 +683,30 @@ def run_keepalive(
             step_delay = max(0.0, delay_seconds) + extra
             if step_delay > 0:
                 sleep_fn(step_delay)
+
+        # Re-read the auth file immediately before sending refresh: if the host
+        # or an operator already rotated/disabled/marked-dead this credential
+        # while we waited, never replay an older refresh token.
+        live_ts = time.time() if now_ts is None else now_ts
+        live = assess_auth_file(
+            auth_dir / item.filename, live_ts, lead_seconds, max_age_seconds
+        )
+        if live.decision != "due" or live.rt_fp != item.rt_fp:
+            skipped_changed += 1
+            emit(
+                f"REFRESH id={item.short_id} status=skipped reason=changed_since_scan "
+                f"live_reason={live.reason} sid={live.sid_prefix} "
+                f"rt_before={item.rt_fp} rt_live={live.rt_fp}"
+            )
+            continue
+
         auth_index = index_by_name.get(item.filename)
         if not auth_index:
             failed += 1
-            emit(f"REFRESH id={item.short_id} status=failed reason=missing_auth_index")
+            emit(
+                f"REFRESH id={item.short_id} status=failed reason=missing_auth_index "
+                f"sid={item.sid_prefix} rt={item.rt_fp}"
+            )
             continue
         code, resp = mgmt_request(
             validated_url,
@@ -479,23 +717,70 @@ def run_keepalive(
             timeout_seconds,
         )
         row_status = "unknown"
+        row_detail = ""
         if code == 200 and isinstance(resp, dict):
             rows = resp.get("results")
             if isinstance(rows, list) and rows and isinstance(rows[0], dict):
                 row_status = str(rows[0].get("status") or "unknown")
+                row_detail = _redact_detail(rows[0].get("detail"))
+            elif "error" in resp:
+                row_detail = _redact_detail(resp.get("error"))
+        elif isinstance(resp, dict) and "detail" in resp:
+            row_detail = _redact_detail(resp.get("detail"))
+
         if code == 200 and row_status == "refreshed":
             refreshed += 1
-            emit(f"REFRESH id={item.short_id} http={code} status=refreshed")
+            after = assess_auth_file(
+                auth_dir / item.filename, live_ts, lead_seconds, max_age_seconds
+            )
+            rt_rotated = (
+                "yes" if (after.rt_fp != "na" and after.rt_fp != item.rt_fp) else "no"
+            )
+            at_rotated = (
+                "yes" if (after.at_fp != "na" and after.at_fp != item.at_fp) else "no"
+            )
+            emit(
+                f"REFRESH id={item.short_id} http={code} status=refreshed "
+                f"sid={item.sid_prefix} rt_before={item.rt_fp} rt_after={after.rt_fp} "
+                f"rt_rotated={rt_rotated} at_rotated={at_rotated}"
+            )
+        elif _is_rate_limited(code, row_status, row_detail):
+            failed += 1
+            rate_limited = True
+            aborted = len(selected) - idx - 1
+            detail_part = f" detail={row_detail}" if row_detail else ""
+            emit(
+                f"REFRESH id={item.short_id} http={code} status=rate_limited_abort "
+                f"sid={item.sid_prefix} rt={item.rt_fp} aborted={aborted} "
+                f"retry=none{detail_part}"
+            )
+            break
         else:
             failed += 1
+            detail_part = f" detail={row_detail}" if row_detail else ""
             emit(
-                f"REFRESH id={item.short_id} http={code} status={row_status} retry=none"
+                f"REFRESH id={item.short_id} http={code} status={row_status} "
+                f"sid={item.sid_prefix} rt={item.rt_fp} retry=none{detail_part}"
             )
 
-    overall = "ok" if failed == 0 else "partial_or_failed"
+    if rate_limited:
+        overall = "rate_limited_abort"
+    elif failed == 0:
+        overall = "ok"
+    else:
+        overall = "partial_or_failed"
+    # A session-dead answer or concurrent rotation changes disk state, so rescan
+    # when any account failed or was skipped due to mid-run change.
+    final_assessments = assessments
+    if failed or skipped_changed:
+        final_assessments = scan_workbuddy_auths(
+            auth_dir, current_ts, lead_days, max_age_hours=max_age_hours
+        )
+    _emit_health(final_assessments)
     emit(
         f"WORKBUDDY_KEEPALIVE_RESULT status={overall} "
-        f"refreshed={refreshed} failed={failed} deferred={len(deferred)}"
+        f"refreshed={refreshed} failed={failed} deferred={len(deferred) + aborted} "
+        f"skipped={skipped_changed}"
     )
     return 0 if failed == 0 else 1
 

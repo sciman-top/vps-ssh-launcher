@@ -36,3 +36,34 @@
 - **`cpa_workbuddy_keepalive.py`**：`_acquire_fleet_lock` 由直接失败改为有界短等（默认 `60s`、每 `5s` 重试）；新增 `--delay-jitter-seconds`（默认 `20.0`），账号间随机延迟 `10s–30s`；默认 `--max-age-hours` 调为 `16`。
 - **Aliyun 调度与轮转**：cron 改为每 8 小时分批错峰（`20 2,10,18 * * *`、`--max-age-hours 16 --max-per-run 5 --delay-seconds 10 --delay-jitter-seconds 20 --jitter-seconds 900`），并配置 `/etc/logrotate.d/cpa-workbuddy-keepalive-cn`。
 - **门禁与实机复验**：`scripts/run_gates.ps1 -RunParallel` 退出码 `0`（`2007 passed, 32 skipped, 933 subtests passed`）；Aliyun `-Apply`（备份 `/root/cpa-aliyun-guardrails-backup-20261207T122727.731370329Z`，`cpa-workbuddy-keepalive.py` `45052731165d`）与 `-Observe` 均通过（`keepalive_cron=PRESENT`、`keepalive_logrotate=PRESENT`、`ALIYUN_CPA_OBSERVE=OK`）。
+
+## 二次深挖根因与双层彻底加固（13:06Z–13:29Z）
+
+### 新增根因核实（实机 + 上游源码 + 社区对照）
+
+1. **插件无单飞刷新与跨 watcher 窗口 RT 重放**：`workbuddy-provider v1.0.2` 的 `keepalive.go:refreshOneAuth` 与 `oauth.go:handleRefreshAuth` 均无按账号 UID 的 single-flight 互斥与近期轮换缓存；外置保活写盘后、CPA 宿主异步 file watcher 重载前的窗口内，若宿主携旧 RT 触发 `MethodAuthRefresh` 或并发刷新命中同账号，一次性 RT 重放会直接触发 `12153` 整会话吊销（对照社区 `workbuddy2api-panel#215`、`wokbuddy-demon#184`、`workbuddy-manager#515`）。
+2. **插件三路径协议指纹偏离官方客户端**：`refreshCall` 明文发送 `X-Auth-Refresh-Source: workbuddy-provider`（暴露第三方插件 ID）且缺失 `X-User-Id`/`X-Domain`/`X-Product`/`X-IDE-*`/设备头；`billingHeaders`（每小时 credits sweep / 每 4 小时 checkin）未调 `commonHeaders`（退化为 Go 默认 UA、缺设备头，对照 `workbuddy-manager#514`）；`backendHeaders`（chat）同样缺账号级稳定 `X-Machine-ID`/`X-Session-ID`。
+3. **外置保活细节缺口与平台批次吊销边界**：原脚本缺 `429` 本轮熔断（防 `workbuddy-manager#489` 式 429 级联）、`jwt_iat_timestamp` 回退静态 `auth_time`（缺 `iat` 时会退化为每 8h 永续强刷）、缺刷新前磁盘变化复核与脱敏 `sid`/`rt_jti`/`at_jti` 留痕；同时结合 [2026-12-07 根因复核台账](20261207-workbuddy-cn-session-revocation-root-cause.md) 与社区 `workbuddy-manager#516`，除本地可控诱因外，上游仍会周期性批量吊销 CN 离线会话（与出口 IP、刷新频次无关），客户端无法阻止，必须通过 `WORKBUDDY_SESSION_HEALTH` 显性暴露重登需求并严守单方持证。
+
+### 改动、构建与实机投影
+
+- **Layer 1（本仓保活与护栏加固）**：
+  - `scripts/remote/cpa_workbuddy_keepalive.py`：保留 `WORKBUDDY_SESSION_HEALTH` 汇总，新增 `429`/限流即刻熔断本轮（`rate_limited_abort`）、去除 `auth_time` 回退改为 `access_iat -> refresh_iat -> mtime`、刷新前重读磁盘防重放（`changed_since_scan`）、刷新前后脱敏 `sid`/`rt_jti`/`at_jti` 审计留痕与 `rt_rotated` 核验。
+  - `scripts/cpa_aliyun_guardrails.ps1` & `scripts/cpa_workbuddy_keepalive_cron.ps1` & `tests/test_cpa_workbuddy_keepalive.py`：`-Observe` 与 `-Apply` 显式传入 `--max-age-hours 16 --lead-days 7 --max-per-run 5`，同步 BWG cron 模板默认值与 `--delay-jitter-seconds`，新增 3 组回归测试。
+  - **本仓全量门禁**：`scripts/run_gates.ps1 -RunParallel` 退出码 `0`（`2018 passed, 32 skipped, 935 subtests passed`；`CATALOG_CHECK=PASS`、`bandit`/`ruff`/`mypy` 172 files 全绿）。
+  - **Aliyun 无重启投影（`-Apply -KeepaliveOnly`）**：备份 `/root/cpa-aliyun-guardrails-backup-20261207T132042.128224444Z`，`cpa-workbuddy-keepalive.py` SHA `ebbc97940f65` 校验一致，`ALIYUN_GUARDRAILS_APPLIED keepalive_only=1 restart=none`。
+- **Layer 2（插件 `workbuddy-provider` `1.0.2-hardened` 修复与上游 PR）**：
+  - Fork 分支 `sciman-top/cpa-workbuddy-plugin@fix/workbuddy-session-hardening`（commit `d535d5c`）实现按账号 UID 单飞 + 近期轮换缓存 + 磁盘预读/12153 采纳兜底、三路径统一 `X-Machine-ID`/`X-Session-ID` 与真实客户端头、移除 `workbuddy-provider` 刷新头泄漏、独立区分 HTTP 429 与非 5xx `12153`；已向上游提交 PR `luode0320/cpa-workbuddy-plugin#5`。
+  - 隔离 Linux `amd64` 构建（GitHub Actions `ubuntu-24.04` + `go1.26.0` 官方 `build.yml`，run `47829041412`，`Test (workbuddy)` 全绿）：zip SHA-256 `acd8b0c287d40edba688f4e67730a265a637079a5064af9e6acc3b6b7874b807`，`workbuddy-provider.so`（8,543,680 bytes）SHA-256 `e57b87ea3d2cad3101813df28e2ed819c080186bce49d3b1b5571be739800225`。
+  - **Aliyun 原子换装**：备份旧 `1.0.2` `.so`（SHA `e01843c7...`）至 `/opt/cliproxyapi-cn/backups/20261207T132701.358271021Z-plugin-102-to-102hardened/workbuddy-provider.so`；重建 `cli-proxy-api-cn` 后日志读回 `plugin registered plugin_id=workbuddy-provider plugin_name=workbuddy-provider version=1.0.2-hardened`，5/5 账号 `models: dynamic discovery ok: 18 models`。
+
+### 实机复验与回滚入口
+
+- **Aliyun `-Observe`**：`ALIYUN_CPA_OBSERVE=OK`（4 项 hash `MATCH`、`config_hardening=OK`、`models_count=9`、`keepalive_cron=PRESENT`、`workbuddy_session_health=assumed_alive:5 probe_failed:0 needs_relogin:0`）。
+- **三路径单发受控验收（零重试）**：
+  - Chat（`backendHeaders` + 设备头）：`deepseek-v4.1-flash` → `HTTP 200`、`0.97s`、`content='PONG'`。
+  - Billing（`billingHeaders` + 客户端/设备头）：`workbuddy-297fa82d` → `HTTP 200`、`0.60s`、`has_credits=True`。
+  - Refresh（`refreshHeaders` + 单飞）：`workbuddy-297fa82d` → `HTTP 200`、`0.22s`、`status=refreshed`、`rt_before=fd997296-60a` → `rt_after=656b4c18-4dd`（`rt_rotated=True`、`at_rotated=True`）。
+- **回滚入口**：
+  - 插件回退：自 `/opt/cliproxyapi-cn/backups/20261207T132701.358271021Z-plugin-102-to-102hardened/workbuddy-provider.so` 原子拷回 `/opt/cliproxyapi-cn/plugins/workbuddy-provider.so` 并执行 `docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never`。
+  - 保活脚本回退：自 `/root/cpa-aliyun-guardrails-backup-20261207T132042.128224444Z` 还原 `/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py` 与 cron，本地代码以 Git 回退对应提交。
