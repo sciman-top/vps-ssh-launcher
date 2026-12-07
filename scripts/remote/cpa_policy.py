@@ -411,10 +411,12 @@ EXPECTED_CODEX = {
     # cooling the model for the upstream's ~5 minute retry-after. The hold covers handshake
     # frames only, so it is not the bootstrap-buffering that was disabled above. A spent
     # budget reports the same overload, so admission's cooldown mirror is unchanged.
-    # Declared off here: the binary ships with the key off, and enabling it is a separate,
-    # deliberate guardrails -Apply that flips this expectation in the same commit.
+    # Enabled on 2026-12-07 with the user's authorisation: 72h of journal showed 33% of
+    # subscription-GPT attempts refused per request with no safe window in the day, and the
+    # retry is bounded (two resends, 2s then 4s) and never replays after output. Changing
+    # `enabled` is a reviewed guardrails change made in the same commit as its expectation.
     "overload-retry": {
-        "enabled": False,
+        "enabled": True,
         "max-attempts": 2,
         "initial-delay": "2s",
     },

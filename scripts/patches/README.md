@@ -28,8 +28,9 @@ blob 索引随基底移动。
 - 新键须在 `internal/config/config_v8.go` 按叶子登记（`walk` 只映射叶子字段），否则
   `upstream.codex.overload-retry` 会被静默丢弃；`TestCodexOverloadRetryYAMLRoundTrip`
   钉住这一点。
-- 策略层 `EXPECTED_CODEX["overload-retry"]` 声明为关闭；开启是一次单独的、需要评审的
-  护栏变更，须在同一提交里翻转该期望值。
+- 策略层 `EXPECTED_CODEX["overload-retry"]` 是该键的唯一真源（enabled / max-attempts /
+  initial-delay）。2026-12-07 经用户授权开启：二进制先以关闭态换芯并过 doctor，再翻转
+  此期望值并经护栏 `-Apply` 生效。调整预算须在同一提交里改策略、apply 写入值与对应测试。
 
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
 

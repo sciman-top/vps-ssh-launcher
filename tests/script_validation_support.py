@@ -448,7 +448,7 @@ class ScriptValidationMixin:
                         "stream-bootstrap-buffering": False,
                         "stream-bootstrap-timeout": "0",
                         "overload-retry": {
-                            "enabled": False,
+                            "enabled": True,
                             "max-attempts": 2,
                             "initial-delay": "2s",
                         },

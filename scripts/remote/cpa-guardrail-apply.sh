@@ -1531,10 +1531,10 @@ config_after.setdefault("upstream", {}).setdefault("codex", {}).update({
     # does not black out the rest of the credential. Capacity blast-radius only.
     "model-level-cooling": True,
     # Handshake overload retry (fork overlay, CodexConfig.OverloadRetry; upstream
-    # default false). Off until the flip is authorised; see EXPECTED_CODEX for the
-    # semantics. Written explicitly so doctor can tell "off by policy" from "absent".
+    # default false). Enabled 2026-12-07; see EXPECTED_CODEX for the semantics.
+    # Written explicitly so doctor can tell "on by policy" from "absent".
     "overload-retry": {
-        "enabled": False,
+        "enabled": True,
         "max-attempts": 2,
         "initial-delay": "2s",
     },

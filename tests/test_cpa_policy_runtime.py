@@ -443,22 +443,22 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn('requests_streaming_after["bootstrap-retries"] = 0', apply_source)
 
-    def test_codex_handshake_overload_retry_is_declared_off_until_a_deliberate_flip(
+    def test_codex_handshake_overload_retry_is_a_reviewed_policy_setting(
         self,
     ) -> None:
-        """The fork's handshake overload retry ships off; a stray enable is a policy issue.
+        """The fork's handshake overload retry is on, as a deliberate and bounded policy.
 
-        The retry is narrower than the bootstrap replay disabled above (it holds handshake
-        frames only and never replays after output), but it still resends a request the
-        upstream refused, so turning it on must be a reviewed change of this expectation
-        and not a config edit that goes unnoticed.
+        It is narrower than the bootstrap replay disabled above (it holds handshake frames
+        only and never replays after output), but it still resends a request the upstream
+        refused. So its budget lives here, where a change to it is a reviewed commit and a
+        config edit that drifts from it is reported by doctor, not applied quietly.
         """
         import runpy
 
         repo_root = Path(__file__).resolve().parents[1]
         policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
         expected = policy["EXPECTED_CODEX"]["overload-retry"]
-        self.assertIs(expected["enabled"], False)
+        self.assertIs(expected["enabled"], True)
         self.assertEqual(expected["max-attempts"], 2)
         self.assertEqual(expected["initial-delay"], "2s")
         apply_source = (
