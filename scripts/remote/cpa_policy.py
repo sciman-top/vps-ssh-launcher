@@ -413,12 +413,14 @@ EXPECTED_CODEX = {
     # budget reports the same overload, so admission's cooldown mirror is unchanged.
     # Enabled on 2026-12-07 with the user's authorisation: 72h of journal showed 33% of
     # subscription-GPT attempts refused per request with no safe window in the day, and the
-    # retry is bounded (two resends, 2s then 4s) and never replays after output. Changing
-    # `enabled` is a reviewed guardrails change made in the same commit as its expectation.
+    # retry is bounded and never replays after output. Tightened on 2026-12-07 to one resend
+    # after 4s (was 2 resends, 2s then 4s) to keep ~2/3 of the recovery gain while halving
+    # extra upstream contacts against the upstream ~5m retry-after hint. Changing `enabled`
+    # or the budget is a reviewed guardrails change made in the same commit as its expectation.
     "overload-retry": {
         "enabled": True,
-        "max-attempts": 2,
-        "initial-delay": "2s",
+        "max-attempts": 1,
+        "initial-delay": "4s",
     },
     # zstd compression of ChatGPT-Codex request bodies (config_types.go
     # CodexConfig.UpstreamRequestCompression; default false). Measured on this

@@ -1531,12 +1531,13 @@ config_after.setdefault("upstream", {}).setdefault("codex", {}).update({
     # does not black out the rest of the credential. Capacity blast-radius only.
     "model-level-cooling": True,
     # Handshake overload retry (fork overlay, CodexConfig.OverloadRetry; upstream
-    # default false). Enabled 2026-12-07; see EXPECTED_CODEX for the semantics.
-    # Written explicitly so doctor can tell "on by policy" from "absent".
+    # default false). Enabled and tightened to 1 resend / 4s on 2026-12-07; see
+    # EXPECTED_CODEX for the semantics. Written explicitly so doctor can tell
+    # "on by policy" from "absent".
     "overload-retry": {
         "enabled": True,
-        "max-attempts": 2,
-        "initial-delay": "2s",
+        "max-attempts": 1,
+        "initial-delay": "4s",
     },
     # zstd request-body compression for the ChatGPT-Codex backend. Retained
     # Codex/Responses request bodies measure 1.09-2.78 MB here and the slow tail

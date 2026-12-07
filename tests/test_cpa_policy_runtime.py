@@ -461,12 +461,14 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
         expected = policy["EXPECTED_CODEX"]["overload-retry"]
         self.assertIs(expected["enabled"], True)
-        self.assertEqual(expected["max-attempts"], 2)
-        self.assertEqual(expected["initial-delay"], "2s")
+        self.assertEqual(expected["max-attempts"], 1)
+        self.assertEqual(expected["initial-delay"], "4s")
         apply_source = (
             repo_root / "scripts" / "remote" / "cpa-guardrail-apply.sh"
         ).read_text(encoding="utf-8")
         self.assertIn('"overload-retry": {', apply_source)
+        self.assertIn('"max-attempts": 1,', apply_source)
+        self.assertIn('"initial-delay": "4s",', apply_source)
         doctor_source = (
             repo_root / "scripts" / "remote" / "cpa-guardrail-doctor.sh"
         ).read_text(encoding="utf-8")
