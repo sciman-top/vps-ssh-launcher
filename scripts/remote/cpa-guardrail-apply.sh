@@ -1600,12 +1600,32 @@ if aliyun_cn_env_path.is_file():
                     "max-context-length": 1000000,
                     "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
                 },
-                {"name": "deepseek-v4.1-flash", "alias": "deepseek-v4.1-flash"},
+                # The WorkBuddy CN models are delegated through this slot. A model whose
+                # window the manifest pins in oauth_settings.workbuddy-provider needs the
+                # same pin here: that setting applies to models the plugin registers
+                # itself, not to a compatibility slot, so without it the slot advertised
+                # the default 272,000 and the client-model-context doctor check failed
+                # (from the 2026-12-06 CN migration until 2026-12-07). Models the
+                # manifest does not pin are left unpinned here as well, so the manifest
+                # stays the single source of the advertised window.
+                {
+                    "name": "deepseek-v4.1-flash",
+                    "alias": "deepseek-v4.1-flash",
+                    "max-context-length": 1000000,
+                },
                 {"name": "glm-5.3-flash-wb", "alias": "glm-5.3-flash-wb"},
                 {"name": "glm-5.4-wb", "alias": "glm-5.4-wb"},
-                {"name": "hy4flash", "alias": "hy4flash"},
+                {
+                    "name": "hy4flash",
+                    "alias": "hy4flash",
+                    "max-context-length": 1000000,
+                },
                 {"name": "minimax-m4", "alias": "minimax-m4"},
-                {"name": "mimo-v2.6-pro", "alias": "mimo-v2.6-pro"},
+                {
+                    "name": "mimo-v2.6-pro",
+                    "alias": "mimo-v2.6-pro",
+                    "max-context-length": 1000000,
+                },
             ],
         }
     )

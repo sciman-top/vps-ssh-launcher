@@ -1,6 +1,8 @@
 """test_cpa_policy_runtime.py - split from test_scripts.py (domain: policy)."""
 
+import ast
 import json
+import runpy
 import tempfile
 import unittest
 from unittest import mock
@@ -484,6 +486,79 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         ).read_bytes()
         # The combined patch must register the key for the layout the deployment writes.
         self.assertIn(b"upstream.codex.overload-retry.enabled", patch)
+
+    def test_delegation_slot_stays_out_of_the_manifest_equality_checks(self) -> None:
+        """The aliyun-cn-cpa delegation slot is not manifest-managed, so doctor must not
+        compare it against the manifest.
+
+        The projector appends that slot outside ``providers`` in the manifest, and the
+        policy validates it on its own (host, single key, exact model set). From the
+        2026-12-06 CN migration on, doctor's ``model-input-modalities`` and
+        ``model-max-context-length`` checks compared *every* compatibility slot against
+        the manifest, so those two checks failed whatever the config held.
+        """
+        repo_root = Path(__file__).resolve().parents[1]
+        doctor = (
+            repo_root / "scripts" / "remote" / "cpa-guardrail-doctor.sh"
+        ).read_text(encoding="utf-8")
+        apply_source = (
+            repo_root / "scripts" / "remote" / "cpa-guardrail-apply.sh"
+        ).read_text(encoding="utf-8")
+
+        # Both equality checks must skip the delegation slot on the config side, and the
+        # two manifest slots it stands in for on the manifest side.
+        self.assertEqual(doctor.count('provider.get("name") == "aliyun-cn-cpa"'), 2)
+        self.assertEqual(
+            doctor.count('delegated_slots = {"zhipu-plan", "zcode-start-plan"}'), 2
+        )
+        self.assertEqual(doctor.count('provider.get("name") not in delegated_slots'), 2)
+        self.assertEqual(doctor.count("if configured != expected:"), 2)
+        for marker in ("==models-configured==", "==models-max-context=="):
+            self.assertIn(marker, doctor)
+
+        # The slot's own contract is what keeps the exclusion honest: the policy still
+        # requires exactly the delegated model set, and the projector must advertise for
+        # each delegated model exactly the window the manifest pins for it: the same pin
+        # where the manifest has one, and no pin where it has none. The manifest stays
+        # the single source of the advertised window.
+        policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
+        manifest = policy["ROUTE_MANIFEST"]
+        pinned = {
+            entry.get("alias") or entry.get("name"): entry.get("max-context-length")
+            for entry in manifest["oauth_settings"]["workbuddy-provider"]
+        }
+        delegated = [
+            "deepseek-v4.1-flash",
+            "glm-5.3-flash-wb",
+            "glm-5.4-wb",
+            "hy4flash",
+            "minimax-m4",
+            "mimo-v2.6-pro",
+        ]
+        # Read the slot's model list by evaluating the projector's own literal for it,
+        # so the test checks what the projector writes rather than a copy of it.
+        start = apply_source.index('"name": "aliyun-cn-cpa"')
+        models_at = apply_source.index('"models": [', start)
+        literal_end = apply_source.index("\n            ],", models_at)
+        slot_models = {
+            entry["alias"]: entry.get("max-context-length")
+            for entry in ast.literal_eval(
+                apply_source[models_at + len('"models": ') : literal_end] + "\n]"
+            )
+        }
+        self.assertEqual(
+            set(slot_models),
+            set(delegated) | {"glm-5.3-flash", "glm-5.4", "glm-5.3-flash-start"},
+        )
+        for alias in delegated:
+            with self.subTest(alias=alias):
+                want = pinned.get(alias)
+                got = slot_models[alias]
+                self.assertEqual(
+                    got,
+                    want,
+                    "delegation slot advertises a different window than the manifest pins",
+                )
 
     def test_gemini_capacity_marker_is_lane_scoped(self) -> None:
         """RESOURCE_EXHAUSTED must cool the Antigravity lane, and only it.

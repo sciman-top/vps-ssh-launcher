@@ -1576,12 +1576,28 @@ import yaml
 try:
     config = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
     manifest = json.load(open(sys.argv[2], encoding="utf-8"))
+    # On bwg the WorkBuddy CN models and the zhipu-plan / zcode-start-plan slots are
+    # delegated to the Aliyun CPA through one compatibility slot, aliyun-cn-cpa. The
+    # projector appends that slot outside the manifest's providers list and removes the
+    # two delegated slots from the config, while the policy validates the delegation slot
+    # on its own (host, single key, exact model set). So the manifest-managed slots on
+    # this host are the manifest's providers minus the delegated ones, and only those
+    # take part in an equality check against the config. Comparing every slot, or the
+    # whole manifest, failed this check from the 2026-12-06 CN migration on, whatever
+    # the config held.
+    delegated_slots = {"zhipu-plan", "zcode-start-plan"}
     expected = {
         model["alias"]: model.get("input-modalities")
         for provider in manifest.get("providers", [])
+        if provider.get("name") not in delegated_slots
         for model in provider.get("models", [])
     }
     providers = config.get("api-keys", {}).get("openai-compatibility", [])
+    providers = [
+        provider
+        for provider in providers
+        if not (isinstance(provider, dict) and provider.get("name") == "aliyun-cn-cpa")
+    ]
     configured = {
         model["alias"]: model.get("input-modalities")
         for provider in providers
@@ -1607,14 +1623,23 @@ import yaml
 try:
     config = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
     manifest = json.load(open(sys.argv[2], encoding="utf-8"))
+    # Same as model-input-modalities above: the delegated zhipu-plan and
+    # zcode-start-plan slots live in the aliyun-cn-cpa delegation slot on this host, which
+    # the policy validates separately, so neither side of the comparison includes them.
+    delegated_slots = {"zhipu-plan", "zcode-start-plan"}
     expected = {
         model["alias"]: model.get("max-context-length")
         for provider in manifest.get("providers", [])
-        if isinstance(provider, dict)
+        if isinstance(provider, dict) and provider.get("name") not in delegated_slots
         for model in provider.get("models", [])
         if isinstance(model, dict)
     }
     providers = config.get("api-keys", {}).get("openai-compatibility", [])
+    providers = [
+        provider
+        for provider in providers
+        if not (isinstance(provider, dict) and provider.get("name") == "aliyun-cn-cpa")
+    ]
     configured = {
         model["alias"]: model.get("max-context-length")
         for provider in providers
