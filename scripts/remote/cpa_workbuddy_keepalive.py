@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Low-frequency, near-expiry WorkBuddy CN OAuth token keepalive.
+"""Periodic, staggered WorkBuddy CN OAuth token keepalive.
 
 Keeps ``plugins.configs.workbuddy-provider.token_keepalive`` disabled (avoiding
-the plugin's 6x/day full-pool refresh sweeps) while preventing 28/30-day
-access-token expirations by refreshing only active CN accounts whose
-accessToken is within ``--lead-days`` of expiry (or already expired while its
-refreshToken is still valid).
+the plugin's 6x/day full-pool concurrent sweeps and dead-session retries) while
+preventing Keycloak offline-session idle timeouts (12153) and 28/30-day
+access-token expirations by refreshing active CN accounts whenever their
+accessToken age reaches ``--max-age-hours`` (default 12h) or accessToken expiry
+is within ``--lead-days``.
 
 Safety invariants:
 - Read-only by default (dry-run); ``--apply`` is required for network calls.
@@ -39,9 +40,12 @@ DEFAULT_MANAGEMENT_KEY_FILE = "/root/.cpa-management-key"
 DEFAULT_MANAGEMENT_URL = "http://127.0.0.1:8317"
 DEFAULT_LOCK_FILE = "/run/vps-ssh-launcher-maintenance.lock"
 DEFAULT_LEAD_DAYS = 7
-DEFAULT_MAX_PER_RUN = 2
-DEFAULT_DELAY_SECONDS = 30.0
-DEFAULT_JITTER_SECONDS = 0
+DEFAULT_MAX_AGE_HOURS = 16
+DEFAULT_MAX_PER_RUN = 20
+DEFAULT_DELAY_SECONDS = 10.0
+DEFAULT_DELAY_JITTER_SECONDS = 20.0
+DEFAULT_JITTER_SECONDS = 900
+DEFAULT_LOCK_WAIT_SECONDS = 60.0
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXIT_LOCK_BUSY = 75
 
@@ -58,6 +62,8 @@ class AccountAssessment:
     access_exp: float | None = None
     refresh_exp: float | None = None
     remaining_seconds: int | None = None
+    access_iat: float | None = None
+    age_seconds: int | None = None
 
 
 def _utc_iso(ts: float | None) -> str:
@@ -93,8 +99,8 @@ def _parse_timestamp(value: Any) -> float | None:
     return None
 
 
-def jwt_exp_timestamp(token: Any) -> float | None:
-    """Decode only the unverified JWT ``exp`` numeric claim; never return claims."""
+def _decode_jwt_claims(token: Any) -> dict[str, Any] | None:
+    """Decode only unverified JWT claims dict; never return raw token."""
     if not isinstance(token, str) or token.count(".") < 2:
         return None
     payload_segment = token.split(".")[1]
@@ -106,15 +112,33 @@ def jwt_exp_timestamp(token: Any) -> float | None:
         claims = json.loads(decoded.decode("utf-8"))
     except Exception:
         return None
-    if not isinstance(claims, dict):
+    return claims if isinstance(claims, dict) else None
+
+
+def jwt_exp_timestamp(token: Any) -> float | None:
+    """Decode only the unverified JWT ``exp`` numeric claim; never return claims."""
+    claims = _decode_jwt_claims(token)
+    if claims is None:
         return None
     return _parse_timestamp(claims.get("exp"))
+
+
+def jwt_iat_timestamp(token: Any) -> float | None:
+    """Decode only the unverified JWT ``iat`` (or ``auth_time``) numeric claim."""
+    claims = _decode_jwt_claims(token)
+    if claims is None:
+        return None
+    iat = _parse_timestamp(claims.get("iat"))
+    if iat is not None:
+        return iat
+    return _parse_timestamp(claims.get("auth_time"))
 
 
 def assess_auth_file(
     path: Path,
     now_ts: float,
     lead_seconds: int,
+    max_age_seconds: int = DEFAULT_MAX_AGE_HOURS * 3600,
 ) -> AccountAssessment:
     """Classify one ``workbuddy-*.json`` file without leaking secret material."""
     name = path.name
@@ -165,8 +189,20 @@ def assess_auth_file(
             refresh_exp=refresh_exp,
         )
 
+    access_iat = jwt_iat_timestamp(access_token)
+    age_seconds = max(0, int(now_ts - access_iat)) if access_iat is not None else None
     remaining = int(access_exp - now_ts)
-    if remaining > lead_seconds:
+    if remaining <= 0:
+        reason = "expired_access_token"
+    elif remaining <= lead_seconds:
+        reason = "within_lead_window"
+    elif (
+        max_age_seconds > 0
+        and age_seconds is not None
+        and age_seconds >= max_age_seconds
+    ):
+        reason = "max_age_exceeded"
+    else:
         return AccountAssessment(
             name,
             short_id,
@@ -175,9 +211,10 @@ def assess_auth_file(
             access_exp=access_exp,
             refresh_exp=refresh_exp,
             remaining_seconds=remaining,
+            access_iat=access_iat,
+            age_seconds=age_seconds,
         )
 
-    reason = "expired_access_token" if remaining <= 0 else "within_lead_window"
     return AccountAssessment(
         name,
         short_id,
@@ -186,6 +223,8 @@ def assess_auth_file(
         access_exp=access_exp,
         refresh_exp=refresh_exp,
         remaining_seconds=remaining,
+        access_iat=access_iat,
+        age_seconds=age_seconds,
     )
 
 
@@ -193,11 +232,13 @@ def scan_workbuddy_auths(
     auth_dir: Path,
     now_ts: float,
     lead_days: int,
+    max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
 ) -> list[AccountAssessment]:
     """Scan CN WorkBuddy auth files and return deterministic assessments."""
     lead_seconds = max(0, lead_days) * 86400
+    max_age_seconds = max(0, int(max_age_hours * 3600))
     assessments = [
-        assess_auth_file(path, now_ts, lead_seconds)
+        assess_auth_file(path, now_ts, lead_seconds, max_age_seconds)
         for path in sorted(auth_dir.glob("workbuddy-*.json"))
         if path.is_file() and not path.is_symlink()
     ]
@@ -208,13 +249,22 @@ def select_due_accounts(
     assessments: list[AccountAssessment],
     max_per_run: int,
 ) -> tuple[list[AccountAssessment], list[AccountAssessment]]:
-    """Order due accounts earliest-expiring first and split by ``max_per_run``."""
+    """Order due accounts by urgency (expired -> near-expiry -> oldest) and cap."""
+
+    def _sort_key(item: AccountAssessment) -> tuple[int, int, int, str]:
+        if item.reason == "expired_access_token":
+            tier = 0
+        elif item.reason == "within_lead_window":
+            tier = 1
+        else:
+            tier = 2
+        rem = item.remaining_seconds if item.remaining_seconds is not None else 0
+        neg_age = -(item.age_seconds if item.age_seconds is not None else 0)
+        return (tier, rem, neg_age, item.filename)
+
     due = sorted(
         (item for item in assessments if item.decision == "due"),
-        key=lambda item: (
-            item.remaining_seconds if item.remaining_seconds is not None else 0,
-            item.filename,
-        ),
+        key=_sort_key,
     )
     cap = max(1, max_per_run)
     return due[:cap], due[cap:]
@@ -276,7 +326,12 @@ def default_mgmt_request(
         return exc.code, {"http_error": exc.code}
 
 
-def _acquire_fleet_lock(lock_path: Path) -> Any:
+def _acquire_fleet_lock(
+    lock_path: Path,
+    wait_seconds: float = DEFAULT_LOCK_WAIT_SECONDS,
+    poll_interval: float = 5.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Any:
     if os.name == "nt":
         return None
     import fcntl
@@ -287,15 +342,21 @@ def _acquire_fleet_lock(lock_path: Path) -> Any:
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(str(lock_path), flags, 0o600)
+    deadline = time.monotonic() + max(0.0, wait_seconds)
     try:
-        fcntl_mod.flock(fd, fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        return False
+        while True:
+            try:
+                fcntl_mod.flock(fd, fcntl_mod.LOCK_EX | fcntl_mod.LOCK_NB)
+                return (fd, fcntl_mod)
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    os.close(fd)
+                    return False
+                sleep_fn(min(max(0.1, poll_interval), remaining))
     except Exception:
         os.close(fd)
         raise
-    return (fd, fcntl_mod)
 
 
 def _release_fleet_lock(lock_handle: Any) -> None:
@@ -318,22 +379,28 @@ def run_keepalive(
     delay_seconds: float,
     timeout_seconds: float,
     apply: bool,
+    max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
+    delay_jitter_seconds: float = 0.0,
     now_ts: float | None = None,
     mgmt_request: Callable[
         [str, str, str, str, dict[str, Any] | None, float], tuple[int, Any]
     ] = default_mgmt_request,
     sleep_fn: Callable[[float], None] = time.sleep,
+    randbelow: Callable[[int], int] = secrets.randbelow,
     emit: Callable[[str], None] = print,
 ) -> int:
     current_ts = time.time() if now_ts is None else now_ts
     mode = "apply" if apply else "dry-run"
-    assessments = scan_workbuddy_auths(auth_dir, current_ts, lead_days)
+    assessments = scan_workbuddy_auths(
+        auth_dir, current_ts, lead_days, max_age_hours=max_age_hours
+    )
     selected, deferred = select_due_accounts(assessments, max_per_run)
 
     emit(
         f"WORKBUDDY_KEEPALIVE_SCAN ts={_utc_iso(current_ts)} mode={mode} "
         f"scanned={len(assessments)} due={len(selected) + len(deferred)} "
-        f"selected={len(selected)} deferred={len(deferred)} lead_days={lead_days}"
+        f"selected={len(selected)} deferred={len(deferred)} "
+        f"lead_days={lead_days} max_age_hours={max_age_hours:g}"
     )
     for item in assessments:
         rem_days = (
@@ -341,9 +408,14 @@ def run_keepalive(
             if item.remaining_seconds is not None
             else "na"
         )
+        age_hours = (
+            f"{item.age_seconds / 3600.0:.1f}h"
+            if item.age_seconds is not None
+            else "na"
+        )
         emit(
             f"ACCOUNT id={item.short_id} decision={item.decision} "
-            f"reason={item.reason} remaining={rem_days} "
+            f"reason={item.reason} age={age_hours} remaining={rem_days} "
             f"access_exp={_utc_iso(item.access_exp)} "
             f"refresh_exp={_utc_iso(item.refresh_exp)}"
         )
@@ -384,8 +456,15 @@ def run_keepalive(
     refreshed = 0
     failed = 0
     for idx, item in enumerate(selected):
-        if idx > 0 and delay_seconds > 0:
-            sleep_fn(delay_seconds)
+        if idx > 0 and (delay_seconds > 0 or delay_jitter_seconds > 0):
+            extra = (
+                randbelow(int(delay_jitter_seconds * 1000) + 1) / 1000.0
+                if delay_jitter_seconds > 0
+                else 0.0
+            )
+            step_delay = max(0.0, delay_seconds) + extra
+            if step_delay > 0:
+                sleep_fn(step_delay)
         auth_index = index_by_name.get(item.filename)
         if not auth_index:
             failed += 1
@@ -427,6 +506,7 @@ def compute_prelock_jitter(
     lead_days: int,
     max_per_run: int,
     jitter_seconds: int,
+    max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
     now_ts: float | None = None,
     randbelow: Callable[[int], int] = secrets.randbelow,
 ) -> int:
@@ -434,7 +514,9 @@ def compute_prelock_jitter(
     if jitter_seconds <= 0:
         return 0
     current_ts = time.time() if now_ts is None else now_ts
-    assessments = scan_workbuddy_auths(auth_dir, current_ts, lead_days)
+    assessments = scan_workbuddy_auths(
+        auth_dir, current_ts, lead_days, max_age_hours=max_age_hours
+    )
     selected, _ = select_due_accounts(assessments, max_per_run)
     if not selected:
         return 0
@@ -443,16 +525,27 @@ def compute_prelock_jitter(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Near-expiry, low-frequency WorkBuddy CN OAuth token keepalive."
+        description="Periodic, staggered WorkBuddy CN OAuth token keepalive."
     )
     parser.add_argument("--auth-dir", default=DEFAULT_AUTH_DIR)
     parser.add_argument("--management-key-file", default=DEFAULT_MANAGEMENT_KEY_FILE)
     parser.add_argument("--management-url", default=DEFAULT_MANAGEMENT_URL)
     parser.add_argument("--lock-file", default=DEFAULT_LOCK_FILE)
     parser.add_argument("--lead-days", type=int, default=DEFAULT_LEAD_DAYS)
+    parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
     parser.add_argument("--max-per-run", type=int, default=DEFAULT_MAX_PER_RUN)
     parser.add_argument("--delay-seconds", type=float, default=DEFAULT_DELAY_SECONDS)
+    parser.add_argument(
+        "--delay-jitter-seconds",
+        type=float,
+        default=DEFAULT_DELAY_JITTER_SECONDS,
+    )
     parser.add_argument("--jitter-seconds", type=int, default=DEFAULT_JITTER_SECONDS)
+    parser.add_argument(
+        "--lock-wait-seconds",
+        type=float,
+        default=DEFAULT_LOCK_WAIT_SECONDS,
+    )
     parser.add_argument(
         "--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS
     )
@@ -473,13 +566,16 @@ def main(argv: list[str] | None = None) -> int:
             lead_days=args.lead_days,
             max_per_run=args.max_per_run,
             jitter_seconds=args.jitter_seconds,
+            max_age_hours=args.max_age_hours,
         )
         if jitter > 0:
             print(f"WORKBUDDY_KEEPALIVE_JITTER seconds={jitter}", flush=True)
             time.sleep(jitter)
     lock_handle: Any = None
     if args.apply:
-        lock_handle = _acquire_fleet_lock(Path(args.lock_file))
+        lock_handle = _acquire_fleet_lock(
+            Path(args.lock_file), wait_seconds=args.lock_wait_seconds
+        )
         if lock_handle is False:
             print("WORKBUDDY_KEEPALIVE_LOCK_BUSY")
             return EXIT_LOCK_BUSY
@@ -489,8 +585,10 @@ def main(argv: list[str] | None = None) -> int:
             management_key_file=Path(args.management_key_file),
             management_url=args.management_url,
             lead_days=args.lead_days,
+            max_age_hours=args.max_age_hours,
             max_per_run=args.max_per_run,
             delay_seconds=args.delay_seconds,
+            delay_jitter_seconds=args.delay_jitter_seconds,
             timeout_seconds=args.timeout_seconds,
             apply=args.apply,
         )

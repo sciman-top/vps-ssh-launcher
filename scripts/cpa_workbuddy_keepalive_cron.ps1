@@ -3,15 +3,17 @@ param(
   [string]$Config,
   [ValidateSet("bwg")]
   [string]$Profile = "bwg",
-  [string]$Schedule = "35 4 * * *",
+  [string]$Schedule = "35 4,16 * * *",
   [ValidateRange(1, 25)]
   [int]$LeadDays = 7,
-  [ValidateRange(1, 8)]
-  [int]$MaxPerRun = 2,
+  [ValidateRange(0, 720)]
+  [int]$MaxAgeHours = 12,
+  [ValidateRange(1, 50)]
+  [int]$MaxPerRun = 20,
   [ValidateRange(0, 300)]
-  [int]$DelaySeconds = 30,
+  [int]$DelaySeconds = 15,
   [ValidateRange(0, 3600)]
-  [int]$JitterSeconds = 1800,
+  [int]$JitterSeconds = 900,
   [switch]$Apply
 )
 
@@ -59,6 +61,7 @@ umask 077
 apply='__APPLY__'
 schedule='__SCHEDULE__'
 lead_days='__LEAD_DAYS__'
+max_age_hours='__MAX_AGE_HOURS__'
 max_per_run='__MAX_PER_RUN__'
 delay_seconds='__DELAY_SECONDS__'
 jitter_seconds='__JITTER_SECONDS__'
@@ -98,7 +101,7 @@ else
   echo 'mgmt_key=MISSING'
 fi
 if [ -f "$install_path" ]; then
-  python3 -I "$install_path" --lead-days "$lead_days" --max-per-run "$max_per_run" || true
+  python3 -I "$install_path" --lead-days "$lead_days" --max-age-hours "$max_age_hours" --max-per-run "$max_per_run" || true
 fi
 
 if [ "$apply" != '1' ]; then
@@ -182,7 +185,7 @@ cat > "$tmp_cron" <<EOF
 # Low-frequency near-expiry WorkBuddy CN OAuth token keepalive (keeps plugin token_keepalive=false).
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-$schedule root /usr/bin/python3 -I $install_path --apply --lead-days $lead_days --max-per-run $max_per_run --delay-seconds $delay_seconds --jitter-seconds $jitter_seconds >> $log_file 2>&1
+$schedule root /usr/bin/python3 -I $install_path --apply --lead-days $lead_days --max-age-hours $max_age_hours --max-per-run $max_per_run --delay-seconds $delay_seconds --jitter-seconds $jitter_seconds >> $log_file 2>&1
 EOF
 chmod 644 "$tmp_cron"
 chown root:root "$tmp_cron"
@@ -207,7 +210,7 @@ touch "$log_file"
 chmod 600 "$log_file"
 chown root:root "$log_file"
 
-python3 -I "$install_path" --lead-days "$lead_days" --max-per-run "$max_per_run"
+python3 -I "$install_path" --lead-days "$lead_days" --max-age-hours "$max_age_hours" --max-per-run "$max_per_run"
 
 trap - ERR HUP INT TERM
 echo "BACKUP_DIR=$backup_dir"
@@ -219,6 +222,7 @@ $remoteCommand = $remoteCommand.
   Replace("__APPLY__", $applyValue).
   Replace("__SCHEDULE__", $Schedule).
   Replace("__LEAD_DAYS__", [string]$LeadDays).
+  Replace("__MAX_AGE_HOURS__", [string]$MaxAgeHours).
   Replace("__MAX_PER_RUN__", [string]$MaxPerRun).
   Replace("__DELAY_SECONDS__", [string]$DelaySeconds).
   Replace("__JITTER_SECONDS__", [string]$JitterSeconds).

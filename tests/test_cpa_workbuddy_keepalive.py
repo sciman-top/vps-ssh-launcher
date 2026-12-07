@@ -52,12 +52,14 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         note: str = "CN · 积分未知",
         access_exp_offset_days: float | None = 15.0,
         refresh_exp_offset_days: float | None = 25.0,
+        access_iat_offset_hours: float = 1.0,
         include_refresh: bool = True,
     ) -> Path:
         auth_obj: dict[str, Any] = {"domain": "www.codebuddy.cn"}
         if access_exp_offset_days is not None:
             exp = int(self.now + access_exp_offset_days * 86400)
-            auth_obj["accessToken"] = _make_jwt(int(self.now - 86400), exp)
+            iat = int(self.now - access_iat_offset_hours * 3600)
+            auth_obj["accessToken"] = _make_jwt(iat, exp)
             auth_obj["expiresAt"] = exp
         if include_refresh:
             if refresh_exp_offset_days is not None:
@@ -292,35 +294,47 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
 
     def test_defaults_and_prelock_jitter_only_run_when_accounts_due(self) -> None:
         self.assertEqual(self.mod.DEFAULT_LEAD_DAYS, 7)
-        self.assertEqual(self.mod.DEFAULT_MAX_PER_RUN, 2)
-        self.assertEqual(self.mod.DEFAULT_DELAY_SECONDS, 30.0)
+        self.assertEqual(self.mod.DEFAULT_MAX_AGE_HOURS, 16)
+        self.assertEqual(self.mod.DEFAULT_MAX_PER_RUN, 20)
+        self.assertEqual(self.mod.DEFAULT_DELAY_SECONDS, 10.0)
+        self.assertEqual(self.mod.DEFAULT_DELAY_JITTER_SECONDS, 20.0)
+        self.assertEqual(self.mod.DEFAULT_JITTER_SECONDS, 900)
+        self.assertEqual(self.mod.DEFAULT_LOCK_WAIT_SECONDS, 60.0)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._write_auth(
-                root, "workbuddy-aaaa0001-fresh.json", access_exp_offset_days=15.0
+                root,
+                "workbuddy-aaaa0001-fresh.json",
+                access_exp_offset_days=15.0,
+                access_iat_offset_hours=2.0,
             )
             self.assertEqual(
                 self.mod.compute_prelock_jitter(
                     root,
                     lead_days=7,
-                    max_per_run=2,
-                    jitter_seconds=1800,
+                    max_per_run=20,
+                    jitter_seconds=900,
+                    max_age_hours=12,
                     now_ts=self.now,
                     randbelow=lambda bound: bound - 1,
                 ),
                 0,
             )
             self._write_auth(
-                root, "workbuddy-bbbb0002-due.json", access_exp_offset_days=3.0
+                root,
+                "workbuddy-bbbb0002-due.json",
+                access_exp_offset_days=3.0,
+                access_iat_offset_hours=2.0,
             )
             self.assertEqual(
                 self.mod.compute_prelock_jitter(
                     root,
                     lead_days=7,
-                    max_per_run=2,
-                    jitter_seconds=1800,
+                    max_per_run=20,
+                    jitter_seconds=900,
+                    max_age_hours=12,
                     now_ts=self.now,
-                    randbelow=lambda bound: 420 if bound == 1801 else -1,
+                    randbelow=lambda bound: 420 if bound == 901 else -1,
                 ),
                 420,
             )
@@ -328,12 +342,59 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 self.mod.compute_prelock_jitter(
                     root,
                     lead_days=7,
-                    max_per_run=2,
+                    max_per_run=20,
                     jitter_seconds=0,
+                    max_age_hours=12,
                     now_ts=self.now,
                 ),
                 0,
             )
+
+    def test_max_age_hours_triggers_keepalive_and_orders_oldest_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root,
+                "workbuddy-11111111-young.json",
+                access_exp_offset_days=25.0,
+                access_iat_offset_hours=6.0,
+            )
+            self._write_auth(
+                root,
+                "workbuddy-22222222-stale.json",
+                access_exp_offset_days=25.0,
+                access_iat_offset_hours=14.0,
+            )
+            self._write_auth(
+                root,
+                "workbuddy-33333333-older.json",
+                access_exp_offset_days=25.0,
+                access_iat_offset_hours=30.0,
+            )
+            results = self.mod.scan_workbuddy_auths(
+                root, self.now, lead_days=7, max_age_hours=12
+            )
+            by_name = {item.filename: item for item in results}
+            self.assertEqual(by_name["workbuddy-11111111-young.json"].decision, "skip")
+            self.assertEqual(by_name["workbuddy-11111111-young.json"].reason, "fresh")
+            self.assertEqual(by_name["workbuddy-22222222-stale.json"].decision, "due")
+            self.assertEqual(
+                by_name["workbuddy-22222222-stale.json"].reason, "max_age_exceeded"
+            )
+            self.assertEqual(by_name["workbuddy-33333333-older.json"].decision, "due")
+            selected, deferred = self.mod.select_due_accounts(results, max_per_run=1)
+            self.assertEqual(
+                [x.filename for x in selected], ["workbuddy-33333333-older.json"]
+            )
+            self.assertEqual(
+                [x.filename for x in deferred], ["workbuddy-22222222-stale.json"]
+            )
+
+            # max_age_hours=0 disables age-based refresh
+            disabled_age = self.mod.scan_workbuddy_auths(
+                root, self.now, lead_days=7, max_age_hours=0
+            )
+            self.assertTrue(all(x.decision == "skip" for x in disabled_age))
 
     def test_cron_installer_contract_uses_shared_lock_cron_d_and_rollback(self) -> None:
         text = CRON_SCRIPT_PATH.read_text(encoding="utf-8")
@@ -345,9 +406,88 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn("rollback_apply", text)
         self.assertIn("ROLLBACK_VERIFIED", text)
         self.assertIn("python3 -I -m py_compile", text)
+        self.assertIn("--max-age-hours", text)
         self.assertIn("--delay-seconds", text)
         self.assertIn("--jitter-seconds", text)
         self.assertNotIn("crontab -", text)
+
+    def test_delay_jitter_randomizes_inter_account_wait(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root, "workbuddy-00000001-a.json", access_exp_offset_days=2.0
+            )
+            self._write_auth(
+                root, "workbuddy-00000002-b.json", access_exp_offset_days=1.0
+            )
+            key_file = root / "mgmt.key"
+            key_file.write_text("SUPER_SECRET_MGMT_KEY_1234567890", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(key_file, 0o600)
+
+            sleeps: list[float] = []
+
+            def fake_mgmt(
+                base_url: str,
+                key: str,
+                method: str,
+                path: str,
+                body: dict[str, Any] | None,
+                timeout: float,
+            ) -> tuple[int, Any]:
+                if method == "GET":
+                    return 200, {
+                        "files": [
+                            {
+                                "name": "workbuddy-00000001-a.json",
+                                "auth_index": "idx-a",
+                            },
+                            {
+                                "name": "workbuddy-00000002-b.json",
+                                "auth_index": "idx-b",
+                            },
+                        ]
+                    }
+                assert body is not None
+                return 200, {
+                    "results": [
+                        {"auth_index": body["auth_index"], "status": "refreshed"}
+                    ]
+                }
+
+            rc = self.mod.run_keepalive(
+                auth_dir=root,
+                management_key_file=key_file,
+                management_url="http://127.0.0.1:8317",
+                lead_days=7,
+                max_per_run=5,
+                delay_seconds=10.0,
+                delay_jitter_seconds=20.0,
+                timeout_seconds=10.0,
+                apply=True,
+                now_ts=self.now,
+                mgmt_request=fake_mgmt,
+                sleep_fn=sleeps.append,
+                randbelow=lambda bound: 7500 if bound == 20001 else 0,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(sleeps, [17.5])
+
+    def test_keycloak_offline_session_keepalive_invariant_locked(self) -> None:
+        """Prevent regression to expiry-only keepalive that triggers 12153."""
+        self.assertGreater(self.mod.DEFAULT_MAX_AGE_HOURS, 0)
+        self.assertLessEqual(self.mod.DEFAULT_MAX_AGE_HOURS, 24)
+        self.assertGreaterEqual(self.mod.DEFAULT_MAX_PER_RUN, 10)
+
+        aliyun_guardrails = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("20 2,10,18 * * *", aliyun_guardrails)
+        self.assertIn("--max-age-hours 16", aliyun_guardrails)
+        self.assertIn("--max-per-run 5", aliyun_guardrails)
+        self.assertIn("--delay-jitter-seconds 20", aliyun_guardrails)
+        self.assertIn("keepalive_cron=DRIFT_OLD_SCHEDULE", aliyun_guardrails)
+        self.assertIn("/etc/logrotate.d/cpa-workbuddy-keepalive-cn", aliyun_guardrails)
 
 
 if __name__ == "__main__":

@@ -163,9 +163,20 @@ PY
 
 echo "==keepalive-and-cron=="
 if [ -f /etc/cron.d/cpa-workbuddy-keepalive-cn ]; then
-  echo "keepalive_cron=PRESENT"
+  if grep -q -- '--max-age-hours' /etc/cron.d/cpa-workbuddy-keepalive-cn && grep -q '2,10,18' /etc/cron.d/cpa-workbuddy-keepalive-cn; then
+    echo "keepalive_cron=PRESENT"
+  else
+    echo "keepalive_cron=DRIFT_OLD_SCHEDULE"
+    DRIFT_FAIL=1
+  fi
 else
   echo "keepalive_cron=ABSENT"
+  DRIFT_FAIL=1
+fi
+if [ -f /etc/logrotate.d/cpa-workbuddy-keepalive-cn ]; then
+  echo "keepalive_logrotate=PRESENT"
+else
+  echo "keepalive_logrotate=ABSENT"
   DRIFT_FAIL=1
 fi
 if [ -f /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py ]; then
@@ -336,13 +347,26 @@ else:
     print("CADDY_SAFE_LOG_ALREADY_PRESENT")
 PY
 
-# Install WorkBuddy CN keepalive cron (/etc/cron.d, shared maintenance lock)
+# Install WorkBuddy CN keepalive cron (/etc/cron.d, shared maintenance lock) & logrotate
 cat > /etc/cron.d/cpa-workbuddy-keepalive-cn <<'CRON'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-20 4 * * * root /usr/bin/python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py --auth-dir /opt/cliproxyapi-cn/auth --management-key-file /etc/cliproxyapi-cn-mgmt.key --management-url http://127.0.0.1:8317 --lock-file /run/vps-ssh-launcher-maintenance.lock --apply >> /var/log/cpa-workbuddy-keepalive-cn.log 2>&1
+20 2,10,18 * * * root /usr/bin/python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py --auth-dir /opt/cliproxyapi-cn/auth --management-key-file /etc/cliproxyapi-cn-mgmt.key --management-url http://127.0.0.1:8317 --lock-file /run/vps-ssh-launcher-maintenance.lock --max-age-hours 16 --lead-days 7 --max-per-run 5 --delay-seconds 10 --delay-jitter-seconds 20 --jitter-seconds 900 --apply >> /var/log/cpa-workbuddy-keepalive-cn.log 2>&1
 CRON
 chmod 644 /etc/cron.d/cpa-workbuddy-keepalive-cn
+cat > /etc/logrotate.d/cpa-workbuddy-keepalive-cn <<'LR'
+/var/log/cpa-workbuddy-keepalive-cn.log {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    create 0600 root root
+}
+LR
+chmod 644 /etc/logrotate.d/cpa-workbuddy-keepalive-cn
+touch /var/log/cpa-workbuddy-keepalive-cn.log
+chmod 600 /var/log/cpa-workbuddy-keepalive-cn.log
 echo "KEEPALIVE_CRON_INSTALLED"
 
 # Reload Caddy and ensure log file exists before enabling Fail2Ban jail

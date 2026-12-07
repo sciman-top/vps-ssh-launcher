@@ -1,5 +1,7 @@
 # CPA WorkBuddy 插件 runbook（bwg）
 
+> **核心不变量（2026-12-07 12153 事故固化，禁止回退）**：WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`）。积分扫描（`credits sweep`）、签到、探活与对话均只携带 `accessToken`，**不会续活 Keycloak 离线会话**；长期不调用 `/v2/plugin/auth/token/refresh` 会导致服务端销毁离线会话并报 `12153: Offline user session not found` + APISIX `401`。在保持插件 `token_keepalive: false`（防 6x/day 并发脉冲）的前提下，**必须**由外置 `scripts/remote/cpa_workbuddy_keepalive.py` 按 `--max-age-hours <= 24`（默认 `12` 小时）定期串行刷新活跃账号，**严禁**退回仅按 `--lead-days` 临期刷新或关闭定期刷新（由 `tests/test_cpa_workbuddy_keepalive.py` 与 `scripts/cpa_aliyun_guardrails.ps1` 门禁强制钉死）。
+
 **截至 2026-11-08 的最后已知插件状态**：CPA `v8.0.61`（运行时为本地 fork 二进制
 `681ce41b+gemini-raw`，SHA `31f2f9d9…`）+ WorkBuddy `0.9.89`（官方
 `cpa-multi-plugins v0.8.97` 构建，生产 `.so` SHA `f2c678ff…`）。
