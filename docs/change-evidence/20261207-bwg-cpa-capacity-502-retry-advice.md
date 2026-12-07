@@ -48,3 +48,16 @@
   - **BWG**：在维护锁与排空锁下自 `/opt/cliproxyapi/backups/20261207T115904.744891792Z-admission-502-retry-advice-20261207` 还原 `cpa-admission.py`、`cpa_request_guard.py`、`cpa-admission.sha256` 并执行 `systemctl restart cpa-admission`（Git 回滚不能替代远端恢复）。
   - **本机**：按 `C:\Users\sciman\.codex\config.toml.capacity-backup-20261207T195204` 仅还原 `model_providers.codex_local_access.request_max_retries` 键。
   - **仓内**：`git revert 9ed1fb3`（及本证据提交）。
+
+## 5. 后续全量投影漂移复核与单发受控实战验收
+
+用户追问是否需要投影与模拟/受控实战验收后，补做以下无破坏性复核与单发受控验收（未新增代码或运行配置变更，唯一 ChatGPT OAuth 凭据保持未动）：
+
+1. **全量投影漂移复核（`scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Observe`，`12:03:59Z`）**：
+   - `==projection-drift==` 全部 17 项受管文件 `MATCH`（含 `cpa-admission.py` `7c67e430…`、`cpa_request_guard.py`、`cpa-admission.sha256`）；`admission-integrity=OK`、`admission-health=OK`、`POLICY_OK`、`semantic-policy=OK`、`cooldown_state=none`、`catalog_oauth_missing=none`、`luna_state=available`。
+   - 无需另跑 `-Apply`（本次修改的 3 项已通过排空事务原子投影且 17/17 `MATCH`；Observe 中的 3 项 `model-*-context`/`modalities` 与 `antigravity-oauth:account_restricted` 属既有范围外项）。
+2. **公网全链单发零重试受控实战验收（`scripts/cpa_stream_acceptance.py --model gpt-6.1-sol --timeout 60`，`12:04:33Z`）**：
+   - 客户端回执：`result=PASS`、`transport=codex_public_gateway`、`attempt=1`、`retries=0`、`http_status=200`、`capacity_marker=false`、`data_event_count=9`、`text_matches=true`、`header_ms=589.027`、`first_text_ms=8507.681`、`completed_ms=8543.704`、`usage={in:313, out:5}`、`request_id=c389c7cfbf8d46b1b5c7e3cec898618e`（`ACCEPTANCE_EXIT=0`）。
+   - BWG 新进程（PID `519867`）journal 同 `request_id` 精确对齐：`lane_admit lane=chatgpt-oauth model=gpt-6.1-sol waited_ms=3` → `upstream_result status=200 capacity=false successful=true protocol_result=completed upstream_header_ms=1018 first_text_ms=7913 sse_events=9 sse_last_event=response.completed sse_text_finish=stop usage_in=313 usage_out=5`。
+   - 验收后 `/healthz`：`status=ok`、`inflight=0`、`pending=0`、`hold_reason=null`、`failure_streak=0`、`cooldown_active=false`、`model_cooldowns={}`。
+3. **证明边界**：本次建立 `controlled_live`（公网全链单发短请求通过）+ `host_loaded`（宿主回环 3 用例通过，覆盖 HTTP 502 过载带 `error.headers["retry-after"]`、非容量 500 与超 600s 长窗配额不带头）；不等于 OpenAI Plus 上游过载概率消除，也不替代长上下文自然流量持续观测。
