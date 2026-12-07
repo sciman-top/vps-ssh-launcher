@@ -5,6 +5,11 @@ param(
   [string]$Config = "",
   [switch]$Apply,
   [switch]$Observe,
+  # -Apply only: project the standalone keepalive helper + cron without
+  # recreating the CPA container (the helper is a cron script; nothing it does
+  # needs a gateway restart, and a restart would drop in-flight streams and any
+  # pending OAuth login state).
+  [switch]$KeepaliveOnly,
   [int]$CommandTimeout = 180
 )
 
@@ -15,6 +20,9 @@ $repoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
 
 if ($Apply -and $Observe) {
   throw "Choose either -Apply or -Observe, not both."
+}
+if ($KeepaliveOnly -and -not $Apply) {
+  throw "-KeepaliveOnly requires -Apply."
 }
 if (-not $Apply -and -not $Observe) {
   $Observe = $true
@@ -179,12 +187,32 @@ else
   echo "keepalive_logrotate=ABSENT"
   DRIFT_FAIL=1
 fi
+# Session health is an observation, not a projection-drift gate: upstream revokes
+# CN offline sessions in bulk (12153) and only the account owner can re-login, so
+# a pending re-login is surfaced loudly instead of failing unrelated maintenance.
+WB_RELOGIN=""
 if [ -f /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py ]; then
-  python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
+  KA_OUT="$(python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
     --auth-dir /opt/cliproxyapi-cn/auth \
     --management-key-file /etc/cliproxyapi-cn-mgmt.key \
     --management-url http://127.0.0.1:8317 \
-    --lock-file /run/vps-ssh-launcher-maintenance.lock
+    --lock-file /run/vps-ssh-launcher-maintenance.lock \
+    --max-age-hours 16 --lead-days 7 --max-per-run 5 2>&1 || true)"
+  printf '%s\n' "$KA_OUT"
+  KA_HEALTH="$(printf '%s\n' "$KA_OUT" | grep -E '^WORKBUDDY_SESSION_HEALTH ' | tail -n 1 || true)"
+  if [ -n "$KA_HEALTH" ]; then
+    KA_ALIVE="$(printf '%s\n' "$KA_HEALTH" | sed -nE 's/^.*[[:space:]]assumed_alive=([0-9]+).*$/\1/p')"
+    KA_PROBE="$(printf '%s\n' "$KA_HEALTH" | sed -nE 's/^.*[[:space:]]probe_failed=([0-9]+).*$/\1/p')"
+    KA_DEAD="$(printf '%s\n' "$KA_HEALTH" | sed -nE 's/^.*[[:space:]]needs_relogin=([0-9]+).*$/\1/p')"
+    KA_IDS="$(printf '%s\n' "$KA_HEALTH" | sed -nE 's/^.*[[:space:]]relogin_ids=([^[:space:]]+).*$/\1/p')"
+    echo "workbuddy_session_health=assumed_alive:${KA_ALIVE:-?} probe_failed:${KA_PROBE:-?} needs_relogin:${KA_DEAD:-?}"
+    if [ "${KA_DEAD:-0}" != "0" ]; then
+      WB_RELOGIN=" workbuddy_needs_relogin=${KA_DEAD}"
+      echo "WORKBUDDY_RELOGIN_REQUIRED count=${KA_DEAD} ids=${KA_IDS:-?} action=re-login_on_aliyun_management_plane"
+    fi
+  else
+    echo "workbuddy_session_health=UNKNOWN helper_without_session_health run: -Apply -KeepaliveOnly"
+  fi
 fi
 
 echo "==fail2ban=="
@@ -197,10 +225,10 @@ else
 fi
 
 if [ "$DRIFT_FAIL" -ne 0 ]; then
-  echo "ALIYUN_CPA_OBSERVE=DRIFT"
+  echo "ALIYUN_CPA_OBSERVE=DRIFT${WB_RELOGIN}"
   exit 1
 fi
-echo "ALIYUN_CPA_OBSERVE=OK"
+echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"
 '@
   $observeScript = $observeScript.Replace("__ADM_PY_SHA__", $admPy.Sha256).Replace(
     "__ADM_JSON_SHA__", $admJson.Sha256
@@ -217,20 +245,37 @@ set -Eeuo pipefail
 MAINTENANCE_LOCK_FILE="${MAINTENANCE_LOCK_FILE:-/run/vps-ssh-launcher-maintenance.lock}"
 exec 9>"$MAINTENANCE_LOCK_FILE"
 flock -n 9 || { echo "REFUSE aliyun_cpa_busy maintenance lock held"; exit 1; }
+KEEPALIVE_ONLY='__KEEPALIVE_ONLY__'
+keepalive_dryrun() {
+  python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
+    --auth-dir /opt/cliproxyapi-cn/auth \
+    --management-key-file /etc/cliproxyapi-cn-mgmt.key \
+    --management-url http://127.0.0.1:8317 \
+    --lock-file "$MAINTENANCE_LOCK_FILE" \
+    --max-age-hours 16 --lead-days 7 --max-per-run 5
+}
 
 TS=$(date -u +%Y%m%dT%H%M%S.%NZ)
 BK="/root/cpa-aliyun-guardrails-backup-${TS}"
 install -d -m 700 "$BK"
 for f in /opt/cliproxyapi-cn/config.yaml /opt/qq-codex-bot/caddy/Caddyfile \
          /opt/cliproxyapi-cn/cpa-admission.py /opt/cliproxyapi-cn/cpa-admission.json \
-         /opt/cliproxyapi-cn/cpa_provider_routes.json; do
+         /opt/cliproxyapi-cn/cpa_provider_routes.json \
+         /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
+         /etc/cron.d/cpa-workbuddy-keepalive-cn \
+         /etc/logrotate.d/cpa-workbuddy-keepalive-cn; do
   if [ -f "$f" ]; then
-    cp -a "$f" "$BK/$(basename "$f")"
+    # The cron and logrotate files share a basename: keep them apart in the backup.
+    case "$f" in
+      /etc/cron.d/*) cp -a "$f" "$BK/cron.d-$(basename "$f")" ;;
+      /etc/logrotate.d/*) cp -a "$f" "$BK/logrotate.d-$(basename "$f")" ;;
+      *) cp -a "$f" "$BK/$(basename "$f")" ;;
+    esac
   fi
 done
 echo "BACKUP_DIR=$BK"
 
-python3 - <<'PY'
+KEEPALIVE_ONLY="$KEEPALIVE_ONLY" python3 - <<'PY'
 import base64, hashlib, json, os, yaml
 from pathlib import Path
 
@@ -245,10 +290,16 @@ def write_verified(path: Path, b64: str, expected_sha: str, mode: int) -> None:
     os.replace(tmp, path)
     print(f"PROJECTION_HASH_VERIFIED path={path} sha={actual[:12]}")
 
+write_verified(Path("/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py"), "__KEEPALIVE_B64__", "__KEEPALIVE_SHA__", 0o755)
+if os.environ.get("KEEPALIVE_ONLY") == "1":
+    # Standalone cron helper only: it takes effect on the next cron run, so the
+    # gateway and admission are left untouched.
+    print("KEEPALIVE_ONLY_PROJECTION_APPLIED")
+    raise SystemExit(0)
+
 write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.py"), "__ADM_PY_B64__", "__ADM_PY_SHA__", 0o644)
 write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.json"), "__ADM_JSON_B64__", "__ADM_JSON_SHA__", 0o644)
 write_verified(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json"), "__ROUTES_B64__", "__ROUTES_SHA__", 0o644)
-write_verified(Path("/opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py"), "__KEEPALIVE_B64__", "__KEEPALIVE_SHA__", 0o755)
 
 # Project all CN hardening & performance settings into /opt/cliproxyapi-cn/config.yaml
 cfg_path = Path("/opt/cliproxyapi-cn/config.yaml")
@@ -369,6 +420,12 @@ touch /var/log/cpa-workbuddy-keepalive-cn.log
 chmod 600 /var/log/cpa-workbuddy-keepalive-cn.log
 echo "KEEPALIVE_CRON_INSTALLED"
 
+if [ "$KEEPALIVE_ONLY" = '1' ]; then
+  keepalive_dryrun
+  echo "ALIYUN_GUARDRAILS_APPLIED keepalive_only=1 restart=none"
+  exit 0
+fi
+
 # Reload Caddy and ensure log file exists before enabling Fail2Ban jail
 docker exec caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null
 docker exec caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null
@@ -413,16 +470,14 @@ done
 sleep 3
 
 # Keepalive dry-run verification
-python3 /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py \
-  --auth-dir /opt/cliproxyapi-cn/auth \
-  --management-key-file /etc/cliproxyapi-cn-mgmt.key \
-  --management-url http://127.0.0.1:8317 \
-  --lock-file /run/vps-ssh-launcher-maintenance.lock
+keepalive_dryrun
 
 echo "ALIYUN_GUARDRAILS_APPLIED"
 '@
 
-$applyScript = $applyScript.Replace("__ADM_PY_B64__", $admPy.Base64).Replace(
+$keepaliveOnlyValue = if ($KeepaliveOnly) { "1" } else { "0" }
+$applyScript = $applyScript.Replace("__KEEPALIVE_ONLY__", $keepaliveOnlyValue).
+  Replace("__ADM_PY_B64__", $admPy.Base64).Replace(
   "__ADM_PY_SHA__", $admPy.Sha256
 ).Replace("__ADM_JSON_B64__", $admJson.Base64).Replace(
   "__ADM_JSON_SHA__", $admJson.Sha256

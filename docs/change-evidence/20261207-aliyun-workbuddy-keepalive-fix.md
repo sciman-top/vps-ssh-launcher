@@ -5,6 +5,8 @@
 
 ## 根因定位
 
+> **2026-12-07 更正**：下文第 1 条的因果表述（“服务端回收长期未执行 refresh 的离线会话”）已被同日指纹对账推翻，请勿据此解释掉线；第 2 条的时间线实测仍然有效。12153 的根因是上游对 CN 离线会话的周期性批量吊销，与刷新间隔无关，定时刷新的作用是服务端确认的存活探针而非续命。证据与处置见[根因复核台账](20261207-workbuddy-cn-session-revocation-root-cause.md)。
+
 1. **保活策略与 Keycloak Offline Session 机制失配**：
    - WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`，`access_exp=28d`、`refresh_exp=30d`）。Keycloak 服务端会回收长期未执行 `/v2/plugin/auth/token/refresh` 的离线会话（`12153: Offline user session not found` + APISIX `401 Authorization Required`）；日常业务接口（`credits sweep`、`checkin`、`active ping`、对话）只携带 `accessToken`，无法重置离线会话活跃时间。
    - 本仓护栏将插件 `token_keepalive` 设为 `false` 后，外置脚本 `scripts/remote/cpa_workbuddy_keepalive.py` 仅按 `remaining <= --lead-days (7d)` 判断到期，导致前 21 天完全不刷新；且 Aliyun cron 沿用默认值 `max_per_run=2`。

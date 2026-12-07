@@ -1,6 +1,13 @@
 # CPA WorkBuddy 插件 runbook（bwg）
 
-> **核心不变量（2026-12-07 12153 事故固化，禁止回退）**：WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`）。积分扫描（`credits sweep`）、签到、探活与对话均只携带 `accessToken`，**不会续活 Keycloak 离线会话**；长期不调用 `/v2/plugin/auth/token/refresh` 会导致服务端销毁离线会话并报 `12153: Offline user session not found` + APISIX `401`。在保持插件 `token_keepalive: false`（防 6x/day 并发脉冲）的前提下，**必须**由外置 `scripts/remote/cpa_workbuddy_keepalive.py` 按 `--max-age-hours <= 24`（默认 `12` 小时）定期串行刷新活跃账号，**严禁**退回仅按 `--lead-days` 临期刷新或关闭定期刷新（由 `tests/test_cpa_workbuddy_keepalive.py` 与 `scripts/cpa_aliyun_guardrails.ps1` 门禁强制钉死）。
+> **核心不变量（2026-12-07 12153 事故固化，禁止回退）**：WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`），其 refresh token 是**单次轮换型**。积分扫描（`credits sweep`）、签到、探活与对话只携带 `accessToken`，因此它们**不能证明会话仍然存活**——JWT `exp` 在未来也不构成证据。上游会周期性批量吊销 CN 离线会话并报 `12153: Offline user session not found` / `invalid_grant: refresh token revoked` + APISIX `401`；这与登录时长、出口 IP、刷新频率、是否暂停使用均无关，客户端无法预防，只有账号本人重登才能恢复（证据见[根因复核台账](../change-evidence/20261207-workbuddy-cn-session-revocation-root-cause.md)）。
+>
+> 据此保持两条约束：
+>
+> 1. **定时刷新不得关闭。** 它的作用不是续命，而是唯一由服务端确认会话存活的探针：没有它，被吊销的号会带着未过期的 token 显示正常，直到某次请求失败才暴露。在保持插件 `token_keepalive: false`（避免 6x/day 全池并发刷新与死号重复续期）的前提下，由外置 `scripts/remote/cpa_workbuddy_keepalive.py` 按 `--max-age-hours <= 24` 定期串行刷新活跃账号（账号间随机间隔；刷新前复核磁盘上的 refresh token 指纹，等待期间已被轮换则跳过；遇 `429`/限流立即中止本批剩余账号；零自动重试），**严禁**退回仅按 `--lead-days` 临期刷新（由 `tests/test_cpa_workbuddy_keepalive.py` 与 `scripts/cpa_aliyun_guardrails.ps1` 门禁钉死）。提高刷新频率**不会**降低掉线概率，不要以此应对 12153。
+> 2. **一个会话只能有一方持有。** 同一会话被两方持有（两台 CPA、本机 Cockpit Tools、WorkBuddy 客户端）并续期时，旧 token 再次使用即吊销整个会话。托管号不要在本机登录、刷新或切号；凭据文件不要在两台在线的 CPA 之间复制，迁移时先停用源端再启用目标端。
+>
+> 需重登的号通过 `scripts/cpa_aliyun_guardrails.ps1 -Observe` 的 `WORKBUDDY_SESSION_HEALTH` / `WORKBUDDY_RELOGIN_REQUIRED` 查看；更新保活脚本用 `-Apply -KeepaliveOnly`，避免重建容器打断重登。
 
 **截至 2026-11-08 的最后已知插件状态**：CPA `v8.0.61`（运行时为本地 fork 二进制
 `681ce41b+gemini-raw`，SHA `31f2f9d9…`）+ WorkBuddy `0.9.89`（官方
@@ -485,3 +492,16 @@ WorkBuddy 当前应保持注册；不要把禁用实例作为常规风控措施�
 - 上游仓 `luode0320/cpa-workbuddy-plugin` 的 Issues 与 Discussions 均关闭，只能走 PR：已从 fork `sciman-top/cpa-workbuddy-plugin` 提交 `luode0320/cpa-workbuddy-plugin#4`（聚合路径以 `dynamicModelsAggregateKey` 记账并查窗口、成功时解除窗口、改用既有测试接缝并补 4 个单测；Go 1.26.10 整模块 `go test ./...` 通过，两组变异对照均按预期变红）。待上游合并发版后，按本节联合更新顺序核对 release 与 digest 再采纳；在此之前生产保持上游 1.0.2 发布件，不本地打补丁。
 - 同日对两个持续 401 的 CN 号（前缀 `6eba391d`、`b08fc269`）各发一次 keepalive（零重试）均为 `session-dead`，插件已把凭据 `note` 标为 `Session dead (12153): re-login required`，续期助手随之跳过。处置与 12-03 一致：保留现状、不停用，由用户本人在管理面重登（`login_region=cn`）；token 时间上未过期不代表会话存活。
 - **12-05 根因补查（本机第二持有方实锤）**：`sid`（Keycloak 会话 ID）+ `md5(uid)` 对账把 bwg 凭据与本机 Cockpit Tools 的 `workbuddy_accounts` 记录（文件名=md5(uid)）逐号对上。`6eba391d`（bwg 会话 `b2453971`，11-14 登录、12-03 04:35Z 由 cron 首刷）与 `b08fc269`（`8f7f7d6d`，11-01 登录、12-02 10:39Z 手工续期）在本机都有记录：12-02 14:06–14:20Z 本机 Cockpit 对这两个号做"手动刷新/切号/OAuth 重登"，日志留下 `refresh token failed: idsvc token: invalid_grant: refresh token revoked`。机制=**同一 Keycloak 会话的 refresh token 轮换被两方并发持有**：bwg 先刷（旧 token 作废），本机随后用旧 token 刷新 → 服务端判复用 → 整会话吊销（12153）。`297fa82d` 的 12-03 死亡同形（bwg 12-02 10:39Z 刷过、本机 14:06Z 刷失败）；12-03 下午用户在管理面重登的 5 个号不再被本机触碰，全部存活。**收敛原则：一个 WorkBuddy 会话只能有一方持有与续期**——bwg 托管的号不要再从本机 Cockpit/客户端刷新或切号；确需本机使用时先在管理面把该号处置掉或接受其会被顶替。`eb624ce3` 的本机记录已被用户手动删除（Cockpit 现仅存 `35a358ae` 一条现行记录），现为 bwg 单方持有，无风险；本机 12-03 10:10Z 的 OAuth 动作实为对 `35a358ae`。除非确有需要，勿在本机对 bwg 托管账号做刷新类操作——2026-12-05 当晚用户已验证：删除多余记录后风险即解除。
+
+### CN 会话批量掉线（12153）的根因更正与处置（2026-12-07）
+
+文首“核心不变量”已按本节结论改写。此前版本把 12153 归因为“长期不调用 refresh 会被销毁离线会话”，该因果**不成立，不要再据此解释掉线**：12-07 指纹对账显示被吊销的 5 枚凭据在迁移后从未被任何 CPA 实例轮换，其中一枚距签发仅 41.7 小时即被吊销；11 月的会话 28–31 天不刷新仍然存活；bwg（美国出口）与 Aliyun（国内出口）同时死亡。社区多部署在同期记录了相同波次，并实测“每天保活全程没停，一起灭”。完整证据见[根因复核台账](../change-evidence/20261207-workbuddy-cn-session-revocation-root-cause.md)。
+
+**根因**是上游对 CN realm 离线会话的周期性批量吊销，与登录时长、出口 IP、刷新频率、是否暂停使用均无关；重登即可恢复，账号本身未被封禁。客户端无法预防，能做的只有不让后果扩大：
+
+- **保持单一持有方**。refresh token 是单次轮换型，同一会话被两方持有（两台 CPA、本机 Cockpit Tools、WorkBuddy 客户端）时，旧 token 再次使用即吊销整个会话。Aliyun 托管的号不要在本机登录、刷新或切号；bwg 侧保持插件禁用、凭据归档。
+- **看服务端确认的健康，不看 JWT `exp`**。`scripts/cpa_aliyun_guardrails.ps1 -Observe` 输出 `WORKBUDDY_SESSION_HEALTH`；`needs_relogin` 的号只能由账号本人在 Aliyun 管理面重登（`login_region=cn`），agent 不代登录。`assumed_alive` 只表示尚未观察到拒绝，不是存活证明。
+- **更新保活脚本用 `-Apply -KeepaliveOnly`**。它不重建容器——重建会掐断在途流并丢弃进行中的 OAuth 登录状态；重登期间尤其不要运行完整 `-Apply`。
+- **不要**以提高刷新频率、更换出口或提前降频应对 12153，上述数据表明均无效。
+
+死号在重登前不写 `disabled`（上游 manual-toggle-only 策略），插件探活间隔 4 小时，期间仍可能被调度命中并让单次请求失败；这是已知的探测延迟，不是回归。
