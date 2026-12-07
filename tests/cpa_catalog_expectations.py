@@ -21,12 +21,14 @@ literals.
 # gpt-6.1-sol / gpt-6.1-terra retired 2026-11-13 after the upstream catalog
 # dropped both names (400 model_not_found); restored 2026-11-14 (user
 # directive) after a GET /backend-api/codex/models probe served both slugs
-# again. gpt-6.1-terra retired on user directive on 2026-11-26.
+# again. gpt-6.1-terra retired on user directive on 2026-11-26 and re-opened
+# on user directive on 2026-12-07.
 # Catalog retirement now requires an explicit user directive
 # (docs/runbooks/cpa-catalog-change-checklist.md 前置铁律).
 OAUTH_ROUTE_ALIASES = [
     "gpt-6-luna",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
     "gpt-6.2-sol",
 ]
 
@@ -83,6 +85,17 @@ ANTIGRAVITY_OAUTH_EXCLUSIONS = [
     "claude-sonnet-5-5-high",
     "gpt-oss-120b-medium",
     "gemini-4-carbon-high",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash-thinking",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-sonar",
+    "gemini-4-hydrogen-tiered-high",
+    "gemini-4-hydrogen-tiered-xhigh",
+    "tab_flash_lite_preview",
+    "tab_jump_flash_lite_preview",
 ]
 
 # Claude (Anthropic Pro) OAuth lane aliases: declared 2026-10-17, retired
@@ -106,11 +119,7 @@ ADMISSION_LANE_MODELS = {
         "glm-5.3-flash-wb",
         "glm-5.4-wb",
         "hy4flash",
-        # minimax-m4 opened as a bare CN plugin pin 2026-12-04 (user
-        # directive) after surfacing via the plugin's dynamic catalog.
         "minimax-m4",
-        # mimo-v2.6-pro was a CN plugin exclusion from the 2026-11-25
-        # snapshot; the 2026-12-05 user directive opened it as a bare pin.
         "mimo-v2.6-pro",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),

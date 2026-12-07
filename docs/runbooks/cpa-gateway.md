@@ -646,8 +646,8 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
 （真源 manifest、同步点、commit→apply→doctor 顺序与已知坑）。
 
 - 现役五条 lane 分别是 `chatgpt-oauth`（`gpt-6-luna` /
-  `gpt-6.1-sol` / `gpt-6.2-sol`；`gpt-5.6-luna` 于 2026-11-20 退役、
-  `gpt-6.1-terra` 于 2026-11-26 按用户指令退役，两者均保留排除项）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
+  `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol`；`gpt-5.6-luna` 于 2026-11-20 退役保留排除项，
+  `gpt-6.1-terra` 于 2026-11-26 退役后于 2026-12-07 重新开放并移出 `oauth_exclusions`）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
   `antigravity-oauth`（`gemini-3.8-flash-high` / `gemini-4-hydrogen-xhigh` /
   `gemini-4-argon-high` / `gemini-4-neon-xhigh` / `claude-opus-5-5-high` /
   `claude-sonnet-5-5-high`，2026-11-16..19 扩池）、CN `workbuddy-oauth`
@@ -764,7 +764,7 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
   文本信号进入对应 lane 的熔断。
 - **容量信号分两个作用域。** `model_capacity_markers`（本栈 `chatgpt-oauth` = `selected model
   is at capacity`、`model_at_capacity`、`server_is_overloaded`）里的文本按**单个模型**冷却，只停该模型：
-  `chatgpt-oauth` 一条凭据承载 `gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.2-sol`，
+  `chatgpt-oauth` 一条凭据承载 `gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol`，
   2026-10-10 与 2026-11-27 实测 `gpt-6-luna` 的容量/过载事件（包括 Codex Desktop 新建线程时后台派生的两路 `ephemeralGenerationModel="gpt-6-luna"` 标题/建议生成撞上流内 `server_is_overloaded`）把整条 lane 冷却后，紧接着的主对话
   `gpt-6.1-sol` 请求被本地拒绝并回 `retry_after=314..471` —— 桌面侧直接断流，而主模型本身与 CPA 核心该模型的 shard 从未进入冷却。其余文本（`usage_limit_reached`、`rate limit`、`usage limit`）与"无标记的
   `429/503`"描述的是**凭据/账号**，仍然停整条 lane。流内 `response.failed` / `error` 事件嵌套的 `headers.retry-after`（或 `retry-after-ms`）由 `codex_overload_retry_after` 提取入 `model_retry_after`，使该模型首击即对齐 CPA 核心的模型级冷却窗口而不污染 `chatgpt-risk.json`。模型级窗口同样走
@@ -1498,7 +1498,7 @@ strict doctor 扫描活动 `type=codex` OAuth JSON 的到期元数据、保留�
 `cooldown_next_retry_after`、`catalog_gpt6_luna`、`catalog_oauth_aliases`、
 `catalog_oauth_missing` 与 `luna_state`。**在册性按整条 OAuth 路由判断**，期望
 别名集合由 `cpa_provider_routes.json` 的 `oauth_routes` 派生（当前为
-`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.2-sol`），而不是只看规范名
+`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol`），而不是只看规范名
 `gpt-6-luna`：上游/账号侧的模型授权会变动，个别别名可能消失而同路由其他别名
 仍在服务。因此：
 

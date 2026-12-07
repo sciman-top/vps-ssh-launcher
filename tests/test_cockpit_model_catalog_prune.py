@@ -178,7 +178,6 @@ def test_local_policy_retires_names_withdrawn_from_the_gateway() -> None:
     retired = set(policy["retired_models"])
     assert {
         "gpt-reserve",
-        "gpt-6.1-terra",
         "gpt-6.1-sol-input",
         "gpt-5.6-terra",
         "gpt-5.6-luna",
@@ -192,6 +191,7 @@ def test_local_policy_retires_names_withdrawn_from_the_gateway() -> None:
         "hy4free",
         "hy4flash-free",
     } <= retired
+    assert "gpt-6.1-terra" not in retired
     assert "hy4flash" not in retired
     assert "glm-5.3" not in retired
     assert "glm-5.3-flash" not in retired

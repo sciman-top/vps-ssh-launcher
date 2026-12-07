@@ -28,7 +28,7 @@ CPA 的 `max-context-length` 对齐 Codex 的 `context_window` 与
 
 | 容量 | 自动压缩阈值 | 模型 |
 | ---: | ---: | --- |
-| 272000 | 200000 | `gpt-6-luna`, `gpt-6.2-astra` |
+| 272000 | 200000 | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-astra` |
 | 500000 | 320000 | `gpt-6.1-sol`, `gpt-6.2-sol` |
 | 1000000 | 320000 | `glm-5.3-flash`, `glm-5.3-flash-start`, `glm-5.4`, `glm-5.3-flash-wb`, `glm-5.4-wb`, `deepseek-v4.1-flash`, `hy4flash` |
 | 1048576 | 320000 | `gemini-4-hydrogen-xhigh` |
