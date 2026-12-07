@@ -727,6 +727,36 @@ docker logs cli-proxy-api --since 30m 2>&1 | grep -iE 'server_is_overloaded|usag
    - 若**新会话首个请求也立刻 404**，才升级为网关侧排查（forward dedup
      对 item id 的重放路径），并按第 7 节投影闭环留证。
 
+7. **握手期过载重试（2026-12-07 上线并开启）**：BWG 的 fork 二进制现在会在
+   **握手阶段**遇到 `server_is_overloaded` 时，用同一凭据、同一请求体重发
+   （`upstream.codex.overload-retry`：默认 2 次，间隔 2s、4s）。它比被关闭的
+   `stream-bootstrap-buffering` 窄得多：只扣握手帧，遇到第一个非握手帧立即放行，
+   所以不延迟已开始生成的回合，也**绝不重放已产生任何输出的请求**。
+   - **与上面第 5 点的关系不变**：重试预算耗尽后仍返回同款过载错误，conductor 照旧
+     落冷却、admission 照旧镜像。所以 `cooling down; retry after Ns` 与
+     `503 auth_unavailable` 仍会出现，只是应当更少。
+   - **确认它在工作**（唯一能看到重试的地方是容器日志；admission journal 看不到
+     CPA 内部的中间重试）：
+
+     ```bash
+     docker logs cli-proxy-api --since 2h 2>&1 | grep 'overload rejection before any output'
+     ```
+
+     有命中 = 发生了握手期拒绝并在 CPA 内部重发；无命中要么是没有被拒，要么是
+     配置未生效。**先核对配置再下结论**：
+     `python3 -c "import yaml;print(yaml.safe_load(open('/opt/cliproxyapi/config.yaml'))['upstream']['codex']['overload-retry'])"`
+     应为 `enabled: True`，且 doctor 的 `runtime_binary_hash=MATCH`
+     （旧二进制不识别该键，会静默忽略）。
+   - **效果判读**：对比开启前后 admission journal 里 `lane=chatgpt-oauth` 的
+     `capacity=true` 占比（开启前 72h 实测 32.4%）。重试成功的请求在 journal 里
+     只表现为一次 `completed`，并且**不触发**模型冷却。
+   - **已知代价**：重试不遵守上游的 retry-after 提示，每次被拒最多多发 2 个请求。
+     若需要关掉：把 `scripts/remote/cpa_policy.py` 的
+     `EXPECTED_CODEX["overload-retry"]["enabled"]` 与 `cpa-guardrail-apply.sh` 的写入值
+     改回 `False`（同提交改对应测试与夹具），车道空窗时
+     `scripts/cpa_bwg_guardrails.ps1 -Profile bwg -Apply`；二进制与镜像无需变更。
+     详见 [上线记录](../change-evidence/20261207-bwg-cpa-handshake-overload-retry.md)。
+
 ## 7. 变更与投影闭环（runbook 重投影）
 
 改**路由清单 / guardrail / admission 参数**时的固定顺序：
