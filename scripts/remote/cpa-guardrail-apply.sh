@@ -1589,12 +1589,6 @@ if aliyun_cn_env_path.is_file():
                     "max-context-length": 1000000,
                     "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
                 },
-                {
-                    "name": "glm-5.4",
-                    "alias": "glm-5.4",
-                    "max-context-length": 1000000,
-                    "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
-                },
                 # The WorkBuddy CN models are delegated through this slot. A model whose
                 # window the manifest pins in oauth_settings.workbuddy-provider needs the
                 # same pin here: that setting applies to models the plugin registers
@@ -3162,10 +3156,7 @@ expected = {
         "gpt-6.1-terra",
         "gpt-6.2-sol",
     ],
-    "zhipu-coding-plan": [
-        "glm-5.3-flash",
-        "glm-5.4",
-    ],
+    "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [
     ],
     "antigravity-oauth": [

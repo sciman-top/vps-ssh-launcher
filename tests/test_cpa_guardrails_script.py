@@ -2648,7 +2648,6 @@ except Exception as exc:
         for slot, expected in {
             4: {
                 "glm-5.3-flash",
-                "glm-5.4",
             },
         }.items():
             provider = next(
@@ -2670,18 +2669,6 @@ except Exception as exc:
                     "thinking-levels": ["low", "medium", "high", "xhigh"],
                 },
             )
-            glm_54 = next(
-                model for model in provider["models"] if model["name"] == "glm-5.4"
-            )
-            self.assertEqual(
-                glm_54,
-                {
-                    "name": "glm-5.4",
-                    "alias": "glm-5.4",
-                    "max-context-length": 1000000,
-                    "thinking-levels": ["low", "medium", "high", "xhigh"],
-                },
-            )
         self.assertFalse(
             any(provider["slot"] == 3 for provider in route_manifest["providers"])
         )
@@ -2691,7 +2678,7 @@ except Exception as exc:
         )
         self.assertEqual(
             route_manifest["apply_patch_filter_models"],
-            ["glm-5.3-flash", "glm-5.4"],
+            ["glm-5.3-flash"],
         )
         import runpy
 
@@ -2699,18 +2686,10 @@ except Exception as exc:
             str(Path(__file__).parents[1] / "scripts/remote/cpa_policy.py")
         )
         self.assertEqual(
-            policy["EXPECTED_PAYLOAD_TOOL_RULES"]["filter"][-2:],
+            policy["EXPECTED_PAYLOAD_TOOL_RULES"]["filter"][-1:],
             [
                 {
                     "models": [{"name": "glm-5.3-flash"}],
-                    "params": [
-                        'tools.#(type=="custom")',
-                        'input.#(type=="additional_tools")#.tools.#(name=="functions")#'
-                        '.tools.#(name=="apply_patch")#',
-                    ],
-                },
-                {
-                    "models": [{"name": "glm-5.4"}],
                     "params": [
                         'tools.#(type=="custom")',
                         'input.#(type=="additional_tools")#.tools.#(name=="functions")#'

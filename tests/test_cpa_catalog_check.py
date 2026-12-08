@@ -224,14 +224,14 @@ def test_local_cockpit_policy_cannot_retire_a_live_alias(
     # retired with the OpenCode slot on 2026-11-20 and would silently pass.
     policy = tmp_path / "cockpit_local_provider_policy.json"
     policy.write_text(
-        json.dumps({"retired_hosts": [], "retired_models": ["glm-5.4"]}),
+        json.dumps({"retired_hosts": [], "retired_models": ["glm-5.3-flash"]}),
         encoding="utf-8",
     )
     monkeypatch.setattr(cpa_catalog_check, "COCKPIT_POLICY", policy)
     errors = cpa_catalog_check.check()
-    assert any("glm-5.4" in error and "retired_models" in error for error in errors), (
-        errors
-    )
+    assert any(
+        "glm-5.3-flash" in error and "retired_models" in error for error in errors
+    ), errors
 
 
 def test_context_overrides_must_match_live_manifest_windows(
@@ -317,7 +317,7 @@ def test_context_overrides_compact_threshold_must_be_int_within_ceiling(
                         "auto_compact_token_limit": 900001,
                     },
                     {
-                        "slug": "glm-5.4",
+                        "slug": "hy4flash",
                         "context_window": 1000000,
                         "max_context_window": 1000000,
                         "auto_compact_token_limit": "256000",
@@ -342,7 +342,7 @@ def test_context_overrides_compact_threshold_must_be_int_within_ceiling(
         "glm-5.3-flash" in error and "between 1 and 900000" in error for error in errors
     ), errors
     assert any(
-        "auto_compact_token_limit='256000'" in error and "glm-5.4'" in error
+        "auto_compact_token_limit='256000'" in error and "hy4flash'" in error
         for error in errors
     ), errors
     assert not any(

@@ -2807,7 +2807,6 @@ def validate_config(
             "deepseek-v4.1-flash",
             "glm-5.3-flash",
             "glm-5.3-flash-wb",
-            "glm-5.4",
             "hy4flash",
             "mimo-v2.6-pro",
         }

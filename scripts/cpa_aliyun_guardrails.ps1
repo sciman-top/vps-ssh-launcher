@@ -101,7 +101,7 @@ check_sha /opt/cliproxyapi-cn/cpa_provider_routes.json "__ROUTES_SHA__" "cpa_pro
 check_sha /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py "__KEEPALIVE_SHA__" "cpa-workbuddy-keepalive.py" || DRIFT_FAIL=1
 
 echo "==config-hardening=="
-python3 - <<'PY'
+if ! python3 - <<'PY'
 import json, urllib.request, yaml
 from pathlib import Path
 
@@ -138,6 +138,22 @@ routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json"
 compat_names = {p.get("name") for p in cfg.get("api-keys", {}).get("openai-compatibility", []) if isinstance(p, dict)}
 if "zcode-start-plan" in compat_names:
     issues.append("zcode-start-plan.present")
+want_zhipu_models = [
+    m.get("alias") or m.get("name")
+    for p in routes_manifest.get("providers", [])
+    if isinstance(p, dict) and p.get("name") == "zhipu-plan"
+    for m in p.get("models", [])
+    if isinstance(m, dict)
+]
+actual_zhipu_models = [
+    m.get("alias") or m.get("name")
+    for p in cfg.get("api-keys", {}).get("openai-compatibility", [])
+    if isinstance(p, dict) and p.get("name") == "zhipu-plan"
+    for m in p.get("models", [])
+    if isinstance(m, dict)
+]
+if actual_zhipu_models != want_zhipu_models:
+    issues.append("zhipu-plan.models")
 wb_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("workbuddy-provider", []))
 want_wb_excl = set(routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []))
 if not want_wb_excl.issubset(wb_excl):
@@ -172,6 +188,9 @@ print(f"models_count={len(models)} models={models}")
 if issues:
     raise SystemExit(1)
 PY
+then
+  DRIFT_FAIL=1
+fi
 
 echo "==keepalive-and-cron=="
 if [ -f /etc/cron.d/cpa-workbuddy-keepalive-cn ]; then
@@ -350,9 +369,33 @@ routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json"
 api_keys = cfg.setdefault("api-keys", {})
 compat = api_keys.get("openai-compatibility", [])
 if isinstance(compat, list):
-    api_keys["openai-compatibility"] = [
-        p for p in compat if not (isinstance(p, dict) and p.get("name") == "zcode-start-plan")
-    ]
+    zhipu_manifest = next(
+        (p for p in routes_manifest.get("providers", []) if isinstance(p, dict) and p.get("name") == "zhipu-plan"),
+        None,
+    )
+    want_zhipu_models = []
+    if isinstance(zhipu_manifest, dict):
+        for m in zhipu_manifest.get("models", []):
+            if not isinstance(m, dict):
+                continue
+            entry = {"name": m["name"], "alias": m.get("alias") or m["name"]}
+            if isinstance(m.get("max-context-length"), int):
+                entry["max-context-length"] = m["max-context-length"]
+            if isinstance(m.get("thinking-levels"), list):
+                entry["thinking"] = {"levels": list(m["thinking-levels"])}
+            want_zhipu_models.append(entry)
+    new_compat = []
+    for p in compat:
+        if not isinstance(p, dict):
+            new_compat.append(p)
+            continue
+        if p.get("name") == "zcode-start-plan":
+            continue
+        if p.get("name") == "zhipu-plan":
+            p = dict(p)
+            p["models"] = want_zhipu_models
+        new_compat.append(p)
+    api_keys["openai-compatibility"] = new_compat
 
 oauth_cfg = cfg.setdefault("oauth", {})
 excl_cfg = oauth_cfg.setdefault("excluded-models", {})

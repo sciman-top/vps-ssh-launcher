@@ -620,7 +620,6 @@ def main():
                 "api-key-entries": [{"api-key": "fixture-glm"}],
                 "models": [
                     {"name": "glm-5.3-flash", "alias": "glm-5.3-flash"},
-                    {"name": "glm-5.4", "alias": "glm-5.4"},
                 ],
             },
         ],

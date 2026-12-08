@@ -557,7 +557,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         }
         self.assertEqual(
             set(slot_models),
-            set(delegated) | {"glm-5.3-flash", "glm-5.4"},
+            set(delegated) | {"glm-5.3-flash"},
         )
         for alias in delegated:
             with self.subTest(alias=alias):

@@ -6,14 +6,12 @@
     "E9"
   ],
   "apply_patch_filter_models": [
-    "glm-5.3-flash",
-    "glm-5.4"
+    "glm-5.3-flash"
   ],
   "zhipu_developer_role_override": {
     "from_protocol": "responses",
     "models": [
-      "glm-5.3-flash",
-      "glm-5.4"
+      "glm-5.3-flash"
     ]
   },
   "workbuddy_developer_role_override": {
@@ -59,12 +57,6 @@
         {
           "name": "glm-5.3-flash",
           "alias": "glm-5.3-flash",
-          "max-context-length": 1000000,
-          "thinking-levels": ["low", "medium", "high", "xhigh"]
-        },
-        {
-          "name": "glm-5.4",
-          "alias": "glm-5.4",
           "max-context-length": 1000000,
           "thinking-levels": ["low", "medium", "high", "xhigh"]
         }
@@ -266,7 +258,8 @@
     "glm-5.4-wb",
     "glm-5.3-flash-start",
     "minimax-m4",
-    "gemini-4-hydrogen-xhigh"
+    "gemini-4-hydrogen-xhigh",
+    "glm-5.4"
   ],
   "codex_api_key_exclusions": [
     "gpt-6-luna",

@@ -120,10 +120,7 @@ ADMISSION_LANE_MODELS = {
         "mimo-v2.6-pro",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
-    "zhipu-coding-plan": [
-        "glm-5.3-flash",
-        "glm-5.4",
-    ],
+    "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [],
     "antigravity-oauth": list(ANTIGRAVITY_OAUTH_ROUTE_ALIASES),
 }
@@ -178,7 +175,7 @@ PROVIDER_MATRIX_TAIL = [
     # The bare deepseek-v4.1-flash name stays OUT of the provider matrix:
     # it rides the workbuddy plugin lane (shared-subscription policy,
     # matrix probes forbidden; cpa-health.py skips it explicitly).
-    "glm-5.4",
+    # glm-5.4 retired 2026-12-08 (user directive).
     # codex_api_key_routes follow the provider block in the matrix order.
     # muse-spark-1.3-contributor retired 2026-10-18 with the slot-2 channel
     # (user decision). deepseek-v4.1-flash moved the same day to the
