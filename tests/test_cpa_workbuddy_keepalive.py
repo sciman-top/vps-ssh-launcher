@@ -6,6 +6,8 @@ import base64
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -682,6 +684,44 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             ps1.index('write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.py")'),
         )
         self.assertLess(py_exit, ps1.index('"CN_CONFIG_HARDENING_APPLIED"'))
+
+    def test_observe_reports_session_health_even_when_config_check_fails(self) -> None:
+        """A route/config drift must not hide an independent re-login warning."""
+        bash = (
+            str(Path("C:/Program Files/Git/bin/bash.exe"))
+            if os.name == "nt"
+            else shutil.which("bash")
+        )
+        if not bash or not Path(bash).is_file():
+            self.skipTest("Bash unavailable")
+        source = (ROOT / "scripts/cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        start = source.index('echo "==config-hardening=="')
+        end = source.index('echo "==keepalive-and-cron=="', start)
+        block = source[start:end]
+        # Substitute only the Python check; execute the actual shell control flow.
+        py_start = block.index("\n", block.index("python3 - <<'PY'")) + 1
+        py_end = block.index("\nPY\n", py_start)
+        for check_rc in (0, 1):
+            with self.subTest(check_rc=check_rc):
+                script = (
+                    "set -eu\nDRIFT_FAIL=0\n"
+                    + f"python3() {{ cat >/dev/null; return {check_rc}; }}\n"
+                    + block[:py_start]
+                    + f"raise SystemExit({check_rc})"
+                    + block[py_end:]
+                    + '\necho WORKBUDDY_RELOGIN_REQUIRED\nexit "$DRIFT_FAIL"\n'
+                )
+                result = subprocess.run(
+                    [bash, "-c", script],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                self.assertIn("WORKBUDDY_RELOGIN_REQUIRED", result.stdout)
+                self.assertEqual(result.returncode, check_rc, result.stderr)
 
     def test_keycloak_offline_session_keepalive_invariant_locked(self) -> None:
         """Prevent regression to expiry-only keepalive that triggers 12153."""

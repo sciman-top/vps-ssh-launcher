@@ -1,0 +1,487 @@
+diff --git a/workbuddy/authfile.go b/workbuddy/authfile.go
+index f40e422..73ca94d 100644
+--- a/workbuddy/authfile.go
++++ b/workbuddy/authfile.go
+@@ -215,6 +215,9 @@ func buildAuthFileJSON(sa *storedAuth, disabled bool, note string, extra map[str
+ 	for k, v := range extra {
+ 		out[k] = v
+ 	}
++	if sa.SessionDeadRefreshSHA256 != "" {
++		out["session_dead_refresh_sha256"] = sa.SessionDeadRefreshSHA256
++	}
+ 	return json.Marshal(out)
+ }
+ 
+@@ -242,6 +245,11 @@ func mergeAuthDoc(raw []byte, sa *storedAuth) ([]byte, error) {
+ 	}
+ 	doc["auth"] = nested["auth"]
+ 	doc["account"] = nested["account"]
++	if sessionIsDead(sa) {
++		doc["session_dead_refresh_sha256"] = refreshTokenDigest(sa.Auth.RefreshToken)
++	} else {
++		delete(doc, "session_dead_refresh_sha256")
++	}
+ 	return json.Marshal(doc)
+ }
+ 
+diff --git a/workbuddy/failover_retry.go b/workbuddy/failover_retry.go
+index 1865617..a452190 100644
+--- a/workbuddy/failover_retry.go
++++ b/workbuddy/failover_retry.go
+@@ -111,6 +111,9 @@ func pickNextAuthForModel(currentAuthID, model string) (nextAuthID string, nextS
+ 			_ = phys
+ 			continue
+ 		}
++		if sessionIsDead(sa) {
++			continue
++		}
+ 
+ 		// Defensive: ensure the stored auth actually carries a token
+ 		// worth retrying on. An empty Access/Refresh would 401
+diff --git a/workbuddy/keepalive.go b/workbuddy/keepalive.go
+index cff70ce..c28c721 100644
+--- a/workbuddy/keepalive.go
++++ b/workbuddy/keepalive.go
+@@ -125,11 +125,12 @@ func refreshCall(sa *storedAuth) (json.RawMessage, []byte, int, error) {
+ var refreshCallFn = refreshCall
+ 
+ type refreshFlight struct {
+-	done   chan struct{}
+-	tokens storedTokens
+-	status int
+-	raw    []byte
+-	err    error
++	inputRT string
++	done    chan struct{}
++	tokens  storedTokens
++	status  int
++	raw     []byte
++	err     error
+ }
+ 
+ type refreshedRecord struct {
+@@ -228,6 +229,26 @@ func refreshTokensSingleFlight(
+ 		return storedTokens{}, 0, nil, fmt.Errorf("no refreshToken")
+ 	}
+ 	callerRT := sa.Auth.RefreshToken
++	deadError := func(diskSA *storedAuth) bool { return sessionIsDead(diskSA) }
++	// Durable state can supersede our cache after re-login or another writer.
++	if readDiskFn != nil {
++		if diskSA, derr := readDiskFn(); derr == nil && diskSA != nil {
++			if deadError(diskSA) {
++				return storedTokens{}, http.StatusUnauthorized, nil, fmt.Errorf("session dead (12153): re-login required")
++			}
++			if strings.TrimSpace(diskSA.Auth.RefreshToken) != "" && diskSA.Auth.RefreshToken != callerRT {
++				if adoptOnDiskPreChange && strings.TrimSpace(diskSA.Auth.AccessToken) != "" {
++					return diskSA.Auth, http.StatusOK, nil, nil
++				}
++				sa = cloneStoredAuth(sa)
++				sa.Auth = diskSA.Auth
++				callerRT = sa.Auth.RefreshToken
++			}
++		}
++	}
++	if sessionIsDead(sa) {
++		return storedTokens{}, http.StatusUnauthorized, nil, fmt.Errorf("session dead (12153): re-login required")
++	}
+ 
+ 	refreshFlightMu.Lock()
+ 	if rec, ok := latestRefreshedByKey[key]; ok {
+@@ -242,9 +263,21 @@ func refreshTokensSingleFlight(
+ 	if existing, ok := refreshFlights[key]; ok {
+ 		refreshFlightMu.Unlock()
+ 		<-existing.done
++		// A new login can arrive while an old-session refresh is in flight.
++		// Never return the old flight's tokens to a different session.
++		if readDiskFn != nil {
++			if diskSA, derr := readDiskFn(); derr == nil && deadError(diskSA) {
++				return storedTokens{}, http.StatusUnauthorized, nil, fmt.Errorf("session dead (12153): re-login required")
++			}
++			if diskSA, derr := readDiskFn(); derr == nil && diskSA != nil &&
++				diskSA.Auth.RefreshToken != "" && diskSA.Auth.RefreshToken != existing.inputRT &&
++				diskSA.Auth.RefreshToken != existing.tokens.RefreshToken && diskSA.Auth.AccessToken != "" {
++				return diskSA.Auth, http.StatusOK, nil, nil
++			}
++		}
+ 		return existing.tokens, existing.status, existing.raw, existing.err
+ 	}
+-	flight := &refreshFlight{done: make(chan struct{})}
++	flight := &refreshFlight{done: make(chan struct{}), inputRT: callerRT}
+ 	refreshFlights[key] = flight
+ 	refreshFlightMu.Unlock()
+ 
+@@ -258,6 +291,11 @@ func refreshTokensSingleFlight(
+ 	reqSA := cloneStoredAuth(sa)
+ 	if readDiskFn != nil {
+ 		if diskSA, derr := readDiskFn(); derr == nil && diskSA != nil {
++			if deadError(diskSA) {
++				flight.status = http.StatusUnauthorized
++				flight.err = fmt.Errorf("session dead (12153): re-login required")
++				return storedTokens{}, flight.status, nil, flight.err
++			}
+ 			diskRT := strings.TrimSpace(diskSA.Auth.RefreshToken)
+ 			if diskRT != "" && diskRT != reqSA.Auth.RefreshToken {
+ 				if adoptOnDiskPreChange && strings.TrimSpace(diskSA.Auth.AccessToken) != "" {
+@@ -285,6 +323,11 @@ func refreshTokensSingleFlight(
+ 			(isSessionDeadError(string(raw)) || isSessionDeadError(err.Error())) &&
+ 			readDiskFn != nil {
+ 			if diskSA, derr := readDiskFn(); derr == nil && diskSA != nil {
++				if deadError(diskSA) {
++					flight.status = http.StatusUnauthorized
++					flight.err = fmt.Errorf("session dead (12153): re-login required")
++					return storedTokens{}, flight.status, nil, flight.err
++				}
+ 				diskRT := strings.TrimSpace(diskSA.Auth.RefreshToken)
+ 				if diskRT != "" && diskRT != sentRT && strings.TrimSpace(diskSA.Auth.AccessToken) != "" {
+ 					flight.tokens = diskSA.Auth
+@@ -303,6 +346,10 @@ func refreshTokensSingleFlight(
+ 		flight.status = status
+ 		flight.raw = raw
+ 		flight.err = err
++		if status != http.StatusTooManyRequests && status < 500 &&
++			(isSessionDeadError(string(raw)) || isSessionDeadError(err.Error())) {
++			deadSessionTokens.Store(key, refreshTokenDigest(sentRT))
++		}
+ 		return storedTokens{}, status, raw, err
+ 	}
+ 
+@@ -314,6 +361,19 @@ func refreshTokensSingleFlight(
+ 		return storedTokens{}, status, raw, flight.err
+ 	}
+ 	updated := applyRefreshedTokens(reqSA.Auth, tok)
++	// A login completed while the refresh was on the wire. Preserve its tokens.
++	if readDiskFn != nil {
++		if diskSA, derr := readDiskFn(); derr == nil && deadError(diskSA) {
++			flight.status = http.StatusUnauthorized
++			flight.err = fmt.Errorf("session dead (12153): re-login required")
++			return storedTokens{}, flight.status, nil, flight.err
++		}
++		if diskSA, derr := readDiskFn(); derr == nil && diskSA != nil &&
++			diskSA.Auth.RefreshToken != "" && diskSA.Auth.AccessToken != "" &&
++			diskSA.Auth.RefreshToken != sentRT && diskSA.Auth.RefreshToken != updated.RefreshToken {
++			updated = diskSA.Auth
++		}
++	}
+ 	flight.tokens = updated
+ 	flight.status = status
+ 	flight.raw = raw
+@@ -357,13 +417,14 @@ func refreshOneAuth(authIndex, authID string) (string, error) {
+ 			if derr := markSessionDead(authIndex, authID, sa); derr != nil {
+ 				return "session-dead", fmt.Errorf("session dead; flag failed: %v", derr)
+ 			}
+-			return "session-dead", fmt.Errorf("session dead (12153): flagged disabled")
++			return "session-dead", fmt.Errorf("session dead (12153): re-login required")
+ 		}
+ 		return "failed", fmt.Errorf("refresh rejected (HTTP %d): %s", status, truncateRedacted(err.Error(), 120))
+ 	}
+ 
++	previousRT := sa.Auth.RefreshToken
+ 	sa.Auth = updated
+-	if err := persistAuthTokens(authIndex, sa); err != nil {
++	if err := persistAuthTokens(authIndex, sa, previousRT); err != nil {
+ 		return "error", fmt.Errorf("persist: %w", err)
+ 	}
+ 	return "refreshed", nil
+@@ -381,11 +442,18 @@ func refreshOneAuth(authIndex, authID string) (string, error) {
+ // on every write, undoing the merge we just preserved. A direct physical
+ // write is the only channel where the watcher applies top-level disabled to
+ // the scheduler.
+-func persistAuthTokens(authIndex string, sa *storedAuth) error {
++func persistAuthTokens(authIndex string, sa *storedAuth, previousRT string) error {
+ 	phys, err := hostAuthGetPhysical(authIndex)
+ 	if err != nil {
+ 		return err
+ 	}
++	current, err := parseStored(phys.JSON)
++	if err != nil {
++		return err
++	}
++	if current.Auth.RefreshToken != previousRT && current.Auth.RefreshToken != sa.Auth.RefreshToken {
++		return fmt.Errorf("credential changed during refresh; refusing stale write")
++	}
+ 	name := phys.Name
+ 	if name == "" {
+ 		name = authFileNameFor(sa)
+@@ -412,12 +480,21 @@ func markSessionDead(authIndex, authID string, sa *storedAuth) error {
+ 		// Already manually disabled — nothing to do.
+ 		return nil
+ 	}
+-	log.Printf("[keepalive] session dead for %s (auth_index=%s): refresh token expired, not auto-disabling (manual-toggle-only policy)", authID, authIndex)
++	log.Printf("[keepalive] session dead for %s (auth_index=%s): upstream rejected session; re-login required", authID, authIndex)
+ 	var doc map[string]any
+ 	if err := json.Unmarshal(phys.JSON, &doc); err != nil {
+ 		return err
+ 	}
+ 	doc["note"] = "Session dead (12153): re-login required"
++	current, err := parseStored(phys.JSON)
++	if err != nil {
++		return err
++	}
++	if current.Auth.RefreshToken != sa.Auth.RefreshToken {
++		return nil
++	}
++	digest := refreshTokenDigest(sa.Auth.RefreshToken)
++	doc["session_dead_refresh_sha256"] = digest
+ 	raw, err := json.Marshal(doc)
+ 	if err != nil {
+ 		return err
+@@ -426,7 +503,11 @@ func markSessionDead(authIndex, authID string, sa *storedAuth) error {
+ 	if name == "" {
+ 		name = authFileNameFor(sa)
+ 	}
+-	return persistAuthDirect(name, phys.Path, "", raw)
++	if err := persistAuthDirect(name, phys.Path, "", raw); err != nil {
++		return err
++	}
++	deadSessionTokens.Store(refreshAccountKey(sa, "", ""), digest)
++	return nil
+ }
+ 
+ // keepaliveSummary is one row of the daily run, surfaced via the
+diff --git a/workbuddy/lifecycle.go b/workbuddy/lifecycle.go
+index e7df8d2..f15f65b 100644
+--- a/workbuddy/lifecycle.go
++++ b/workbuddy/lifecycle.go
+@@ -82,6 +82,7 @@ func pruneLifecycleState() {
+ //   - 自动耗尽路径（extra=nil，唯一剩余调用方是 reconcileOneAccount 的 lifecycleDisable）：
+ //     账号处于启用态时写 disabled:true + exhausted_disable:true；4 小时签到 reconcile
+ //     在积分恢复后清除这对标记。已禁用的号原样保留既有标记，不额外加标记。
++//
+ // [参数] authIndex：宿主 auth_index；authID：账号标识；sa：凭据；cr：当前积分；
+ // reason：附加到 note 的原因片段；extra：需要并入 auth 文件的额外顶层键。
+ // [返回] 写盘错误。
+@@ -284,6 +285,9 @@ func syncAuthNote(authIndex, authID string, sa *storedAuth, cr *creditsSummary,
+ 		return nil
+ 	}
+ 	note := displayNote(sa, cr, disabled)
++	if sessionIsDead(sa) {
++		note = "Session dead (12153): re-login required"
++	}
+ 	if lifecycleStateUnchanged(authID, disabled, note) {
+ 		return nil
+ 	}
+@@ -670,11 +674,15 @@ func listEntryMatchesUID(f pluginapi.HostAuthFileEntry, uid, wantName string) bo
+ // enrichAuthMetadata builds Metadata map for AuthData (type/logo/note/disabled).
+ func enrichAuthMetadata(sa *storedAuth, cr *creditsSummary, disabled bool) map[string]any {
+ 	note := displayNote(sa, cr, disabled)
++	if sessionIsDead(sa) {
++		note = "Session dead (12153): re-login required"
++	}
+ 	return map[string]any{
+-		"type":     providerName,
+-		"provider": providerName,
+-		"logo":     pluginLogoURL,
+-		"note":     note,
+-		"disabled": disabled,
++		"session_dead": sessionIsDead(sa),
++		"type":         providerName,
++		"provider":     providerName,
++		"logo":         pluginLogoURL,
++		"note":         note,
++		"disabled":     disabled,
+ 	}
+ }
+diff --git a/workbuddy/main.go b/workbuddy/main.go
+index a9e87d8..aa294e1 100644
+--- a/workbuddy/main.go
++++ b/workbuddy/main.go
+@@ -510,8 +510,9 @@ var modelAliasCache struct {
+ 
+ // storedAuth is the on-disk shape of a workbuddy credential.
+ type storedAuth struct {
+-	Auth    storedTokens  `json:"auth"`
+-	Account storedAccount `json:"account"`
++	Auth                     storedTokens  `json:"auth"`
++	Account                  storedAccount `json:"account"`
++	SessionDeadRefreshSHA256 string        `json:"session_dead_refresh_sha256,omitempty"`
+ }
+ 
+ type storedTokens struct {
+@@ -593,6 +594,9 @@ func parseStored(raw []byte) (*storedAuth, error) {
+ 		sa.Account = storedAccount{UID: flat.UID, EnterpriseID: flat.EnterpriseID, Nickname: flat.Nickname}
+ 	}
+ 	// 2. 三种形态都必须拿到 accessToken 才算有效凭证。
++	if marker, ok := probe["session_dead_refresh_sha256"]; ok {
++		_ = json.Unmarshal(marker, &sa.SessionDeadRefreshSHA256)
++	}
+ 	if sa.Auth.AccessToken == "" {
+ 		return nil, fmt.Errorf("parse_error: missing accessToken")
+ 	}
+@@ -833,6 +837,9 @@ func handleExecExecute(raw []byte) ([]byte, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if sessionIsDead(sa) {
++		return errorEnvelope("session_dead", "upstream 401: session dead (12153); re-login required"), nil
++	}
+ 	// Resolve oauth-model-alias (e.g. "point/deepseek-v4-flash") back to the
+ 	// real upstream model ID; the upstream rejects unknown alias IDs.
+ 	upstreamModel := resolveUpstreamModel(req.Model, req.AuthAttributes)
+@@ -1024,6 +1031,9 @@ func handleExecStream(raw []byte) ([]byte, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if sessionIsDead(sa) {
++		return errorEnvelope("session_dead", "upstream 401: session dead (12153); re-login required"), nil
++	}
+ 	upstreamModel := resolveUpstreamModel(req.Model, req.AuthAttributes)
+ 	started := time.Now()
+ 	authUID := ""
+diff --git a/workbuddy/scheduler.go b/workbuddy/scheduler.go
+index 53fec1d..53375cc 100644
+--- a/workbuddy/scheduler.go
++++ b/workbuddy/scheduler.go
+@@ -182,6 +182,9 @@ func handleSchedulerPick(raw []byte) ([]byte, error) {
+ // [返回] true 表示已禁用。
+ // 最近修改时间：2026-10-23；改动原因：补函数头元信息。
+ func candidateDisabled(c pluginapi.SchedulerAuthCandidate) bool {
++	if c.Metadata != nil && c.Metadata["session_dead"] == true {
++		return true
++	}
+ 	st := strings.ToLower(strings.TrimSpace(c.Status))
+ 	if st == "disabled" {
+ 		return true
+diff --git a/workbuddy/session_dead.go b/workbuddy/session_dead.go
+new file mode 100644
+index 0000000..3b0e287
+--- /dev/null
++++ b/workbuddy/session_dead.go
+@@ -0,0 +1,36 @@
++package main
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"strings"
++	"sync"
++)
++
++// A rejection belongs to a token, not an account. Re-login recovers naturally.
++var deadSessionTokens sync.Map
++
++func refreshTokenDigest(token string) string {
++	if strings.TrimSpace(token) == "" {
++		return ""
++	}
++	sum := sha256.Sum256([]byte(token))
++	return hex.EncodeToString(sum[:])
++}
++
++func sessionIsDead(sa *storedAuth) bool {
++	if sa == nil {
++		return false
++	}
++	digest := refreshTokenDigest(sa.Auth.RefreshToken)
++	if digest == "" {
++		return false
++	}
++	if sa.SessionDeadRefreshSHA256 == digest {
++		return true
++	}
++	if v, ok := deadSessionTokens.Load(refreshAccountKey(sa, "", "")); ok {
++		return v == digest
++	}
++	return false
++}
+diff --git a/workbuddy/session_dead_test.go b/workbuddy/session_dead_test.go
+new file mode 100644
+index 0000000..d612964
+--- /dev/null
++++ b/workbuddy/session_dead_test.go
+@@ -0,0 +1,96 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
++)
++
++func TestDeadMarkerInAllSupportedStorageFormats(t *testing.T) {
++	digest := refreshTokenDigest("compat-rt")
++	for _, raw := range []string{
++		fmt.Sprintf(`{"accessToken":"at","refreshToken":"compat-rt","uid":"compat","session_dead_refresh_sha256":%q}`, digest),
++		fmt.Sprintf(`{"auth_raw":{"accessToken":"at","refreshToken":"compat-rt"},"profile_raw":{"uid":"compat"},"session_dead_refresh_sha256":%q}`, digest),
++	} {
++		sa, err := parseStored([]byte(raw))
++		if err != nil || !sessionIsDead(sa) {
++			t.Fatal("compatibility storage dropped death marker")
++		}
++	}
++}
++
++func TestDiskDeadSessionMustNeverBeAdoptedAsRefreshSuccess(t *testing.T) {
++	resetRefreshSingleFlightForTest()
++	t.Cleanup(resetRefreshSingleFlightForTest)
++	for _, rt := range []string{"old-rt", "rotated-rt"} {
++		t.Run(rt, func(t *testing.T) {
++			sa := &storedAuth{Auth: storedTokens{AccessToken: "old-at", RefreshToken: "old-rt"}, Account: storedAccount{UID: "disk-dead"}}
++			disk := cloneStoredAuth(sa)
++			disk.Auth.RefreshToken = rt
++			disk.SessionDeadRefreshSHA256 = refreshTokenDigest(rt)
++			_, status, _, err := refreshTokensSingleFlight(refreshAccountKey(sa, "", ""), sa, func() (*storedAuth, error) { return disk, nil }, true)
++			if err == nil || status != http.StatusUnauthorized {
++				t.Fatalf("dead disk session returned success: status=%d", status)
++			}
++		})
++	}
++}
++
++func TestDiskReloginSupersedesRecentRotationCache(t *testing.T) {
++	resetRefreshSingleFlightForTest()
++	t.Cleanup(resetRefreshSingleFlightForTest)
++	old := &storedAuth{Auth: storedTokens{AccessToken: "old-at", RefreshToken: "old-rt"}, Account: storedAccount{UID: "relogin-cache"}}
++	key := refreshAccountKey(old, "", "")
++	latestRefreshedByKey[key] = refreshedRecord{prevRefreshToken: "old-rt", tokens: storedTokens{AccessToken: "cached-at", RefreshToken: "cached-rt"}}
++	disk := cloneStoredAuth(old)
++	disk.Auth = storedTokens{AccessToken: "relogin-at", RefreshToken: "relogin-rt"}
++	got, status, _, err := refreshTokensSingleFlight(key, old, func() (*storedAuth, error) { return disk, nil }, true)
++	if err != nil || status != http.StatusOK || got.RefreshToken != "relogin-rt" {
++		t.Fatalf("re-login overwritten by cached session: status=%d err=%v", status, err)
++	}
++}
++
++func TestDeadSessionSurvivesStorageAndDoesNotPoisonRelogin(t *testing.T) {
++	sa := &storedAuth{Auth: storedTokens{AccessToken: "at", RefreshToken: "dead-rt"}, Account: storedAccount{UID: "dead-test"}}
++	sa.SessionDeadRefreshSHA256 = refreshTokenDigest(sa.Auth.RefreshToken)
++	raw, err := buildAuthFileJSON(sa, false, "", nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	parsed, err := parseStored(raw)
++	if err != nil || !sessionIsDead(parsed) {
++		t.Fatal("confirmed rejection lost after disk roundtrip")
++	}
++	if !candidateDisabled(pluginapi.SchedulerAuthCandidate{Metadata: enrichAuthMetadata(parsed, nil, false)}) {
++		t.Fatal("scheduler admitted dead session")
++	}
++	resetActiveAuth(t)
++	pickRaw, err := handleSchedulerPick(mustMarshal(t, pluginapi.SchedulerPickRequest{
++		Provider: providerName, Candidates: []pluginapi.SchedulerAuthCandidate{
++			{ID: "dead", Provider: providerName, Metadata: enrichAuthMetadata(parsed, nil, false)},
++			{ID: "healthy", Provider: providerName},
++		},
++	}))
++	if err != nil || parsePickResponse(t, pickRaw).AuthID != "healthy" {
++		t.Fatal("scheduler did not skip confirmed dead candidate")
++	}
++	for _, handler := range []func([]byte) ([]byte, error){handleExecExecute, handleExecStream} {
++		storage, _ := json.Marshal(parsed)
++		request, _ := json.Marshal(executorStreamRequest{ExecutorRequest: pluginapi.ExecutorRequest{StorageJSON: storage}})
++		response, err := handler(request)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var env envelope
++		if json.Unmarshal(response, &env) != nil || env.OK || env.Error == nil || env.Error.Code != "session_dead" {
++			t.Fatalf("executor did not reject dead session: %s", response)
++		}
++	}
++	parsed.Auth.RefreshToken = "relogin-rt"
++	if sessionIsDead(parsed) || candidateDisabled(pluginapi.SchedulerAuthCandidate{Metadata: enrichAuthMetadata(parsed, nil, false)}) {
++		t.Fatal("old rejection poisoned re-login")
++	}
++}

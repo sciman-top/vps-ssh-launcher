@@ -1,10 +1,10 @@
 # CPA WorkBuddy 插件 runbook（bwg）
 
-> **核心不变量（2026-12-07 12153 事故固化，禁止回退）**：WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`），其 refresh token 是**单次轮换型**。积分扫描（`credits sweep`）、签到、探活与对话只携带 `accessToken`，因此它们**不能证明会话仍然存活**——JWT `exp` 在未来也不构成证据。上游会周期性批量吊销 CN 离线会话并报 `12153: Offline user session not found` / `invalid_grant: refresh token revoked` + APISIX `401`；这与登录时长、出口 IP、刷新频率、是否暂停使用均无关，客户端无法预防，只有账号本人重登才能恢复（证据见[根因复核台账](../change-evidence/20261207-workbuddy-cn-session-revocation-root-cause.md)）。
+> **核心不变量（2026-12-08 复核）**：WorkBuddy CN 使用 Keycloak OIDC 离线会话（`typ: "Offline"`），刷新后必须保存新的 refresh token 并避免旧 token 重放。JWT `exp` 在未来不构成服务端会话存活证明；业务接口成功只证明当次 access token 被接受，刷新成功只证明当次可续期。已经观察到部分 CN 会话在 JWT 到期前被服务端拒绝，刷新返回 `12153: Offline user session not found` / `invalid_grant: refresh token revoked`。**具体吊销触发条件、周期及 realm 的 idle/max/reuse 配置尚无官方确认**；不可把同步失效直接定性为固定周期清扫，或把所有失效归因于刷新不足。已失效会话需要账号本人重登。证据与结论边界见 [12-08 复核](../change-evidence/20261208-workbuddy-cn-session-followup.md)。
 >
 > 据此保持两条约束：
 >
-> 1. **定时刷新不得关闭。** 它的作用不是续命，而是唯一由服务端确认会话存活的探针：没有它，被吊销的号会带着未过期的 token 显示正常，直到某次请求失败才暴露。在保持插件 `token_keepalive: false`（避免 6x/day 全池并发刷新与死号重复续期）的前提下，由外置 `scripts/remote/cpa_workbuddy_keepalive.py` 按 `--max-age-hours <= 24` 定期串行刷新活跃账号（账号间随机间隔；刷新前复核磁盘上的 refresh token 指纹，等待期间已被轮换则跳过；遇 `429`/限流立即中止本批剩余账号；零自动重试），**严禁**退回仅按 `--lead-days` 临期刷新（由 `tests/test_cpa_workbuddy_keepalive.py` 与 `scripts/cpa_aliyun_guardrails.ps1` 门禁钉死）。提高刷新频率**不会**降低掉线概率，不要以此应对 12153。
+> 1. **定时刷新不得关闭。** 它既负责续期，也提供当次可续期的服务端证据；不能延长服务端设定的最大会话寿命，也不能恢复已吊销的会话。在保持插件 `token_keepalive: false`（避免 6x/day 全池并发刷新与死号重复续期）的前提下，由外置 `scripts/remote/cpa_workbuddy_keepalive.py` 按 `--max-age-hours <= 24` 定期串行刷新活跃账号（账号间随机间隔；刷新前复核磁盘上的 refresh token 指纹，等待期间已被轮换则跳过；遇 `429`/限流立即中止本批剩余账号；零自动重试），**严禁**退回仅按 `--lead-days` 临期刷新（由 `tests/test_cpa_workbuddy_keepalive.py` 与 `scripts/cpa_aliyun_guardrails.ps1` 门禁钉死）。当前没有证据支持进一步提高刷新频率；已返回 12153 的会话不应反复刷新。
 > 2. **一个会话只能有一方持有。** 同一会话被两方持有（两台 CPA、本机 Cockpit Tools、WorkBuddy 客户端）并续期时，旧 token 再次使用即吊销整个会话。托管号不要在本机登录、刷新或切号；凭据文件不要在两台在线的 CPA 之间复制，迁移时先停用源端再启用目标端。
 >
 > 需重登的号通过 `scripts/cpa_aliyun_guardrails.ps1 -Observe` 的 `WORKBUDDY_SESSION_HEALTH` / `WORKBUDDY_RELOGIN_REQUIRED` 查看；更新保活脚本用 `-Apply -KeepaliveOnly`，避免重建容器打断重登。
@@ -498,11 +498,11 @@ WorkBuddy 当前应保持注册；不要把禁用实例作为常规风控措施�
 
 文首“核心不变量”已按本节结论改写。此前版本把 12153 归因为“长期不调用 refresh 会被销毁离线会话”，该因果**不成立，不要再据此解释掉线**：12-07 指纹对账显示被吊销的 5 枚凭据在迁移后从未被任何 CPA 实例轮换，其中一枚距签发仅 41.7 小时即被吊销；11 月的会话 28–31 天不刷新仍然存活；bwg（美国出口）与 Aliyun（国内出口）同时死亡。社区多部署在同期记录了相同波次，并实测“每天保活全程没停，一起灭”。完整证据见[根因复核台账](../change-evidence/20261207-workbuddy-cn-session-revocation-root-cause.md)。
 
-**根因**是上游对 CN realm 离线会话的周期性批量吊销，与登录时长、出口 IP、刷新频率、是否暂停使用均无关；重登即可恢复，账号本身未被封禁。客户端无法预防，能做的只有不让后果扩大：
+**2026-12-08 更正**：上述时间线支持“部分会话被服务端提前拒绝”，不足以证明固定周期、全网清扫或与刷新频率完全无关。官方 Keycloak 文档明确存在 Offline Session Idle/Max 和可选的一次性 RT 策略；WorkBuddy 实际配置不可见。客户端应减少可避免的 RT 重放并保留有界续期，但不能保证阻止所有失效；`12153` 本身也不等于账号封禁。后续处置：
 
 - **保持单一持有方**。refresh token 是单次轮换型，同一会话被两方持有（两台 CPA、本机 Cockpit Tools、WorkBuddy 客户端）时，旧 token 再次使用即吊销整个会话。Aliyun 托管的号不要在本机登录、刷新或切号；bwg 侧保持插件禁用、凭据归档。
 - **看服务端确认的健康，不看 JWT `exp`**。`scripts/cpa_aliyun_guardrails.ps1 -Observe` 输出 `WORKBUDDY_SESSION_HEALTH`；`needs_relogin` 的号只能由账号本人在 Aliyun 管理面重登（`login_region=cn`），agent 不代登录。`assumed_alive` 只表示尚未观察到拒绝，不是存活证明。
 - **更新保活脚本用 `-Apply -KeepaliveOnly`**。它不重建容器——重建会掐断在途流并丢弃进行中的 OAuth 登录状态；重登期间尤其不要运行完整 `-Apply`。
-- **不要**以提高刷新频率、更换出口或提前降频应对 12153，上述数据表明均无效。
+- **不要**在没有失败模式证据时提高刷新频率、更换出口或调整限额；已吊销的会话不能靠这些动作恢复。
 
-死号在重登前不写 `disabled`（上游 manual-toggle-only 策略），插件探活间隔 4 小时，期间仍可能被调度命中并让单次请求失败；这是已知的探测延迟，不是回归。
+2026-12-08 已修复“确认死亡后仍可调度”的客户端缺口：Aliyun `1.0.2-hardened.3` 将死亡状态绑定到确切 refresh token 的 SHA-256，贯通三种凭据解析格式、storage、scheduler、内部 fallback 及 executor，并阻止磁盘采纳已标死的 token；不改人工 `disabled`，同 UID 重登换 token 后自然恢复。刷新缓存同时改为磁盘优先，避免迟到旧请求覆盖新登录。可复现补丁、部署 hash 和回滚见 [12-08 留证](../change-evidence/20261208-workbuddy-cn-session-followup.md)。首次失效被观察到之前仍有探测延迟；此修复不能阻止服务端主动吊销。
