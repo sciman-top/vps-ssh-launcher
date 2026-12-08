@@ -743,6 +743,22 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             3,
         )
 
+    def test_observe_surfaces_hourly_sweep_401(self) -> None:
+        """A revocation wave leaves JWT-fresh zombies; observe must surface them.
+
+        The file-based session health only flips after a refresh probe, so the
+        hourly plugin credits sweep (the earliest upstream 401 signal) is read
+        directly during observe.
+        """
+        aliyun_guardrails = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("credits sweep done", aliyun_guardrails)
+        self.assertIn("WORKBUDDY_SWEEP_401_SUSPECTED", aliyun_guardrails)
+        self.assertIn("--since 26h", aliyun_guardrails)
+        sweep_at = aliyun_guardrails.index("credits sweep done")
+        self.assertLess(sweep_at, aliyun_guardrails.index("==fail2ban=="))
+
     def test_auth_time_does_not_trigger_forced_refresh_when_iat_absent(self) -> None:
         header = (
             base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode("ascii")

@@ -506,3 +506,13 @@ WorkBuddy 当前应保持注册；不要把禁用实例作为常规风控措施�
 - **不要**在没有失败模式证据时提高刷新频率、更换出口或调整限额；已吊销的会话不能靠这些动作恢复。
 
 2026-12-08 已修复“确认死亡后仍可调度”的客户端缺口：Aliyun `1.0.2-hardened.3` 将死亡状态绑定到确切 refresh token 的 SHA-256，贯通三种凭据解析格式、storage、scheduler、内部 fallback 及 executor，并阻止磁盘采纳已标死的 token；不改人工 `disabled`，同 UID 重登换 token 后自然恢复。刷新缓存同时改为磁盘优先，避免迟到旧请求覆盖新登录。可复现补丁、部署 hash 和回滚见 [12-08 留证](../change-evidence/20261208-workbuddy-cn-session-followup.md)。首次失效被观察到之前仍有探测延迟；此修复不能阻止服务端主动吊销。
+
+### 第三波吊销与 sweep 401 可见性（2026-12-08）
+
+12-07 ~20:00Z 上游再批量吊销 4 枚（`072197f7`/`297fa82d`/`6eba391d`/`9ed5b37e`，12-06 12:40Z 同批登录；死亡窗口 19:28Z–20:00Z 约 30 分钟，签到/sweep/billing/active ping 全部 401 HTML），单发刷新探针 4/4 `session-dead`；唯一存活 `b08fc269`（12-07 12:29Z 重登、从未被机器刷新）。两波（12-06 15:26Z、12-07 20:00Z）存活均与会龄单调一致：幸存者 2.8h/7.5h，受害者 31.3–73h；"机器刷新招致死亡"假说被 wave1 证伪（受害者从未轮换仍全灭），刷新无害性亦未证实，16h max-age 探针维持不变。
+
+- **`-Observe` 新增 `==wb-sweep-recent==`**：直读容器日志 26h 内每小时 `credits sweep` 的 `refreshed/failed`；末行 `failed>0` 时输出 `WORKBUDDY_SWEEP_401_SUSPECTED`。僵尸号（JWT 未过期但上游已吊销）按需检测延迟从 ≤24h 降到 ≤1h，零上游增量流量。
+- **检测链已按真实事件补验**：单发探针 `session-dead` → 插件写 auth 文件 note → dry-run `session_dead_marked` → `WORKBUDDY_SESSION_HEALTH needs_relogin=N` → `WORKBUDDY_RELOGIN_REQUIRED`。掉线处置照[根因复核台账](../change-evidence/20261207-workbuddy-cn-session-revocation-root-cause.md)处置手册执行；健康行未翻转而 sweep 报 `WORKBUDDY_SWEEP_401_SUSPECTED` 时，以单发探针确认后再重登。
+- 证据与回滚见 [12-08 台账](../change-evidence/20261208-aliyun-wb-cn-wave3-sweep-visibility.md)。
+
+h3 仍不修改人工 `disabled`，但已确认死亡的确切 token 会被调度及执行入口拦截；首次观察到失效之前仍有探测延迟。上述第三波事件记录描述升级前行为，不代表 h3 仍会调度已确认死亡的会话。
