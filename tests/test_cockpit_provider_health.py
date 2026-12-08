@@ -80,7 +80,7 @@ def test_public_gateway_retry_audit_is_scoped_and_redacted(tmp_path: Path) -> No
         (
             "https://fq.sciman.top:8443/SECRET/v1",
             "request_max_retries=0\nstream_max_retries=0",
-            True,
+            False,
         ),
         (
             "https://fq.sciman.top:8443/SECRET/v1",

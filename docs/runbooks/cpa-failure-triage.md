@@ -7,6 +7,28 @@
 dead-route 清单和测试只维护在这一处。
 远端结构事实：`scripts/cpa_bwg_guardrails.ps1`（默认严格 doctor）。
 
+### 先区分主对话与桌面后台请求
+
+同一 client key 的自然流量不等于用户主对话。关联已保留错误转储时，只读取
+请求头的 `x-codex-turn-metadata` 中 `thread_source`、`turn_trigger`、
+`request_kind` 与模型，不输出完整元数据、凭据或请求正文。2026-12-08 实测
+Terra 的一组容量错误来自 `memory_consolidation`；不能据此宣称用户选择了
+Terra，或把其失败率直接作为主对话失败率。Luna 也不能仅凭模型名认定为后台。
+
+判断配置是否生效时，磁盘键值和进程启动时间只提供线索，优先核对真实请求
+失败到下一次准入的间隔与上游 `retry-after`。同一会话跨轮继续调用，不等于
+单请求重试超预算。桌面日志的 `hostId=durable` 连接重试属于云聊天登录链路，
+不能当成公网 CPA 模型重试。
+
+`memories.generate_memories=false` 的配置契约是将新线程记忆模式标为 disabled，
+不是全局后台整理开关；已有素材仍可能触发整理。官方当前源码的启动管线
+分别执行 phase1 与 phase2，不能通过把扫描数量设为零就推断整理已停。
+`use_memories` 控制注入读取指引，`consolidation_model` 改变后台所用模型。
+当前源码可能与已安装版本不同，修改前必须验证版本支持；不要为容量错误
+直接关闭整个记忆功能或将后台任务迁往收费渠道。
+见 [官方配置 schema](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)
+与 [启动管线](https://github.com/openai/codex/blob/main/codex-rs/memories/write/src/start.rs)。
+
 ## 1. 为什么不能只看状态码
 
 ### Desktop 断流与维护窗口的额外判据

@@ -396,16 +396,9 @@ def check_public_gateway_retries(path: pathlib.Path) -> list[Finding]:
             continue
         policies[target] = (safe_provider_id, stream_retries)
 
-    for target, (provider_id, stream_retries) in policies.items():
-        if target == "fq.sciman.top" and stream_retries == 0:
-            findings.append(
-                Finding(
-                    "desktop-gateway-stream-retry-zero",
-                    f"BWG provider [{provider_id}] 的 SSE 传输重试应设为 2；"
-                    "零重试会把可恢复的截断直接显示给用户。",
-                    severity="warn",
-                )
-            )
+    # Zero is a valid fail-fast preference: stream retries also honour the
+    # capacity error's multi-minute retry-after, not just transport truncation.
+    # Requiring a nonzero budget forces unwanted long waits after overload.
     return findings
 
 
