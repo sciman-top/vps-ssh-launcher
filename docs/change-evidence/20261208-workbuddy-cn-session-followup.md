@@ -90,4 +90,4 @@
 
 回滚插件：在维护/排空锁内，从所选备份原子恢复 `/opt/cliproxyapi-cn/plugins/workbuddy-provider.so`，执行 `docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never`，核对 hash、注册版本和就绪。回退本次 h3 至 h2 使用 `20261208T151507.617911248Z-session-generation` 备份并核对 `a5a92013…`；回退整套今日插件修改至昨日 h1 使用 `20261208T145526.880777013Z-session-generation` 备份并核对 `e57b87ea…`。只回退插件，不回退认证目录或整份配置。
 
-Git 交付边界：外层工作区存在其他并行改动，`main` 与 `origin/main` 分叉；本轮保留明确的补丁、回归和留证，未混入其他切片提交或推送。部署件已生效，不能将此描述为远端 Git 已交付。
+Git 交付过程：部署验收时工作区存在其他并行改动，`main` 与 `origin/main` 分叉，因此当时尚未提交或推送。随后用户明确授权提交、合并、清理和推送；WorkBuddy 修复与桌面容量诊断分开提交，合并两端历史。runbook 一处冲突经用户确认保留两侧说明，并将升级前“死号仍可调度”更新为 h3 的实际行为。主仓本地及远端原本均只有 `main`，只有主工作目录，没有辅助分支或工作树需要删除；保留主工作目录及 `main`。推送前重新验证合并结果，最终远端交付状态以 Git 读回结果为准。
