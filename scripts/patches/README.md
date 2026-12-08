@@ -2,6 +2,18 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.18-daily-cap-overload-retry.patch`（sha `334bb4e1c5302ebf192e00befe3d98abd814712178106a40ab1adf83a001fad8`）
+基于上游 `v8.1.18` / `4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`，是这一代 fork
+二进制的**现役构建输入**：daily-cap 日限叠层 + 握手期过载重试合并补丁的
+跨代重放（2026-12-08；13 个 diff 头与 v8.1.17 代逐一对应，仅
+`config_v8.go`/`config_types.go`/`codex_executor_stream.go` 三处上下文随上游
+per-credential imagegen 与账号级 429 分类改动重排，`git apply` 直套零冲突）。
+上游 v8.1.18 吸收：`subscription_sharing_usage_limit_exceeded` 凭据级 429
+（保留 resets 提示、bootstrap 透明换号）、per-credential disable-image-generation、
+Antigravity credits 耗尽全原因识别与 429 resets-in 解析、Claude cloaked
+sdk-cli 空 tools 数组、interactions 前置 system/developer 提升 + Devin
+sanitizer 收窄、plugin host 非 Responses executor 的 Responses compaction。
+
 `cpa-v8.1.17-daily-cap.patch` 基于上游 `v8.1.17` /
 `b2e9927fc1f8be7e4c801f1bec58a8fe6c2a3f00`：按凭据 UTC 日限制实际推理 HTTP
 发送次数（包含内部重试及 continuation），检查与占用原子化。额度仍为进程内
@@ -12,8 +24,8 @@
 `cpa-v8.1.15-daily-cap.patch`、`cpa-v8.1.16-daily-cap.patch` 留作溯源对照：叠层正文逐字节相同，仅 hunk 偏移与
 blob 索引随基底移动。
 
-`cpa-v8.1.17-daily-cap-overload-retry.patch` 是同一上游基底上的**合并补丁**
-（daily-cap 全文 + 握手期过载重试），是这一代 fork 二进制的构建输入：
+`cpa-v8.1.17-daily-cap-overload-retry.patch`（sha `3d0bc53a…`）是 v8.1.17 基底
+上的**合并补丁**（上一代构建输入，已被 v8.1.18 版取代，留作溯源对照）：
 
 - daily-cap 半部与 `cpa-v8.1.17-daily-cap.patch` 逐字节相同（导出脚本对六个文件逐一比对）。
 - 新增 `CodexConfig.OverloadRetry`（部署路径 `upstream.codex.overload-retry`，
