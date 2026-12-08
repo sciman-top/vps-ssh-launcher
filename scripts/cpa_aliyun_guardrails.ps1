@@ -215,6 +215,24 @@ if [ -f /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py ]; then
   fi
 fi
 
+echo "==wb-sweep-recent=="
+# The hourly plugin credits sweep is the earliest upstream liveness signal: a
+# revoked-but-JWT-fresh account shows failed=N here within an hour, while the
+# file-based health line above stays assumed_alive until a refresh probe runs.
+SWEEP_OUT="$(docker logs cli-proxy-api-cn --since 26h 2>&1 | grep -F 'credits sweep done' | tail -n 6 || true)"
+if [ -n "$SWEEP_OUT" ]; then
+  printf '%s\n' "$SWEEP_OUT"
+  SWEEP_LAST="$(printf '%s\n' "$SWEEP_OUT" | tail -n 1)"
+  SWEEP_FAILED="$(printf '%s\n' "$SWEEP_LAST" | sed -nE 's/.*[[:space:]]failed=([0-9]+).*$/\1/p')"
+  if [ "${SWEEP_FAILED:-0}" -gt 0 ] 2>/dev/null; then
+    echo "WORKBUDDY_SWEEP_401_SUSPECTED failed_last=${SWEEP_FAILED} action=confirm_via_single-shot_keepalive_probe_then_relogin_on_management_plane"
+  else
+    echo "wb_sweep=OK"
+  fi
+else
+  echo "wb_sweep=NO_DATA"
+fi
+
 echo "==fail2ban=="
 if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
   fail2ban-client status cpa-cn-gateway | tr '\n' ' '; echo ""
