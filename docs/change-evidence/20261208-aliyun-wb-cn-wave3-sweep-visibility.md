@@ -28,6 +28,13 @@
 - 管理面（`cpa.num01ren.top/management.html`）重登 4 枚：`072197f7`/`297fa82d`/`6eba391d`/`9ed5b37e`，`login_region=cn`，不重建容器；重登后号自动回 `assumed_alive`，无需清 note。单一持有方纪律照旧（本机/Cockpit 勿触碰）。
 - 重登后可跑 `scripts/cpa_aliyun_guardrails.ps1 -Profile aliyun -Observe` 复验（预期 `needs_relogin=0`、`wb_sweep=OK`）。
 
+## 验收增补：用户重登一号与受控实战验收（02:51Z–02:56Z）
+
+- 用户于管理面重登 `072197f7`（token `02:51:30Z` 签发，sid `9dfb35cb`→`67be437b`），并**删除**其余 3 枚死号（`297fa82d`/`6eba391d`/`9ed5b37e`；`-Observe` dry-run `scanned=2`，auth 目录仅存 2 枚）。
+- 受控验收（全部单发、零重试）：`RELOGIN_PROBE` mgmt keepalive POST → `status=refreshed`（服务端确认存活，RT 正常轮换）；经 `127.0.0.1:8318` admission 单发 `deepseek-v4.1-flash` 对话 → `HTTP 200`、`PONG`、`0.80s`。
+- `-Observe`（`02:55:21Z`）：`workbuddy_session_health=assumed_alive:2 needs_relogin:0`、`WORKBUDDY_SWEEP_401_SUSPECTED failed_last=4`（10:28 CST 末扫，为删除前窗口）、4 项投影 `MATCH`、`ALIYUN_CPA_OBSERVE=OK`。
+- 池现状：`total=2`（`072197f7` + `b08fc269`，均 active/fresh 28d）。3 枚删除是否为终局处置待用户确认；若需恢复池深度，在管理面重新登录即可（文件随登录再生）。
+
 ## 长期在线边界（维持 12-07 结论并补强）
 
 上游对 CN 离线会话的周期性批量吊销不可由客户端预防；两波数据显示**年轻会话（<~8h）幸存、老年会话被扫**的年龄相关性，但样本不足以钉死选择算法。可持续的客户端策略 = 保持池深度 + 死号即检即重登（sweep 可见性已补）+ 单一持有方；对可用性有硬要求时应降低对单 realm 依赖，而非加大保活力度。
