@@ -19,6 +19,59 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
 启用 registry 的三个前置条件见
 [registry 决策台账](../change-evidence/20261109-bwg-registry-decision-and-rollback-identity.md) §5。
 
+## 2026-12-08 更新：全链交付与双机换芯参数化沉淀
+
+此前仅有第一步二进制构建收进了 `scripts/cpa_fork_rebuild.ps1`，后续 5 步（SFTP 上传、BWG 镜像派生、BWG 换芯、同源镜像同步 Aliyun、Aliyun 换芯与溯源归档）逐代在未入库的 `outputs/` 里手工复制改常量，容易因模型数缩减、加固插件版本名变化或跨代/同 tag 基底检查分叉而踩坑。
+
+现已沉淀为两个受测、零硬编码版本的标准脚本：
+
+- `scripts/cpa_fork_transfer.py`：`upload-binary`（本地三件套 SHA-256 校验 + SFTP `known_hosts` RejectPolicy 上传 + 远端校验）与 `sync-image`（`docker save | gzip -1` + 三段 SHA-256 校验 + 目标机 `docker load` 与 Image ID 校验）。
+- `scripts/cpa_fork_rollout.ps1`：默认 dry-run、`-Apply` 才写远端；`-Action BuildImage | SwapBwg | SwapAliyun | ArchiveProvenance`。跨上游版本升级默认启用 Docker Hub digest 交叉校验 + `-ExpectedBaseDigest` 钉定；同 tag 换叠层传 `-SameTagRebuild` 维持运行中基底等值门。`SwapAliyun` 参数化 `-MinModels`（默认 5）与 `-ExpectedPluginPattern`（默认匹配 `1.0.2` 及 `1.0.2-hardened.*`），避免误判回滚。
+
+标准六步换代工作流（严格先 BWG 验收通过，再 Aliyun，禁止并行写两台）：
+
+```powershell
+# 1) 本地 WSL 构建二进制（Git Bash 调 pwsh 须前置 MSYS_NO_PATHCONV=1 防 /var/tmp 被改写）
+pwsh -NoProfile -File ./scripts/cpa_fork_rebuild.ps1 `
+  -UpstreamTag v8.1.18 -UpstreamCommit <40-hex-commit> `
+  -PatchPath ./scripts/patches/cpa-v8.1.18-daily-cap-overload-retry.patch `
+  -PatchSha256 <patch-sha256> -Overlays 'daily-cap+overload-retry' `
+  -StageDir /var/tmp/cpa-v8118-fork-build -BuildImage golang:1.26.10-bookworm -BuildSite local -Apply
+
+# 2) 上传二进制、build-manifest.json 与补丁至 BWG 临时 stage
+python ./scripts/cpa_fork_transfer.py upload-binary `
+  --binary-path <local-binary> --binary-sha256 <bin-sha> `
+  --patch-path ./scripts/patches/cpa-v8.1.18-daily-cap-overload-retry.patch --patch-sha256 <patch-sha> `
+  --overlays 'daily-cap+overload-retry' --remote-dir /var/tmp/cpa-v8118-fork-output
+
+# 3) BWG 派生签名镜像（先省去 -Apply 干跑，再加 -Apply；同 tag 换叠层加 -SameTagRebuild）
+pwsh -NoProfile -File ./scripts/cpa_fork_rollout.ps1 -Action BuildImage `
+  -UpstreamTag v8.1.18 -Overlays 'daily-cap+overload-retry' `
+  -BinarySha256 <bin-sha> -RemoteBinaryPath /var/tmp/cpa-v8118-fork-output/CLIProxyAPI-8.1.18-daily-cap-overload-retry -Apply
+
+# 4) BWG 换芯事务（先干跑，再加 -Apply；成功后立即 ArchiveProvenance、更新 fork-binary.sha256 并跑 BWG Observe + 受控单发）
+pwsh -NoProfile -File ./scripts/cpa_fork_rollout.ps1 -Action SwapBwg `
+  -UpstreamTag v8.1.18 -Overlays 'daily-cap+overload-retry' `
+  -OldImageRef <old-ref> -OldImageId <old-id> -OldBinarySha <old-sha> `
+  -NewImageId <new-id> -NewBinarySha <bin-sha> -ExpectedBaseDigest <base-digest> `
+  -RemoteBinaryPath /var/tmp/cpa-v8118-fork-output/CLIProxyAPI-8.1.18-daily-cap-overload-retry -Apply
+
+pwsh -NoProfile -File ./scripts/cpa_fork_rollout.ps1 -Action ArchiveProvenance `
+  -UpstreamTag v8.1.18 -UpstreamCommit <40-hex-commit> -Overlays 'daily-cap+overload-retry' `
+  -ImageId <new-id> -BinarySha256 <bin-sha> -PatchSha256 <patch-sha> `
+  -RemoteStageDir /var/tmp/cpa-v8118-fork-output -Apply
+
+# 5) BWG 全链验收通过后，同源镜像同步至 Aliyun
+python ./scripts/cpa_fork_transfer.py sync-image `
+  --image-ref cli-proxy-api-fork:v8.1.18-daily-cap-overload-retry --expected-image-id <new-id>
+
+# 6) Aliyun 换芯事务（先干跑，再加 -Apply；随后跑 cpa_aliyun_guardrails.ps1 -Observe 与受控单发）
+pwsh -NoProfile -File ./scripts/cpa_fork_rollout.ps1 -Action SwapAliyun `
+  -UpstreamTag v8.1.18 -Overlays 'daily-cap+overload-retry' `
+  -OldImageRef <ali-old-ref> -OldImageId <ali-old-id> -OldBinarySha <ali-old-sha> `
+  -NewImageId <new-id> -NewBinarySha <bin-sha> -Apply
+```
+
 ## 2026-12-03 更新：明确补丁输入的重建入口
 
 当前生产身份以 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准；下文旧版本名是历史记录。

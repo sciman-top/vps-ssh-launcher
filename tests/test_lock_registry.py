@@ -92,6 +92,9 @@ class MaintenanceLockRegistryTests(unittest.TestCase):
             # would let a maintenance run and a rebuild hold the fleet lock at
             # the same time.
             "cpa_fork_rebuild.ps1",
+            # The fork rollout executes container swap transactions on BWG and
+            # Aliyun under the shared maintenance lock alongside admission drain.
+            "cpa_fork_rollout.ps1",
         }
         found: set[str] = set()
         for path, text in _script_texts():

@@ -59,3 +59,12 @@
 - 本次探针全部遵守最小探测纪律（受控单发 `n=1`、零重试）；`antigravity-oauth` 维持 `account_restricted` 锁定未发生成探针；`claude-oauth` 维持退役未接触；`glm-5.3-flash-start` 已从目录关闭未探测。
 - BWG 24h 日志里存在的 `ai.input.im/gpt-6-astra` 503 群与 `glm-5.4 <== glm-5.4-wb` 168h 滚动替换告警均为换代前的历史/上游现象（`glm-5.4-wb` 已于 `9697264` 关闭），非本代回归。
 - `overload-retry`（`1 / 4s`）与 v8.1.18 `subscription_sharing_usage_limit_exceeded` 429 分类在自然流量窗口的长期表现仍持续观察。
+
+## 增补复检与工作流沉淀
+
+- **GitHub Actions CI（`d736f0b`）**：`CI`（run `48103549779`）与 `Documentation checks`（run `48103549788`）双双 `completed/success`。
+- **BWG 代理车道只读验收**：`scripts/proxy_lane_acceptance.ps1 -Profile bwg` 8/8 车道（`reality-xray`、`reality-xray-alt`、`reality-fallback`、`xhttp-reality`、`xhttp-tls`、`cdn-ws`、`hysteria2-base`、`hysteria2-obfs`）全部 `PASS`，**`ACCEPTANCE_RESULT=PASS`**。
+- **双机 `/v1/responses` 线形受控单发（n=1，零重试）**：
+  - BWG `glm-5.3-flash`（`max_output_tokens=256`）：HTTP 200，`2.87s`，`resp_status=completed`，`text='GLM53_V8118_OK'`；换芯后 admission 4/4 `completed`、`lane_rejects=0`、容器 `faults=0`。
+  - Aliyun `deepseek-v4.1-flash`（`max_output_tokens=128`）：HTTP 200，`0.79s`，`resp_status=completed`，`text='WB_RESP_V8118_OK'`（实证 v8.1.18 `pluginhost` Responses 路径 + `workbuddy-provider:1.0.2-hardened.3` 无回归）。
+- **可复用换代工作流沉淀**：新增参数化交付与换芯脚本 `scripts/cpa_fork_transfer.py`（`upload-binary`/`sync-image`）与 `scripts/cpa_fork_rollout.ps1`（`BuildImage`/`SwapBwg`/`SwapAliyun`/`ArchiveProvenance`，默认 dry-run，锁注册表入账 `tests/test_lock_registry.py`），配套单元测试 `tests/test_cpa_fork_rollout.py` 并更新 `docs/runbooks/cpa-fork-image-derivation-rfc.md`，终结连续六代在 `outputs/` 手工复制改常量的脆弱流程。
