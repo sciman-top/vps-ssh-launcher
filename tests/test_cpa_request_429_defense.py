@@ -12,6 +12,7 @@ from typing import Any
 
 from scripts.cpa_client_payload_audit import (
     capture_loopback_request,
+    audit_source_fingerprint,
     collect_policy_regex_items,
     compare_management_memory_policy,
     diff_request_shapes,
@@ -21,6 +22,7 @@ from scripts.cpa_client_payload_audit import (
     simulate_antigravity_system_obfuscation,
     summarize_request_shape,
     validate_go_re2_patterns,
+    receipt_source_status,
 )
 
 
@@ -373,6 +375,7 @@ class TestCpaRequest429Defense(unittest.TestCase):
             thread.join(timeout=5)
             self.assertTrue(out_path.exists())
             saved = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertTrue(receipt_source_status(saved)["current"])
             self.assertEqual(saved["headers"]["Authorization"], "<REDACTED>")
             self.assertEqual(saved["headers"]["x-api-key"], "<REDACTED>")
 
@@ -392,6 +395,33 @@ class TestCpaRequest429Defense(unittest.TestCase):
             diff = diff_request_shapes(base_shape, cur_shape)
             self.assertIn("x-new-client-header", diff["header_names"]["added"])
             self.assertIn("new_beta_tool", diff["tool_names"]["added"])
+
+    def test_capture_receipt_cannot_pass_after_audit_source_changes(self) -> None:
+        from unittest.mock import patch
+
+        from scripts.cpa_client_payload_audit import main
+
+        import tempfile
+
+        receipt = {
+            "capture_format": "redacted-audit-receipt-v1",
+            "audit_sources": audit_source_fingerprint(),
+            "shape": {},
+            "reports": {"antigravity-oauth": {"leak_count": 0, "idempotent": True}},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            with patch("builtins.print"):
+                self.assertEqual(main(["--audit-file", str(path)]), 0)
+                with patch(
+                    "scripts.cpa_client_payload_audit.audit_source_fingerprint",
+                    return_value={"cpa-admission.py": "changed"},
+                ):
+                    self.assertEqual(main(["--audit-file", str(path)]), 1)
+                del receipt["audit_sources"]
+                path.write_text(json.dumps(receipt), encoding="utf-8")
+                self.assertEqual(main(["--audit-file", str(path)]), 1)
 
     def test_nested_and_invisible_empty_shells_converge_idempotently(self) -> None:
         payload = {

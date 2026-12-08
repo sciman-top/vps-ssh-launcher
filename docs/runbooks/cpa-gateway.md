@@ -1532,7 +1532,17 @@ strict doctor 扫描活动 `type=codex` OAuth JSON 的到期元数据、保留�
 抓包时也可直接传 `--baseline <approved-receipt.json>`，同样输出 `shape_diff`
 并在差异未获审查时返回非零；回执仍保留，供审查使用。
 回执是捕获时证据，规则变化后需要重新捕获，不能用历史回执证明新规则生效。
+回执的 `audit_sources` 绑定审计器、策略与 admission 源文件 SHA-256；
+`--audit-file` 对缺失或不匹配的指纹返回非零，采集期间源文件变化也拒绝生成回执。
+基线的结构比较仍可用于历史对照，不代表旧回执通过当前规则。
 Go 夹具按 v8.1.13 matcher 核对，用真实 Go regexp 执行；不等同于生产 translator/executor 回放。
+
+Windows CLI 临时隔离使用 `scripts/cpa_client_capture_isolation.ps1 -Program <exe> -Tag <unique-tag>`
+先预演，管理员加 `-Apply` 建立按可执行文件的非回环 IPv4/IPv6 阻断，结束后用相同参数
+加 `-Remove` 并核对 `remaining=0`。Windows 显式 Block 优先于 Allow，禁止以 Block Any
+配合回环 Allow 证明隔离；旧的临时采集包装脚本不再用于新采集。
+该入口不启动客户端、不修改其配置，也不隔离其他子可执行文件；采集客户端必须使用临时
+配置、虚拟密钥、禁用 hooks/MCP 子进程。规则读回不等于包级出站验证。
 
 升级基线同时比较显式 `instructions/system/developer` 提示内容的 SHA-256 摘要与顺序，
 不保存原文，也不把普通 user/assistant 对话纳入模板摘要。相同结构下的提示变化仍阻断升级，

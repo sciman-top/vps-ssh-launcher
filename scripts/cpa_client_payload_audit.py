@@ -24,6 +24,30 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CPA_POLICY_PATH = REPO_ROOT / "scripts" / "remote" / "cpa_policy.py"
 CPA_ADMISSION_PATH = REPO_ROOT / "scripts" / "remote" / "cpa-admission.py"
 
+
+def audit_source_fingerprint() -> dict[str, str]:
+    """Bind capture-time results to the sanitizer, policy and independent auditor."""
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (Path(__file__), CPA_POLICY_PATH, CPA_ADMISSION_PATH)
+    }
+
+
+def receipt_source_status(receipt: dict[str, Any]) -> dict[str, Any]:
+    recorded = receipt.get("audit_sources")
+    current = audit_source_fingerprint()
+    return {
+        "current": recorded == current,
+        "reason": (
+            "matched"
+            if recorded == current
+            else "missing_source_fingerprint"
+            if recorded is None
+            else "source_changed"
+        ),
+    }
+
+
 _REDACTED_HEADERS = frozenset(
     {
         "authorization",
@@ -1263,6 +1287,7 @@ def capture_loopback_request(
     """
     if timeout_seconds <= 0 or max_body_bytes <= 0:
         raise ValueError("Capture limits must be positive")
+    sources_before = audit_source_fingerprint()
     captured: dict[str, Any] = {}
     failure: list[str] = []
 
@@ -1361,8 +1386,11 @@ def capture_loopback_request(
             "claude-oauth",
         )
     }
+    if sources_before != audit_source_fingerprint():
+        raise ValueError("Audit sources changed during capture; recapture required")
     receipt = {
         "capture_format": "redacted-audit-receipt-v1",
+        "audit_sources": sources_before,
         "path": "/<REDACTED>",
         "headers": redact_headers(captured["headers"]),
         "payload": _shape_only_payload(captured["payload"]),
@@ -1472,7 +1500,10 @@ def main(argv: list[str] | None = None) -> int:
                 **report,
                 "shape": current_shape,
                 "source": "capture-time audit receipt",
+                "source_status": receipt_source_status(fixture),
             }
+            if not summary["source_status"]["current"]:
+                exit_code = 1
         else:
             if not isinstance(fixture.get("payload"), dict):
                 raise ValueError("Audit fixture requires a JSON payload object")
