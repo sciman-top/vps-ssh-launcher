@@ -818,9 +818,9 @@ def _shared_route_model_lanes(path: Path) -> dict[str, str]:
                 raise ValueError(
                     f"shared route manifest {key}[{index}] requires an admission lane"
                 )
-            if not isinstance(models, list) or not models:
+            if not isinstance(models, list):
                 raise ValueError(
-                    f"shared route manifest {key}[{index}] requires models"
+                    f"shared route manifest {key}[{index}].models must be a list"
                 )
             for model in models:
                 if key == "plugin_routes":
@@ -926,12 +926,12 @@ def load_config(
             raise ValueError(f"lanes[{index}] duplicate lane name {name!r}")
         lane_names.add(name)
         models = raw_lane.get("models")
-        if (
-            not isinstance(models, list)
-            or not models
-            or not all(isinstance(item, str) and item.strip() for item in models)
+        if not isinstance(models, list) or not all(
+            isinstance(item, str) and item.strip() for item in models
         ):
-            raise ValueError(f"lanes[{index}].models must be a non-empty list")
+            raise ValueError(
+                f"lanes[{index}].models must be a list of non-empty strings"
+            )
         normalized_models = tuple(
             dict.fromkeys(item.strip().lower() for item in models)
         )

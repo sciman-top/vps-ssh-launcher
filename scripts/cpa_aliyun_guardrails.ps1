@@ -134,18 +134,22 @@ if (
     or wb.get("rotation_enabled") is not False
 ):
     issues.append("workbuddy-provider")
-zcode_ok = False
-for p in cfg.get("api-keys", {}).get("openai-compatibility", []):
-    if p.get("name") == "zcode-start-plan":
-        for m in p.get("models", []):
-            if (
-                m.get("alias") == "glm-5.3-flash-start"
-                and m.get("max-context-length") == 1000000
-                and m.get("thinking", {}).get("levels") == ["low", "medium", "high", "xhigh"]
-            ):
-                zcode_ok = True
-if not zcode_ok:
-    issues.append("zcode-start-plan.context_or_thinking")
+routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
+compat_names = {p.get("name") for p in cfg.get("api-keys", {}).get("openai-compatibility", []) if isinstance(p, dict)}
+if "zcode-start-plan" in compat_names:
+    issues.append("zcode-start-plan.present")
+wb_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("workbuddy-provider", []))
+want_wb_excl = set(routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []))
+if not want_wb_excl.issubset(wb_excl):
+    issues.append("workbuddy-provider.excluded-models")
+wb_alias = cfg.get("oauth", {}).get("model-alias", {}).get("workbuddy-provider", [])
+want_wb_alias = routes_manifest.get("oauth_model_aliases", {}).get("workbuddy-provider", [])
+if wb_alias != want_wb_alias:
+    issues.append("workbuddy-provider.model-alias")
+wb_settings = cfg.get("oauth", {}).get("settings", {}).get("workbuddy-provider", [])
+want_wb_settings = routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
+if wb_settings != want_wb_settings:
+    issues.append("workbuddy-provider.settings")
 
 print("config_hardening=" + ("OK" if not issues else "DRIFT:" + ",".join(issues)))
 
@@ -342,12 +346,31 @@ wb.update({
     "rotation_enabled": False,
 })
 
-for p in cfg.get("api-keys", {}).get("openai-compatibility", []):
-    if p.get("name") == "zcode-start-plan":
-        for m in p.get("models", []):
-            if m.get("alias") == "glm-5.3-flash-start":
-                m["max-context-length"] = 1000000
-                m["thinking"] = {"levels": ["low", "medium", "high", "xhigh"]}
+routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
+api_keys = cfg.setdefault("api-keys", {})
+compat = api_keys.get("openai-compatibility", [])
+if isinstance(compat, list):
+    api_keys["openai-compatibility"] = [
+        p for p in compat if not (isinstance(p, dict) and p.get("name") == "zcode-start-plan")
+    ]
+
+oauth_cfg = cfg.setdefault("oauth", {})
+excl_cfg = oauth_cfg.setdefault("excluded-models", {})
+wb_excl = list(excl_cfg.get("workbuddy-provider", []))
+for item in routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []):
+    if item not in wb_excl:
+        wb_excl.append(item)
+excl_cfg["workbuddy-provider"] = wb_excl
+
+alias_cfg = oauth_cfg.setdefault("model-alias", {})
+alias_cfg["workbuddy-provider"] = list(
+    routes_manifest.get("oauth_model_aliases", {}).get("workbuddy-provider", [])
+)
+
+settings_cfg = oauth_cfg.setdefault("settings", {})
+settings_cfg["workbuddy-provider"] = list(
+    routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
+)
 
 tmp = cfg_path.with_name(".config.yaml.new")
 tmp.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")

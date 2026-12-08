@@ -584,14 +584,14 @@ expected = {
         "glm-5.3-flash",
         "glm-5.4",
     ],
-    "zcode-start-plan": ["glm-5.3-flash-start"],
-    "antigravity-oauth": ["gemini-4-hydrogen-xhigh"],
+    "zcode-start-plan": [
+    ],
+    "antigravity-oauth": [
+    ],
     "workbuddy-oauth": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ],
 }
@@ -1388,9 +1388,6 @@ if quarantine_issues:
     print("antigravity_lane=INVALID_QUARANTINE_MARKER")
     raise SystemExit(1)
 expected.update(quarantined)
-if not allowed:
-    print("antigravity_lane=UNDECLARED_ROUTE")
-    raise SystemExit(1)
 if actual != expected:
     print(
         "antigravity_lane=EXCLUSION_DRIFT"
@@ -1398,6 +1395,13 @@ if actual != expected:
         + " got=" + (",".join(sorted(actual)) or "none")
     )
     raise SystemExit(1)
+if not allowed:
+    print(
+        "antigravity_lane=CLOSED"
+        + " allowed=none"
+        + " excluded=" + (",".join(sorted(actual)) or "none")
+    )
+    raise SystemExit(0)
 if actual & (allowed - quarantined):
     print("antigravity_lane=BLOCKED_DECLARED_ALIAS aliases=" + ",".join(sorted(actual & allowed)))
     raise SystemExit(1)

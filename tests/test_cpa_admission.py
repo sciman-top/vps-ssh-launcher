@@ -1218,8 +1218,8 @@ def test_config_rejects_plugin_alias_lane_drift(tmp_path: Path) -> None:
     chatgpt = next(
         item for item in raw_config["lanes"] if item["name"] == "chatgpt-oauth"
     )
-    cn["models"].remove("glm-5.4-wb")
-    chatgpt["models"].append("glm-5.4-wb")
+    cn["models"].remove("glm-5.3-flash-wb")
+    chatgpt["models"].append("glm-5.3-flash-wb")
     config_path = tmp_path / "cpa-admission.json"
     manifest_path = tmp_path / "cpa_provider_routes.json"
     config_path.write_text(json.dumps(raw_config), encoding="utf-8")
@@ -1238,7 +1238,9 @@ def test_shared_route_manifest_allows_a_reviewed_pooled_alias_in_one_lane(
     assert shared_route_model_lanes(manifest_path)["deepseek-v4.1-flash"] == (
         "workbuddy-oauth"
     )
-    assert shared_route_model_lanes(manifest_path)["glm-5.4-wb"] == ("workbuddy-oauth")
+    assert shared_route_model_lanes(manifest_path)["glm-5.3-flash-wb"] == (
+        "workbuddy-oauth"
+    )
 
 
 def test_workbuddy_lanes_use_distinct_circuit_state_files(tmp_path: Path) -> None:

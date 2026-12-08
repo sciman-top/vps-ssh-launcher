@@ -149,11 +149,14 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.yaml"
-            first_ag = ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]
             oauth_exclusions: dict[str, Any] = {
                 "antigravity": [
                     *manifest["antigravity_oauth_exclusions"],
-                    first_ag,
+                    *(
+                        [ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]]
+                        if ANTIGRAVITY_OAUTH_ROUTE_ALIASES
+                        else []
+                    ),
                 ]
             }
             scope: dict[str, Any] = {
@@ -166,23 +169,25 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 oauth_exclusions["antigravity"],
                 manifest["antigravity_oauth_exclusions"],
             )
-            self.assertNotIn(first_ag, oauth_exclusions["antigravity"])
+            if ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
+                first_ag = ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]
+                self.assertNotIn(first_ag, oauth_exclusions["antigravity"])
 
-            clashing_manifest = json.loads(json.dumps(manifest))
-            clashing_manifest["antigravity_oauth_exclusions"].append(first_ag)
-            with self.assertRaises(SystemExit) as clash_exc:
-                exec(
-                    snippet,
-                    {
-                        "route_manifest": clashing_manifest,
-                        "oauth_exclusions": {"antigravity": []},
-                        "config_path": config_path,
-                    },
+                clashing_manifest = json.loads(json.dumps(manifest))
+                clashing_manifest["antigravity_oauth_exclusions"].append(first_ag)
+                with self.assertRaises(SystemExit) as clash_exc:
+                    exec(
+                        snippet,
+                        {
+                            "route_manifest": clashing_manifest,
+                            "oauth_exclusions": {"antigravity": []},
+                            "config_path": config_path,
+                        },
+                    )
+                self.assertIn(
+                    "REFUSE antigravity exclusion blocks a declared antigravity alias",
+                    str(clash_exc.exception),
                 )
-            self.assertIn(
-                "REFUSE antigravity exclusion blocks a declared antigravity alias",
-                str(clash_exc.exception),
-            )
 
             (Path(directory) / "antigravity-quarantine.json").write_text(
                 "{}", encoding="utf-8"
@@ -268,8 +273,12 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 "deepseek-v4.1-flash",
                 "blocks a declared plugin model",
             ),
-            ("workbuddy-provider", "glm-5.4", "blocks a declared plugin model"),
-            ("workbuddy-provider", "glm-5.4-wb", "blocks a declared plugin model"),
+            ("workbuddy-provider", "glm-5.3-flash", "blocks a declared plugin model"),
+            (
+                "workbuddy-provider",
+                "glm-5.3-flash-wb",
+                "blocks a declared plugin model",
+            ),
         ):
             clashing = json.loads(json.dumps(manifest))
             clashing["plugin_exclusions"][provider].append(bad_manifest)
@@ -338,7 +347,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         # Excluding a pin or an undeclared channel is a manifest error.
         for provider, model, message in (
             ("workbuddy-provider", "deepseek-v4.1-flash", "pin or alias"),
-            ("workbuddy-provider", "glm-5.4", "pin or alias"),
+            ("workbuddy-provider", "glm-5.3-flash", "pin or alias"),
             ("codex", "gpt-5.5", "declared plugin channel"),
         ):
             bad_manifest = json.loads(json.dumps(policy["ROUTE_MANIFEST"]))
@@ -532,9 +541,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         delegated = [
             "deepseek-v4.1-flash",
             "glm-5.3-flash-wb",
-            "glm-5.4-wb",
             "hy4flash",
-            "minimax-m4",
             "mimo-v2.6-pro",
         ]
         # Read the slot's model list by evaluating the projector's own literal for it,
@@ -550,7 +557,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         }
         self.assertEqual(
             set(slot_models),
-            set(delegated) | {"glm-5.3-flash", "glm-5.4", "glm-5.3-flash-start"},
+            set(delegated) | {"glm-5.3-flash", "glm-5.4"},
         )
         for alias in delegated:
             with self.subTest(alias=alias):
@@ -1685,40 +1692,41 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                     bad["oauth"]["excluded-models"]["antigravity"] = bad_exclusions
                     self.assertTrue(validate(bad))
 
-            previous = config["oauth"]["excluded-models"]["antigravity"]
-            config["oauth"]["excluded-models"]["antigravity"] = [
-                *previous,
-                ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0],
-            ]
-            self.assertTrue(
-                validate(config), "blocking an active model requires a marker"
-            )
-            # The marker must name every configured lane alias, and a
-            # quarantined apply projects all of them into the exclusions.
-            aliases = list(ANTIGRAVITY_OAUTH_ROUTE_ALIASES)
-            config["oauth"]["excluded-models"]["antigravity"] = [
-                *previous,
-                *aliases,
-            ]
-            marker = {
-                "version": 1,
-                "state": "quarantined",
-                "provider": "antigravity",
-                "aliases": aliases,
-                "previous_provider_exclusions": previous,
-                "applied_provider_exclusions": config["oauth"]["excluded-models"][
-                    "antigravity"
-                ],
-            }
-            ag_marker.write_text(json.dumps(marker), encoding="utf-8")
-            self.assertEqual(validate(config), [])
-            marker["provider"] = "codex"
-            ag_marker.write_text(json.dumps(marker), encoding="utf-8")
-            self.assertTrue(
-                any("provider mismatch" in issue for issue in validate(config))
-            )
-            marker["provider"] = "antigravity"
-            ag_marker.write_text(json.dumps(marker), encoding="utf-8")
+            if ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
+                previous = config["oauth"]["excluded-models"]["antigravity"]
+                config["oauth"]["excluded-models"]["antigravity"] = [
+                    *previous,
+                    ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0],
+                ]
+                self.assertTrue(
+                    validate(config), "blocking an active model requires a marker"
+                )
+                # The marker must name every configured lane alias, and a
+                # quarantined apply projects all of them into the exclusions.
+                aliases = list(ANTIGRAVITY_OAUTH_ROUTE_ALIASES)
+                config["oauth"]["excluded-models"]["antigravity"] = [
+                    *previous,
+                    *aliases,
+                ]
+                marker = {
+                    "version": 1,
+                    "state": "quarantined",
+                    "provider": "antigravity",
+                    "aliases": aliases,
+                    "previous_provider_exclusions": previous,
+                    "applied_provider_exclusions": config["oauth"]["excluded-models"][
+                        "antigravity"
+                    ],
+                }
+                ag_marker.write_text(json.dumps(marker), encoding="utf-8")
+                self.assertEqual(validate(config), [])
+                marker["provider"] = "codex"
+                ag_marker.write_text(json.dumps(marker), encoding="utf-8")
+                self.assertTrue(
+                    any("provider mismatch" in issue for issue in validate(config))
+                )
+                marker["provider"] = "antigravity"
+                ag_marker.write_text(json.dumps(marker), encoding="utf-8")
             # One account's stop must not authorize blocking its sibling.
             config["oauth"]["excluded-models"]["codex"].append("gpt-6-luna")
             self.assertTrue(
@@ -1743,15 +1751,16 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             ),
             issues,
         )
-        manifest = json.loads(json.dumps(policy["ROUTE_MANIFEST"]))
-        manifest["antigravity_oauth_exclusions"].append(
-            ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]
-        )
-        issues = policy["_route_manifest_issues"](manifest)
-        self.assertTrue(
-            any("cannot be both routed and excluded" in issue for issue in issues),
-            issues,
-        )
+        if ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
+            manifest = json.loads(json.dumps(policy["ROUTE_MANIFEST"]))
+            manifest["antigravity_oauth_exclusions"].append(
+                ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]
+            )
+            issues = policy["_route_manifest_issues"](manifest)
+            self.assertTrue(
+                any("cannot be both routed and excluded" in issue for issue in issues),
+                issues,
+            )
 
     def test_cpa_policy_requires_claude_subscription_oauth_fail_close(self) -> None:
         import runpy

@@ -56,18 +56,15 @@ def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     assert cn[0]["models"] == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "glm-5.4",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ]
     assert cn[0]["admission_lane"] == "workbuddy-oauth"
 
 
-def test_minimax_m4_is_a_bare_pin_without_alias_or_exclusion() -> None:
-    """The 2026-12-04 user directive opened minimax-m4 directly: the name
-    stays out of every alias bridge and out of the plugin exclusion list,
-    and the catalog_check alias validation has nothing to reject."""
+def test_minimax_m4_is_excluded_and_not_in_cn_pins() -> None:
+    """2026-12-08 user directive closed minimax-m4: it stays out of CN pins
+    and alias bridge, and is tombstoned in the plugin exclusion list."""
     manifest = _manifest()
     cn_models = [
         model
@@ -75,9 +72,9 @@ def test_minimax_m4_is_a_bare_pin_without_alias_or_exclusion() -> None:
         if route["realm"] == "cn"
         for model in route["models"]
     ]
-    assert "minimax-m4" in cn_models
+    assert "minimax-m4" not in cn_models
     tombstones = manifest["plugin_exclusions"]["workbuddy-provider"]
-    assert "minimax-m4" not in tombstones
+    assert "minimax-m4" in tombstones
     aliases = {
         entry["alias"].lower()
         for entries in (manifest.get("oauth_model_aliases") or {}).values()
@@ -120,7 +117,7 @@ def test_fork_bridge_drops_intl_channel_and_keeps_cn_aliases() -> None:
     assert "workbuddy" not in aliases
     assert "workbuddy-ai-provider" not in aliases
     cn_aliases = {e["alias"]: e for e in aliases["workbuddy-provider"]}
-    assert set(cn_aliases) == {"glm-5.3-flash-wb", "glm-5.4-wb"}
+    assert set(cn_aliases) == {"glm-5.3-flash-wb"}
 
 
 def test_hy4free_and_promo_pin_never_return_and_intl_stays_retired() -> None:
@@ -148,11 +145,9 @@ def test_hy4free_and_promo_pin_never_return_and_intl_stays_retired() -> None:
     admission_models = cpa_catalog_expectations.WORKBUDDY_PLUGIN_ADMISSION_MODELS
     assert "intl" not in models
     assert "intl" not in admission_models
-    assert models["cn"][-3] == "hy4flash"
-    assert models["cn"][-2] == "minimax-m4"
+    assert models["cn"][-2] == "hy4flash"
     assert models["cn"][-1] == "mimo-v2.6-pro"
-    assert admission_models["cn"][-3] == "hy4flash"
-    assert admission_models["cn"][-2] == "minimax-m4"
+    assert admission_models["cn"][-2] == "hy4flash"
     assert admission_models["cn"][-1] == "mimo-v2.6-pro"
 
 

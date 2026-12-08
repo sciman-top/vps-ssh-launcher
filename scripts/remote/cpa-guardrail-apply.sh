@@ -1595,12 +1595,6 @@ if aliyun_cn_env_path.is_file():
                     "max-context-length": 1000000,
                     "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
                 },
-                {
-                    "name": "glm-5.3-flash-start",
-                    "alias": "glm-5.3-flash-start",
-                    "max-context-length": 1000000,
-                    "thinking": {"levels": ["low", "medium", "high", "xhigh"]},
-                },
                 # The WorkBuddy CN models are delegated through this slot. A model whose
                 # window the manifest pins in oauth_settings.workbuddy-provider needs the
                 # same pin here: that setting applies to models the plugin registers
@@ -1615,13 +1609,11 @@ if aliyun_cn_env_path.is_file():
                     "max-context-length": 1000000,
                 },
                 {"name": "glm-5.3-flash-wb", "alias": "glm-5.3-flash-wb"},
-                {"name": "glm-5.4-wb", "alias": "glm-5.4-wb"},
                 {
                     "name": "hy4flash",
                     "alias": "hy4flash",
                     "max-context-length": 1000000,
                 },
-                {"name": "minimax-m4", "alias": "minimax-m4"},
                 {
                     "name": "mimo-v2.6-pro",
                     "alias": "mimo-v2.6-pro",
@@ -2228,9 +2220,9 @@ if not isinstance(oauth_settings_after, dict):
 for channel, entries in oauth_settings_manifest.items():
     if not isinstance(channel, str) or not channel.strip():
         raise SystemExit("REFUSE oauth_settings channel must be non-empty")
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(entries, list):
         raise SystemExit(
-            f"REFUSE oauth_settings.{channel} must be a non-empty list"
+            f"REFUSE oauth_settings.{channel} must be a list"
         )
     normalized_entries = [oauth_model_setting(entry) for entry in entries]
     setting_keys = [
@@ -3174,14 +3166,14 @@ expected = {
         "glm-5.3-flash",
         "glm-5.4",
     ],
-    "zcode-start-plan": ["glm-5.3-flash-start"],
-    "antigravity-oauth": ["gemini-4-hydrogen-xhigh"],
+    "zcode-start-plan": [
+    ],
+    "antigravity-oauth": [
+    ],
     "workbuddy-oauth": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ],
 }

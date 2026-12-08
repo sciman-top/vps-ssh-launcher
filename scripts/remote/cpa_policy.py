@@ -807,8 +807,8 @@ def _route_manifest_issues(manifest: Any) -> list[str]:
             path and (not path.startswith("/") or "?" in path or "#" in path)
         ):
             issues.append(f"{label}.path must be empty or an absolute URL path")
-        if not isinstance(models, list) or not models:
-            issues.append(f"{label}.models must be a non-empty list")
+        if not isinstance(models, list):
+            issues.append(f"{label}.models must be a list")
             models = []
         for model_index, model in enumerate(models):
             model_label = f"{label}.models[{model_index}]"
@@ -941,8 +941,8 @@ def _route_manifest_issues(manifest: Any) -> list[str]:
             issues.append(f"{label}.name must be unique and non-empty")
         else:
             oauth_names.add(name)
-        if not isinstance(models, list) or not models:
-            issues.append(f"{label}.models must be a non-empty list")
+        if not isinstance(models, list):
+            issues.append(f"{label}.models must be a list")
             continue
         for model_index, model in enumerate(models):
             model_label = f"{label}.models[{model_index}]"
@@ -1067,8 +1067,8 @@ def _route_manifest_issues(manifest: Any) -> list[str]:
         if not isinstance(channel, str) or not channel.strip():
             issues.append("route manifest oauth_settings channels must be non-empty")
             continue
-        if not isinstance(settings, list) or not settings:
-            issues.append(f"{label} must be a non-empty list")
+        if not isinstance(settings, list):
+            issues.append(f"{label} must be a list")
             continue
         seen_settings: set[tuple[str, str | None, bool | None]] = set()
         for setting_index, setting in enumerate(settings):
@@ -1688,12 +1688,10 @@ def _admission_config_issues(manifest: Any, admission: Any) -> list[str]:
         if name in actual:
             issues.append(f"admission lane {name!r} is duplicated")
             continue
-        if (
-            not isinstance(models, list)
-            or not models
-            or not all(isinstance(model, str) and model.strip() for model in models)
+        if not isinstance(models, list) or not all(
+            isinstance(model, str) and model.strip() for model in models
         ):
-            issues.append(f"{label}.models must be a non-empty list of aliases")
+            issues.append(f"{label}.models must be a list of aliases")
             continue
         normalized_models = {model.strip().lower() for model in models}
         if len(normalized_models) != len(models):
@@ -2808,12 +2806,9 @@ def validate_config(
         aliyun_cn_models = {
             "deepseek-v4.1-flash",
             "glm-5.3-flash",
-            "glm-5.3-flash-start",
             "glm-5.3-flash-wb",
             "glm-5.4",
-            "glm-5.4-wb",
             "hy4flash",
-            "minimax-m4",
             "mimo-v2.6-pro",
         }
         has_aliyun_cn = False

@@ -44,9 +44,7 @@ OAUTH_ROUTE_ALIASES = [
 # Codex API-key lanes can re-register them. Gated by antigravity-oauth
 # admission: cpa_policy.py rejects a shared subscription OAuth route missing
 # its reviewed lane.
-ANTIGRAVITY_OAUTH_ROUTE_ALIASES = [
-    "gemini-4-hydrogen-xhigh",
-]
+ANTIGRAVITY_OAUTH_ROUTE_ALIASES: list[str] = []
 
 # Antigravity-exposed models retired from the lane on 2026-10-14, plus
 # claude-haiku-5-5 tombstoned 2026-10-16: the bare name is a Claude-family name
@@ -85,6 +83,7 @@ ANTIGRAVITY_OAUTH_EXCLUSIONS = [
     "claude-sonnet-5-5-high",
     "gpt-oss-120b-medium",
     "gemini-4-carbon-high",
+    "gemini-4-hydrogen-xhigh",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash-thinking",
@@ -117,9 +116,7 @@ ADMISSION_LANE_MODELS = {
     "workbuddy-oauth": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
@@ -127,7 +124,7 @@ ADMISSION_LANE_MODELS = {
         "glm-5.3-flash",
         "glm-5.4",
     ],
-    "zcode-start-plan": ["glm-5.3-flash-start"],
+    "zcode-start-plan": [],
     "antigravity-oauth": list(ANTIGRAVITY_OAUTH_ROUTE_ALIASES),
 }
 
@@ -144,10 +141,7 @@ WORKBUDDY_PLUGIN_MODELS = {
     "cn": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "glm-5.4",
         "hy4flash",
-        # minimax-m4: bare CN pin opened 2026-12-04 (user directive).
-        "minimax-m4",
         # mimo-v2.6-pro: bare CN pin opened 2026-12-05 (user directive).
         "mimo-v2.6-pro",
     ],
@@ -156,9 +150,7 @@ WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
     "cn": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ],
 }

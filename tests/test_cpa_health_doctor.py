@@ -173,12 +173,7 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
         check = runpy.run_path(
             str(Path(__file__).parents[1] / "scripts/remote/cpa-health.py")
         )["check"]
-        catalog = {
-            "data": [
-                {"id": model}
-                for model in ["gemini-4-hydrogen-xhigh", *HEALTH_FIXTURE_CATALOG_IDS]
-            ]
-        }
+        catalog = {"data": [{"id": model} for model in HEALTH_FIXTURE_CATALOG_IDS]}
         response = mock.MagicMock()
         response.__enter__.return_value = io.BytesIO(json.dumps(catalog).encode())
         response.__exit__.return_value = False
@@ -223,12 +218,7 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
                 10,
             )
 
-        catalog = {
-            "data": [
-                {"id": model}
-                for model in ["gemini-4-hydrogen-xhigh", *HEALTH_FIXTURE_CATALOG_IDS]
-            ]
-        }
+        catalog = {"data": [{"id": model} for model in HEALTH_FIXTURE_CATALOG_IDS]}
         malformed = mock.Mock(side_effect=[catalog, protocol_error("bad body")])
         self.assertEqual(check({}, "generation-all", malformed, mock.Mock()), 10)
         self.assertEqual(malformed.call_count, 2)
@@ -765,7 +755,7 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
         self.assertEqual(len(generation_lines), len(models))
         # Every generation route is reported, plus every suppressed OAuth
         # route (both lanes), optional absent provider models, and the probe-budget line.
-        absent_optional = 1  # glm-5.3-flash-start (optional zcode-start-plan)
+        absent_optional = 0
         self.assertEqual(
             len(lines),
             len(models) + len(ALL_OAUTH_ROUTE_ALIASES) + absent_optional + 1,

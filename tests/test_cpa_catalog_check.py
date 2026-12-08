@@ -42,9 +42,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     ) == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "glm-5.4",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ]
     assert (
@@ -61,9 +59,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     assert derived["workbuddy-oauth"] == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro",
     ]
     assert "workbuddy-intl-oauth" not in derived
@@ -270,10 +266,10 @@ def test_context_overrides_must_match_live_manifest_windows(
     assert any("gpt-6.1-sol" in error and "500000" in error for error in errors), errors
 
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
-    manifest["oauth_settings"]["antigravity"] = [
+    manifest["oauth_settings"]["workbuddy-provider"] = [
         entry
-        for entry in manifest["oauth_settings"]["antigravity"]
-        if entry.get("name") != "gemini-4-hydrogen-xhigh"
+        for entry in manifest["oauth_settings"]["workbuddy-provider"]
+        if entry.get("name") != "hy4flash"
     ]
     unpinned = tmp_path / "cpa_provider_routes.json"
     unpinned.write_text(json.dumps(manifest), encoding="utf-8")
@@ -281,8 +277,7 @@ def test_context_overrides_must_match_live_manifest_windows(
     monkeypatch.setattr(cpa_catalog_check, "MANIFEST", unpinned)
     errors = cpa_catalog_check.check()
     assert any(
-        "gemini-4-hydrogen-xhigh" in error and "no max-context-length" in error
-        for error in errors
+        "hy4flash" in error and "no max-context-length" in error for error in errors
     ), errors
 
     missing_astra = json.loads(

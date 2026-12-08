@@ -2609,7 +2609,6 @@ except Exception as exc:
             {
                 "workbuddy-provider": [
                     {"name": "glm-5.3-flash", "alias": "glm-5.3-flash-wb"},
-                    {"name": "glm-5.4", "alias": "glm-5.4-wb"},
                 ],
             },
         )
@@ -5256,7 +5255,10 @@ foreach ($case in @(
         # carries the route, so the quarantine payload correctly refuses it;
         # the shared machinery stays covered by the codex/antigravity cases.
         # Re-attach must reintroduce this case together with the route.
-        for provider in ("codex", "antigravity"):
+        providers = ["codex"]
+        if ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
+            providers.append("antigravity")
+        for provider in providers:
             with self.subTest(provider=provider):
                 self._exercise_provider_quarantine(provider)
 
@@ -5355,6 +5357,9 @@ foreach ($case in @(
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
+            if not ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
+                self.assertIn(b"antigravity_lane=CLOSED", result.stdout)
+                return
             self.assertIn(b"antigravity_lane=OK", result.stdout)
             before = list(candidate["oauth"]["excluded-models"]["antigravity"])
             first_ag = ANTIGRAVITY_OAUTH_ROUTE_ALIASES[0]

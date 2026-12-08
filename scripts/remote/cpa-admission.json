@@ -83,9 +83,7 @@
     },
     {
       "name": "zcode-start-plan",
-      "models": [
-        "glm-5.3-flash-start"
-      ],
+      "models": [],
       "max_inflight": 1,
       "max_pending": 4,
       "queue_timeout_seconds": 120,
@@ -115,9 +113,7 @@
     },
     {
       "name": "antigravity-oauth",
-      "models": [
-        "gemini-4-hydrogen-xhigh"
-      ],
+      "models": [],
       "max_inflight": 2,
       "max_pending": 4,
       "queue_timeout_seconds": 120,
@@ -153,9 +149,7 @@
       "models": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash-wb",
-        "glm-5.4-wb",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro"
       ],
       "max_inflight": 1,

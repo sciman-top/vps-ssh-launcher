@@ -21,7 +21,6 @@
     "models": [
       "deepseek-v4.1-flash",
       "glm-5.3-flash-wb",
-      "glm-5.4-wb",
       "hy4flash"
     ]
   },
@@ -83,15 +82,8 @@
       "shared_consumption": true,
       "workload_class": "official-coding-plan",
       "admission_lane": "zcode-start-plan",
-      "models": [
-        {
-          "name": "glm-5.3-flash",
-          "alias": "glm-5.3-flash-start",
-          "max-context-length": 1000000,
-          "thinking-levels": ["low", "medium", "high", "xhigh"]
-        }
-      ],
-      "optional_models": ["glm-5.3-flash-start"]
+      "models": [],
+      "optional_models": []
     }
   ],
   "oauth_routes": [
@@ -124,12 +116,7 @@
       "shared_consumption": true,
       "workload_class": "subscription-oauth",
       "admission_lane": "antigravity-oauth",
-      "models": [
-        {
-          "name": "gemini-4-hydrogen-xhigh",
-          "alias": "gemini-4-hydrogen-xhigh"
-        }
-      ]
+      "models": []
     }
   ],
   "oauth_settings_contract": {
@@ -159,12 +146,7 @@
         "max-context-length": 500000
       }
     ],
-    "antigravity": [
-      {
-        "name": "gemini-4-hydrogen-xhigh",
-        "max-context-length": 1048576
-      }
-    ],
+    "antigravity": [],
     "workbuddy-provider": [
       {
         "name": "deepseek-v4.1-flash",
@@ -172,10 +154,6 @@
       },
       {
         "name": "glm-5.3-flash",
-        "max-context-length": 1000000
-      },
-      {
-        "name": "glm-5.4",
         "max-context-length": 1000000
       },
       {
@@ -193,10 +171,6 @@
       {
         "name": "glm-5.3-flash",
         "alias": "glm-5.3-flash-wb"
-      },
-      {
-        "name": "glm-5.4",
-        "alias": "glm-5.4-wb"
       }
     ]
   },
@@ -207,12 +181,14 @@
       "deepseek-v4-pro",
       "glm-5.2",
       "glm-5.3",
+      "glm-5.4",
       "hy4flash-free",
       "hy4std",
       "kimi-k2.8-preview",
       "kimi-k3-1",
       "kimi-k3.1-pro",
       "minimax-m3.1-flash",
+      "minimax-m4",
       "space-bunny",
       "step-5",
       "step-5-preview"
@@ -242,7 +218,8 @@
     "claude-sonnet-4-6",
     "claude-sonnet-5-5-high",
     "gpt-oss-120b-medium",
-    "gemini-4-carbon-high"
+    "gemini-4-carbon-high",
+    "gemini-4-hydrogen-xhigh"
   , "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash-thinking", "gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-sonar", "gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh", "tab_flash_lite_preview", "tab_jump_flash_lite_preview"],
   "antigravity_upstream_static_models": [
     "claude-opus-4-6-thinking",
@@ -285,7 +262,11 @@
     "gpt-6-astra",
     "gpt-6-chat-thinking",
     "gpt-image-2.5",
-    "gpt-reserve"
+    "gpt-reserve",
+    "glm-5.4-wb",
+    "glm-5.3-flash-start",
+    "minimax-m4",
+    "gemini-4-hydrogen-xhigh"
   ],
   "codex_api_key_exclusions": [
     "gpt-6-luna",
@@ -357,9 +338,7 @@
       "models": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "glm-5.4",
         "hy4flash",
-        "minimax-m4",
         "mimo-v2.6-pro"
       ],
       "note": "2026-11-17 luode0320 cutover: the CN plugin registers as workbuddy-provider and its dynamic catalog is narrowed back to its declared pins via oauth-excluded-models. 2026-11-26 (user directive): glm-5.3-flash and glm-5.4 are opened on CN with non-fork -wb client aliases (glm-5.3-flash-wb, glm-5.4-wb) so bare glm-5.3-flash/glm-5.4 route exclusively to BigModel Coding Plan (zhipu-plan). 2026-11-28 (user directive): the hy4 flash tier opened as the x0.00 promo pin hy4flash-free and, the same day, moved to its paid sibling hy4flash (x0.03) ahead of the promo's 2026-11-30 expiry — the user chose to stop two days early; both ids share the \"Hy4 flash\" display name and published limits, and the free id returns to the exclusion list as a tombstone. 2026-12-04 (user directive): minimax-m4 surfaced via the plugin's dynamic catalog (first seen the same morning as MODEL_IDS_UNKNOWN) and was opened as a bare CN pin — no alias needed because no other lane claims the name. 2026-12-05 (user directive): mimo-v2.6-pro opened the same way — it was a CN plugin exclusion inherited from the 2026-11-25 snapshot, so the pin replaces the exclusion and the stale host-side row is dropped by the reviewed config surgery of that transaction; no alias because no other lane claims the name.",
