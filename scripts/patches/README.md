@@ -2,12 +2,25 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.18-daily-cap-overload-retry.patch`（sha `334bb4e1c5302ebf192e00befe3d98abd814712178106a40ab1adf83a001fad8`）
-基于上游 `v8.1.18` / `4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`，是这一代 fork
+`cpa-v8.1.19-daily-cap-overload-retry.patch`（sha `5ba980e96494364744cd51e0ecb7d1f0c1a8b6ff8ebd55642ce99f9d54868c23`）
+基于上游 `v8.1.19` / `44c9b4e06f50259502dde8ff106c9614b35180b4`，是这一代 fork
 二进制的**现役构建输入**：daily-cap 日限叠层 + 握手期过载重试合并补丁的
-跨代重放（2026-12-08；13 个 diff 头与 v8.1.17 代逐一对应，仅
-`config_v8.go`/`config_types.go`/`codex_executor_stream.go` 三处上下文随上游
-per-credential imagegen 与账号级 429 分类改动重排，`git apply` 直套零冲突）。
+跨代重放（2026-12-09；13 个 diff 头与 v8.1.18 代逐一对应，11 个文件逐字节
+相同；仅 `antigravity_executor_execute.go`/`antigravity_executor_stream.go`
+三处 HTTP dispatch 边界因上游新增
+`RecordAntigravityBusinessExecutionAttempt` 记录行而 3-way 归并——归并顺序
+固定为「我方 cap 门先行、上游业务尝试记录紧随」，cap 拦截时不产生业务尝试
+记录，`git apply` 对纯净 v8.1.19 零冲突）。
+上游 v8.1.19 无我方叠层吸收面（daily-cap 与握手期过载重试均仍为 fork 独有），
+正向吸收：Codex websocket Home 流错误失效时保留活动回合上下文、Antigravity
+可清洗 thought signature 的 mid-request failover 记账（request ownership）、
+Gemini in-band SSE error frame 带上游状态、Claude provenance 剥离去二次方
+根查找（性能）、OAuth 插件候选进入 v8 管理面模型定义（仅管理发现、不可路由）、
+新增 `muse-ember-1.1`（type=meta，本部署无 Meta 车道凭据不浮现）。
+
+`cpa-v8.1.18-daily-cap-overload-retry.patch`（sha `334bb4e1c5302ebf192e00befe3d98abd814712178106a40ab1adf83a001fad8`）
+基于上游 `v8.1.18` / `4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`：daily-cap +
+握手期过载重试合并补丁（2026-12-08，**已被 v8.1.19 版取代，留作溯源对照**）。
 上游 v8.1.18 吸收：`subscription_sharing_usage_limit_exceeded` 凭据级 429
 （保留 resets 提示、bootstrap 透明换号）、per-credential disable-image-generation、
 Antigravity credits 耗尽全原因识别与 429 resets-in 解析、Claude cloaked

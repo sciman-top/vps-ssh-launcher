@@ -1,0 +1,1328 @@
+diff --git a/internal/config/codex_overload_retry_config_test.go b/internal/config/codex_overload_retry_config_test.go
+new file mode 100644
+index 0000000..0313d5e
+--- /dev/null
++++ b/internal/config/codex_overload_retry_config_test.go
+@@ -0,0 +1,65 @@
++package config
++
++import (
++	"testing"
++	"time"
++
++	"github.com/MoeForge/moego/json"
++	"gopkg.in/yaml.v3"
++)
++
++// overload-retry must round-trip through the YAML layout the deployment writes every other
++// codex key with (upstream.codex, after the v8 layout normalisation), and stay off when absent.
++func TestCodexOverloadRetryYAMLRoundTrip(t *testing.T) {
++	const yamlText = `upstream:
++  codex:
++    stream-bootstrap-buffering: false
++    model-level-cooling: true
++    overload-retry:
++      enabled: true
++      max-attempts: 2
++      initial-delay: 2s
++`
++	normalized, _, _, err := normalizeConfigLayout([]byte(yamlText), true, nil)
++	if err != nil {
++		t.Fatalf("normalizeConfigLayout: %v", err)
++	}
++	var loaded Config
++	if errUnmarshal := yaml.Unmarshal(normalized, &loaded); errUnmarshal != nil {
++		t.Fatalf("yaml.Unmarshal: %v", errUnmarshal)
++	}
++	got := loaded.Codex.OverloadRetry
++	if !got.Enabled || got.MaxAttempts != 2 || got.InitialDelayDuration() != 2*time.Second {
++		t.Fatalf("overload-retry = %+v (initial %s), want enabled/2/2s", got, got.InitialDelayDuration())
++	}
++	if loaded.Codex.StreamBootstrapBuffering || !loaded.Codex.ModelLevelCooling {
++		t.Fatalf("sibling keys changed: buffering=%t model-level-cooling=%t", loaded.Codex.StreamBootstrapBuffering, loaded.Codex.ModelLevelCooling)
++	}
++
++	var absent Config
++	if errUnmarshal := yaml.Unmarshal([]byte("upstream:\n  codex:\n    model-level-cooling: true\n"), &absent); errUnmarshal != nil {
++		t.Fatal(errUnmarshal)
++	}
++	if absent.Codex.OverloadRetry.Enabled {
++		t.Fatal("overload-retry must default to off when the key is absent")
++	}
++	_ = json.RawMessage{}
++}
++
++// The historical flat spelling (top-level codex.*) must migrate to the same field, like every
++// other codex key: the deployment writes the canonical path, but a stray legacy override must
++// not be silently dropped either.
++func TestCodexOverloadRetryMigratesFromLegacyCodexPath(t *testing.T) {
++	legacy := []byte("codex:\n  overload-retry:\n    enabled: true\n    max-attempts: 3\n")
++	normalized, _, _, err := normalizeConfigLayout(legacy, true, nil)
++	if err != nil {
++		t.Fatalf("normalizeConfigLayout: %v", err)
++	}
++	var loaded Config
++	if errUnmarshal := yaml.Unmarshal(normalized, &loaded); errUnmarshal != nil {
++		t.Fatalf("yaml.Unmarshal: %v", errUnmarshal)
++	}
++	if !loaded.Codex.OverloadRetry.Enabled || loaded.Codex.OverloadRetry.MaxAttempts != 3 {
++		t.Fatalf("legacy path lost: %+v", loaded.Codex.OverloadRetry)
++	}
++}
+diff --git a/internal/config/config_types.go b/internal/config/config_types.go
+index b51627a..9c22cf0 100644
+--- a/internal/config/config_types.go
++++ b/internal/config/config_types.go
+@@ -340,6 +340,11 @@ type AntigravityConfig struct {
+ 	// for Antigravity credentials suspended with 403 TOS_VIOLATION. Defaults to
+ 	// false to preserve existing self-healing refresh behavior.
+ 	SkipRefreshOnTOSViolation bool `yaml:"skip-refresh-on-tos-violation,omitempty" json:"skip-refresh-on-tos-violation,omitempty"`
++
++	// PerCredentialDailyCap caps generation HTTP attempts per credential per UTC
++	// day, including retries and continuation legs. Zero disables the cap.
++	// Counts are process-local and reset on restart; this is not a durable quota.
++	PerCredentialDailyCap int `yaml:"per-credential-daily-cap,omitempty" json:"per-credential-daily-cap,omitempty"`
+ }
+ 
+ // AntigravityConnectionPoolConfig controls upstream HTTP/1.1 connection pooling behavior for Antigravity.
+@@ -433,6 +438,63 @@ type CodexConfig struct {
+ 	// for Codex Sign in with ChatGPT (SIWC) OAuth authorization and API requests.
+ 	// Defaults to "CLIProxyAPI".
+ 	SignInWithChatGPTIdentifier string `yaml:"signin-with-chatgpt-identifier,omitempty" json:"signin-with-chatgpt-identifier,omitempty"`
++	// OverloadRetry retries a Codex stream that the upstream refused with an overload rejection
++	// (server_is_overloaded) delivered inside the HTTP 200 handshake, before any generated event.
++	// The handshake frames are held only until the first frame that is not a handshake frame, so
++	// a served turn is not delayed and a turn that produced anything is never replayed. A spent
++	// budget reports the overload exactly as without the retry, so cooldowns are unchanged.
++	// Default is false.
++	OverloadRetry CodexOverloadRetryConfig `yaml:"overload-retry" json:"overload-retry"`
++}
++
++// CodexOverloadRetryConfig configures the handshake overload retry of the Codex executor.
++type CodexOverloadRetryConfig struct {
++	// Enabled turns the retry on. Default is false.
++	Enabled bool `yaml:"enabled" json:"enabled"`
++	// MaxAttempts is how many times the same request is resent after an overload rejection.
++	// Zero means DefaultCodexOverloadRetryAttempts; above MaxCodexOverloadRetryAttempts it is
++	// clamped. Each retry doubles the previous delay.
++	MaxAttempts int `yaml:"max-attempts,omitempty" json:"max-attempts,omitempty"`
++	// InitialDelay is the wait before the first retry. Default is DefaultCodexOverloadRetryInitialDelay.
++	InitialDelay string `yaml:"initial-delay,omitempty" json:"initial-delay,omitempty"`
++	// MaxDelay caps the doubled delay. Default is MaxCodexOverloadRetryDelay.
++	MaxDelay string `yaml:"max-delay,omitempty" json:"max-delay,omitempty"`
++}
++
++const (
++	// DefaultCodexOverloadRetryAttempts is the retry budget when the retry is on and
++	// max-attempts is unset.
++	DefaultCodexOverloadRetryAttempts = 2
++	// MaxCodexOverloadRetryAttempts bounds the retry budget however it is configured.
++	MaxCodexOverloadRetryAttempts = 4
++	// DefaultCodexOverloadRetryInitialDelay is the wait before the first retry when unset.
++	DefaultCodexOverloadRetryInitialDelay = 2 * time.Second
++	// MaxCodexOverloadRetryDelay caps the doubled delay when max-delay is unset.
++	MaxCodexOverloadRetryDelay = 30 * time.Second
++)
++
++// InitialDelayDuration returns the wait before the first retry, or 0 when unset or invalid.
++func (c CodexOverloadRetryConfig) InitialDelayDuration() time.Duration {
++	return parseCodexOverloadRetryDelay(c.InitialDelay)
++}
++
++// MaxDelayDuration returns the cap of the doubled delay, or 0 when unset or invalid.
++func (c CodexOverloadRetryConfig) MaxDelayDuration() time.Duration {
++	return parseCodexOverloadRetryDelay(c.MaxDelay)
++}
++
++func parseCodexOverloadRetryDelay(raw string) time.Duration {
++	raw = strings.TrimSpace(raw)
++	if raw == "" {
++		return 0
++	}
++	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
++		return d
++	}
++	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 && int64(secs) <= maxBootstrapTimeoutSeconds {
++		return time.Duration(secs) * time.Second
++	}
++	return 0
+ }
+ 
+ // WebsocketCompressionEnabled reports whether WebSocket compression is enabled.
+diff --git a/internal/config/config_v8.go b/internal/config/config_v8.go
+index 993e6a5..5340aea 100644
+--- a/internal/config/config_v8.go
++++ b/internal/config/config_v8.go
+@@ -44,6 +44,10 @@ var v8SharedPaths = []configPath{
+ 	{"oauth.providers.codex.upstream-request-compression", "upstream.codex.upstream-request-compression"},
+ 	{"oauth.providers.codex.upstream-request-compression-min-bytes", "upstream.codex.upstream-request-compression-min-bytes"},
+ 	{"oauth.providers.codex.websocket-compression", "upstream.codex.websocket-compression"},
++	{"oauth.providers.codex.overload-retry.enabled", "upstream.codex.overload-retry.enabled"},
++	{"oauth.providers.codex.overload-retry.max-attempts", "upstream.codex.overload-retry.max-attempts"},
++	{"oauth.providers.codex.overload-retry.initial-delay", "upstream.codex.overload-retry.initial-delay"},
++	{"oauth.providers.codex.overload-retry.max-delay", "upstream.codex.overload-retry.max-delay"},
+ 	{"oauth.providers.claude.model-level-cooling", "upstream.claude.model-level-cooling"},
+ 	{"oauth.providers.claude.claude-code.disable-cloaking-model-list", "upstream.claude.disable-cloaking-model-list"},
+ 	{"oauth.providers.claude.disable-claude-cloak-mode", "upstream.claude.disable-claude-cloak-mode"},
+@@ -101,6 +105,10 @@ func buildV8Paths() []configPath {
+ 		{"codex.upstream-request-compression", "upstream.codex.upstream-request-compression"},
+ 		{"codex.upstream-request-compression-min-bytes", "upstream.codex.upstream-request-compression-min-bytes"},
+ 		{"codex.websocket-compression", "upstream.codex.websocket-compression"},
++		{"codex.overload-retry.enabled", "upstream.codex.overload-retry.enabled"},
++		{"codex.overload-retry.max-attempts", "upstream.codex.overload-retry.max-attempts"},
++		{"codex.overload-retry.initial-delay", "upstream.codex.overload-retry.initial-delay"},
++		{"codex.overload-retry.max-delay", "upstream.codex.overload-retry.max-delay"},
+ 		{"codex", "oauth.providers.codex"}, {"codex-header-defaults", "oauth.providers.codex.header-defaults"},
+ 		{"claude.oauth-include-create-api-key", "oauth.providers.claude.oauth-include-create-api-key"},
+ 		{"claude", "upstream.claude"}, {"claude-code", "upstream.claude"},
+diff --git a/internal/runtime/executor/antigravity_daily_cap.go b/internal/runtime/executor/antigravity_daily_cap.go
+new file mode 100644
+index 0000000..941f400
+--- /dev/null
++++ b/internal/runtime/executor/antigravity_daily_cap.go
+@@ -0,0 +1,104 @@
++package executor
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	log "github.com/sirupsen/logrus"
++)
++
++// Per-credential UTC daily inference-attempt accounting for Antigravity.
++// Admission bounds lane traffic; this cap bounds actual generation HTTP sends,
++// including same-auth retries and continuation legs. It is not an account
++// safety guarantee. OAuth refresh, discovery and CountTokens are not inference.
++// Counts remain process-local: restarting the process resets the day's budget.
++type antigravityDailyCapState struct {
++	mu     sync.Mutex
++	day    string
++	counts map[string]int
++}
++
++var antigravityDailyCap = antigravityDailyCapState{counts: make(map[string]int)}
++
++func antigravityDailyCapLimit(cfg *config.Config) int {
++	if cfg == nil || cfg.Antigravity.PerCredentialDailyCap <= 0 {
++		return 0
++	}
++	return cfg.Antigravity.PerCredentialDailyCap
++}
++
++func antigravityDailyCapDay(now time.Time) string {
++	return now.UTC().Format("2006-01-02")
++}
++
++func (s *antigravityDailyCapState) roll(now time.Time) {
++	day := antigravityDailyCapDay(now)
++	if s.day != day {
++		s.day = day
++		s.counts = make(map[string]int)
++	}
++}
++
++// antigravityDailyCapRemainingSeconds reports how long until the current UTC
++// day ends, which is how long a capped credential stays parked.
++func antigravityDailyCapRemainingSeconds(now time.Time) int {
++	end := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
++	remaining := int(end.Sub(now).Seconds())
++	if remaining < 1 {
++		remaining = 1
++	}
++	return remaining
++}
++
++// antigravityDailyCapTryConsume atomically checks the credential's UTC daily
++// attempt budget and records one attempt when allowed. A zero cap disables
++// enforcement (while leaving counts untouched).
++func antigravityDailyCapTryConsume(auth *cliproxyauth.Auth, cfg *config.Config, now time.Time) (bool, int) {
++	limit := antigravityDailyCapLimit(cfg)
++	if limit <= 0 || auth == nil || strings.TrimSpace(auth.ID) == "" {
++		return true, 0
++	}
++	antigravityDailyCap.mu.Lock()
++	defer antigravityDailyCap.mu.Unlock()
++	antigravityDailyCap.roll(now)
++	if antigravityDailyCap.counts[auth.ID] >= limit {
++		return false, antigravityDailyCapRemainingSeconds(now)
++	}
++	antigravityDailyCap.counts[auth.ID]++
++	return true, 0
++}
++
++// enforceAntigravityDailyCap consumes one daily attempt for auth or parks the
++// credential until the next UTC day rollover with a 429 Retry-After error.
++func (e *AntigravityExecutor) enforceAntigravityDailyCap(ctx context.Context, auth *cliproxyauth.Auth, baseModel string) error {
++	now := time.Now()
++	allowed, capRemaining := antigravityDailyCapTryConsume(auth, e.cfg, now)
++	if allowed {
++		return nil
++	}
++	capDuration := time.Duration(capRemaining) * time.Second
++	if !antigravityCoolingDisabled(auth, e.cfg) {
++		if errMark := markAntigravityShortCooldownRequired(ctx, auth, baseModel, now, capDuration); errMark != nil {
++			return homeKVUnavailableStatusErr(errMark)
++		}
++	}
++	log.Infof("antigravity executor: auth %s hit the daily cap on model %s, parking until UTC day rollover (%d seconds remaining)", auth.ID, baseModel, capRemaining)
++	return statusErr{
++		code:       http.StatusTooManyRequests,
++		msg:        fmt.Sprintf("antigravity daily credential cap reached, %d seconds remaining", capRemaining),
++		retryAfter: &capDuration,
++	}
++}
++
++func resetAntigravityDailyCapForTest() {
++	antigravityDailyCap.mu.Lock()
++	defer antigravityDailyCap.mu.Unlock()
++	antigravityDailyCap.day = ""
++	antigravityDailyCap.counts = make(map[string]int)
++}
+diff --git a/internal/runtime/executor/antigravity_daily_cap_test.go b/internal/runtime/executor/antigravity_daily_cap_test.go
+new file mode 100644
+index 0000000..14b59ce
+--- /dev/null
++++ b/internal/runtime/executor/antigravity_daily_cap_test.go
+@@ -0,0 +1,165 @@
++package executor
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
++)
++
++func dailyCapTestAuth(id string) *cliproxyauth.Auth {
++	return &cliproxyauth.Auth{ID: id}
++}
++
++func TestAntigravityDailyCapDisabledByDefault(t *testing.T) {
++	resetAntigravityDailyCapForTest()
++	auth := dailyCapTestAuth("cap-auth-a")
++	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
++	for i := 0; i < 500; i++ {
++		if ok, rem := antigravityDailyCapTryConsume(auth, &config.Config{}, now); !ok || rem != 0 {
++			t.Fatalf("attempt %d must pass when PerCredentialDailyCap is zero, got ok=%v rem=%d", i+1, ok, rem)
++		}
++	}
++}
++
++func TestAntigravityDailyCapTripsAtLimitAndRotatesDay(t *testing.T) {
++	resetAntigravityDailyCapForTest()
++	cfg := &config.Config{}
++	cfg.Antigravity.PerCredentialDailyCap = 3
++	auth := dailyCapTestAuth("cap-auth-b")
++	sibling := dailyCapTestAuth("cap-auth-c")
++	day1 := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
++
++	for i := 0; i < 3; i++ {
++		if ok, rem := antigravityDailyCapTryConsume(auth, cfg, day1); !ok || rem != 0 {
++			t.Fatalf("attempt %d must pass under a cap of 3, got ok=%v rem=%d", i+1, ok, rem)
++		}
++	}
++	ok, remaining := antigravityDailyCapTryConsume(auth, cfg, day1)
++	if ok {
++		t.Fatal("cap must trip after the configured attempt budget is spent")
++	}
++	if remaining != 14*3600 {
++		t.Fatalf("remaining seconds = %d, want %d", remaining, 14*3600)
++	}
++	if okSib, _ := antigravityDailyCapTryConsume(sibling, cfg, day1); !okSib {
++		t.Fatal("sibling credentials must not inherit the capped credential's count")
++	}
++
++	// A UTC day rollover resets the counters, so the credential serves again.
++	day2 := day1.Add(24 * time.Hour)
++	if okNext, _ := antigravityDailyCapTryConsume(auth, cfg, day2); !okNext {
++		t.Fatal("day rollover must reset the per-credential counter")
++	}
++	antigravityDailyCap.mu.Lock()
++	count := antigravityDailyCap.counts["cap-auth-b"]
++	antigravityDailyCap.mu.Unlock()
++	if count != 1 {
++		t.Fatalf("counter must restart from one after rollover, got %d", count)
++	}
++}
++
++func TestAntigravityDailyCapTryConsumeIsAtomicUnderConcurrency(t *testing.T) {
++	resetAntigravityDailyCapForTest()
++	cfg := &config.Config{}
++	cfg.Antigravity.PerCredentialDailyCap = 10
++	auth := dailyCapTestAuth("cap-auth-concurrent")
++	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
++
++	const workers = 32
++	var allowed atomic.Int32
++	var rejected atomic.Int32
++	var wg sync.WaitGroup
++	wg.Add(workers)
++	for i := 0; i < workers; i++ {
++		go func() {
++			defer wg.Done()
++			if ok, rem := antigravityDailyCapTryConsume(auth, cfg, now); ok {
++				allowed.Add(1)
++			} else if rem > 0 {
++				rejected.Add(1)
++			}
++		}()
++	}
++	wg.Wait()
++
++	if got := allowed.Load(); got != 10 {
++		t.Fatalf("allowed = %d, want exact cap 10", got)
++	}
++	if got := rejected.Load(); got != workers-10 {
++		t.Fatalf("rejected = %d, want %d", got, workers-10)
++	}
++}
++
++// A retry or continuation is a new upstream contact and must consume budget.
++// All traffic stays on loopback; no OAuth refresh or provider is contacted.
++func TestAntigravityDailyCapBoundsWireAttempts(t *testing.T) {
++	for _, mode := range []string{"unary-retry", "claude-retry", "stream-retry", "stream-continuation"} {
++		t.Run(mode, func(t *testing.T) {
++			resetAntigravityDailyCapForTest()
++			t.Cleanup(resetAntigravityDailyCapForTest)
++			installFakeTPUSleeper(t, nil)
++			var calls atomic.Int32
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				calls.Add(1)
++				if mode == "stream-continuation" {
++					w.Header().Set("Content-Type", "text/event-stream")
++					io.WriteString(w, "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"part\"}]},\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"next-leg\"}]}}\n\n")
++				} else {
++					w.Header().Set("Content-Type", "application/json")
++					w.WriteHeader(503)
++					io.WriteString(w, `{"error":{"code":503,"status":"UNAVAILABLE","message":"PREFILL_QUEUE_OVERLOADED"}}`)
++				}
++			}))
++			defer server.Close()
++			auth := newIssue7882Auth("daily-cap-"+mode, server.URL)
++			// Disable persisted cooling for this fixture only: the local budget still enforces.
++			auth.Attributes["disable_cooling"] = "true"
++			cfg := &config.Config{}
++			cfg.Antigravity.PerCredentialDailyCap = 1
++			cfg.DisableCooling = true
++			t.Cleanup(func() { closeAntigravityAuthIdleTransports(auth) })
++			executor := NewAntigravityExecutor(cfg)
++			req := cliproxyexecutor.Request{Model: "gemini-3.7-flash", Payload: []byte(`{"model":"gemini-3.7-flash","messages":[{"role":"user","content":"hello"}],"stream":true}`)}
++			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAI, ResponseFormat: sdktranslator.FormatOpenAI, Stream: true}
++			if mode == "claude-retry" {
++				req.Model = "claude-sonnet-5-5"
++			}
++			var gotErr error
++			if mode == "unary-retry" || mode == "claude-retry" {
++				_, gotErr = executor.Execute(context.Background(), auth, req, opts)
++			} else {
++				var result *cliproxyexecutor.StreamResult
++				result, gotErr = executor.ExecuteStream(context.Background(), auth, req, opts)
++				if gotErr == nil {
++					for chunk := range result.Chunks {
++						if chunk.Err != nil {
++							gotErr = chunk.Err
++						}
++					}
++				}
++			}
++			if calls.Load() != 1 {
++				t.Fatalf("upstream calls=%d, want exact cap 1", calls.Load())
++			}
++			if gotErr == nil || !strings.Contains(gotErr.Error(), "daily credential cap") {
++				t.Fatalf("error=%v, want daily cap rejection", gotErr)
++			}
++			var status interface{ StatusCode() int }
++			if !errors.As(gotErr, &status) || status.StatusCode() != 429 {
++				t.Fatalf("error=%v, want 429", gotErr)
++			}
++		})
++	}
++}
+diff --git a/internal/runtime/executor/antigravity_executor_execute.go b/internal/runtime/executor/antigravity_executor_execute.go
+index c2f4869..48eb2ad 100644
+--- a/internal/runtime/executor/antigravity_executor_execute.go
++++ b/internal/runtime/executor/antigravity_executor_execute.go
+@@ -397,6 +397,9 @@ unaryLegLoop:
+ 					return resp, err
+ 				}
+ 			}
++			if errCap := e.enforceAntigravityDailyCap(ctx, auth, baseModel); errCap != nil {
++				return resp, errCap
++			}
+ 			cliproxyauth.RecordAntigravityBusinessExecutionAttempt(ctx, antigravityAuthID(auth))
+ 			var errDo error
+ 			httpResp, errDo = tracedClient.Do(attemptReq)
+@@ -1162,6 +1165,9 @@ claudeLegLoop:
+ 					return resp, err
+ 				}
+ 			}
++			if errCap := e.enforceAntigravityDailyCap(ctx, auth, baseModel); errCap != nil {
++				return resp, errCap
++			}
+ 			cliproxyauth.RecordAntigravityBusinessExecutionAttempt(ctx, antigravityAuthID(auth))
+ 			var errDo error
+ 			httpResp, errDo = tracedClient.Do(attemptReq)
+diff --git a/internal/runtime/executor/antigravity_executor_stream.go b/internal/runtime/executor/antigravity_executor_stream.go
+index e4eecc5..ad36afb 100644
+--- a/internal/runtime/executor/antigravity_executor_stream.go
++++ b/internal/runtime/executor/antigravity_executor_stream.go
+@@ -39,6 +39,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
+ 	if antigravityInTOSPause(e.cfg, auth) {
+ 		return nil, newAntigravityTOSPauseStatusErr()
+ 	}
++
+ 	ctx = context.WithValue(ctx, "alt", "")
+ 
+ 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
+@@ -161,6 +162,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
+ 				return nil, err
+ 			}
+ 		}
++		if errCap := e.enforceAntigravityDailyCap(ctx, auth, baseModel); errCap != nil {
++			return nil, errCap
++		}
+ 		cliproxyauth.RecordAntigravityBusinessExecutionAttempt(ctx, antigravityAuthID(auth))
+ 		var errDo error
+ 		httpResp, errDo = tracedClient.Do(attemptReq)
+@@ -530,6 +534,13 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
+ 					emitChunk(cliproxyexecutor.StreamChunk{Err: streamErr})
+ 					return false
+ 				}
++				if errCap := e.enforceAntigravityDailyCap(ctx, auth, baseModel); errCap != nil {
++					streamErr = errCap
++					stopDeliverySupport()
++					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
++					emitChunk(cliproxyexecutor.StreamChunk{Err: streamErr})
++					return false
++				}
+ 				nextResp, errDo := tracedClient.Do(nextReq)
+ 				if errDo != nil {
+ 					if *retryAttempt < maxRetries && ctx.Err() == nil && !errors.Is(errDo, context.Canceled) && !errors.Is(errDo, context.DeadlineExceeded) && helps.IsAntigravityTPURetryableError(nil, errDo) {
+diff --git a/internal/runtime/executor/codex_executor_stream.go b/internal/runtime/executor/codex_executor_stream.go
+index c95a232..564ef96 100644
+--- a/internal/runtime/executor/codex_executor_stream.go
++++ b/internal/runtime/executor/codex_executor_stream.go
+@@ -191,6 +191,27 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
+ 		helps.RecordAPIResponseError(ctx, e.cfg, err)
+ 		return nil, err
+ 	}
++	if overloadRetry := e.overloadRetryPolicy(); overloadRetry.enabled && httpResp.StatusCode >= 200 && httpResp.StatusCode < 300 {
++		httpResp, err = e.retryStreamOnHandshakeOverload(ctx, overloadRetry, httpResp, func() (*http.Response, error) {
++			body, errBody := httpReq.GetBody()
++			if errBody != nil || body == nil {
++				return nil, errBody
++			}
++			resend, errNew := http.NewRequestWithContext(ctx, http.MethodPost, httpReq.URL.String(), body)
++			if errNew != nil {
++				return nil, errNew
++			}
++			resend.Header = httpReq.Header.Clone()
++			prepareHeaders(resend)
++			alignCodexContentEncoding(resend)
++			return doCodexRequest(httpClient, resend, upstreamBody, prepareHeaders, responseReady)
++		})
++		if err != nil {
++			helps.RecordAPIResponseError(ctx, e.cfg, err)
++			reporter.PublishFailure(ctx, err)
++			return nil, err
++		}
++	}
+ 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
+ 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+ 		data, readErr := io.ReadAll(httpResp.Body)
+diff --git a/internal/runtime/executor/codex_overload_retry.go b/internal/runtime/executor/codex_overload_retry.go
+new file mode 100644
+index 0000000..4f0b771
+--- /dev/null
++++ b/internal/runtime/executor/codex_overload_retry.go
+@@ -0,0 +1,180 @@
++package executor
++
++import (
++	"bufio"
++	"bytes"
++	"errors"
++	"io"
++
++	"github.com/MoeForge/moego/ojson"
++)
++
++// The ChatGPT Codex backend delivers a server_is_overloaded rejection inside an HTTP 200
++// stream, right after the handshake frames (response.created, response.in_progress,
++// response.metadata) and before any generated event. Each attempt is a fresh admission
++// decision on the upstream side, so a later attempt for the same request can be served even
++// when the earlier one was refused.
++//
++// The handshake sniff holds only that preamble. It releases the stream on the first frame that
++// is not a handshake frame, so a served turn reaches the client as soon as generation starts
++// and a turn that has produced anything is never replayed. This is deliberately narrower than
++// StreamBootstrapBuffering, which holds the stream until the first generated event; on a
++// deployment with one Codex credential that hold cost 9-10s of dead air per turn and bought
++// nothing, because there is no second credential to fail over to.
++
++const (
++	// codexOverloadSniffMaxFrames bounds the preamble one sniff holds. A stream still inside
++	// its handshake after this many frames is released rather than held.
++	codexOverloadSniffMaxFrames = 12
++	// codexOverloadSniffMaxBytes bounds the bytes one sniff holds.
++	codexOverloadSniffMaxBytes = 1 << 20
++	// codexOverloadSniffMaxLines bounds the physical lines of one frame a sniff inspects. A
++	// longer frame is released unread rather than buffered whole.
++	codexOverloadSniffMaxLines = 64
++)
++
++// codexHandshakeSniffingBody wraps an upstream SSE body for the handshake sniff.
++//
++// While sniffing it reads line by line and holds what it read. A frame that carries an
++// overload rejection makes Read return a *codexOverloadSniffedError and nothing else. The
++// first frame that is not a handshake frame ends the sniff; every held byte is then handed
++// back unchanged before the body becomes a plain pass-through.
++type codexHandshakeSniffingBody struct {
++	body   io.ReadCloser
++	reader *bufio.Reader
++	frames int
++	held   bytes.Buffer
++	// failure is what Read returns once the sniff ended in a transport error.
++	failure error
++	// released is set once the sniff has ended and the stream continues unchanged.
++	released bool
++}
++
++func newCodexHandshakeSniffingBody(body io.ReadCloser) *codexHandshakeSniffingBody {
++	return &codexHandshakeSniffingBody{body: body, reader: bufio.NewReaderSize(body, 64*1024)}
++}
++
++// sniff reads the handshake to its end: until the stream is released, an overload is found or
++// the upstream fails. It returns nil when the stream continues, a *codexOverloadSniffedError
++// for an overload, and the transport error otherwise.
++func (b *codexHandshakeSniffingBody) sniff() error {
++	for !b.released && b.failure == nil {
++		if err := b.sniffFrame(); err != nil {
++			return err
++		}
++	}
++	return b.failure
++}
++
++// Read implements io.Reader.
++func (b *codexHandshakeSniffingBody) Read(p []byte) (int, error) {
++	if b.held.Len() > 0 {
++		n, _ := b.held.Read(p)
++		return n, nil
++	}
++	if b.failure != nil {
++		return 0, b.failure
++	}
++	if b.released {
++		return b.reader.Read(p)
++	}
++	if err := b.sniffFrame(); err != nil {
++		if errors.Is(err, io.EOF) {
++			return 0, io.EOF
++		}
++		if b.held.Len() > 0 {
++			// Hand back what was read first; the error follows on the next Read.
++			b.failure = err
++			n, _ := b.held.Read(p)
++			return n, nil
++		}
++		return 0, err
++	}
++	return b.Read(p)
++}
++
++// sniffFrame reads one SSE frame and classifies it. An overload returns the
++// *codexOverloadSniffedError; a transport error is returned as is; anything else ends in a
++// state where the next Read hands back held bytes.
++func (b *codexHandshakeSniffingBody) sniffFrame() error {
++	frame, err := b.readFrame()
++	b.frames++
++	if overload := b.classify(frame); overload != nil {
++		// Nothing reached the client; the held frames are dropped with this response.
++		return overload
++	}
++	b.held.Write(frame)
++	if err == io.EOF {
++		b.released = true
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	if !codexFrameIsHandshake(frame) || b.frames >= codexOverloadSniffMaxFrames || b.held.Len() >= codexOverloadSniffMaxBytes {
++		b.released = true
++	}
++	return nil
++}
++
++// readFrame reads one SSE frame: the lines up to and including the blank line that ends it.
++func (b *codexHandshakeSniffingBody) readFrame() ([]byte, error) {
++	var frame []byte
++	for lines := 0; ; lines++ {
++		line, err := b.reader.ReadBytes('\n')
++		frame = append(frame, line...)
++		if len(bytes.TrimSpace(line)) == 0 || err != nil {
++			return frame, err
++		}
++		if lines+1 >= codexOverloadSniffMaxLines {
++			return frame, nil
++		}
++	}
++}
++
++// classify reports the error an overload frame must fail the attempt with, or nil.
++func (b *codexHandshakeSniffingBody) classify(frame []byte) error {
++	data := codexFrameData(frame)
++	if len(data) == 0 {
++		return nil
++	}
++	streamErr, body, ok := codexTerminalFailureErr(data)
++	if !ok || !isCodexOverloadBootstrapFailure(body) {
++		// No failure, or one that is not an overload: the stream continues unchanged and keeps
++		// the upstream's own in-stream delivery for it.
++		return nil
++	}
++	return &codexOverloadSniffedError{cause: newCodexBootstrapOverloadErrWithRetryAfter(body, streamErr.RetryAfter())}
++}
++
++func (b *codexHandshakeSniffingBody) Close() error { return b.body.Close() }
++
++// codexFrameData joins the data lines of one SSE frame.
++func codexFrameData(frame []byte) []byte {
++	var data []byte
++	for _, line := range bytes.Split(frame, []byte("\n")) {
++		line = bytes.TrimSuffix(line, []byte("\r"))
++		if !bytes.HasPrefix(line, dataTag) {
++			continue
++		}
++		piece := bytes.TrimSpace(line[5:])
++		data = append(data, piece...)
++		if len(piece) > 0 {
++			data = append(data, '\n')
++		}
++	}
++	return bytes.TrimRight(data, "\n")
++}
++
++// codexFrameIsHandshake reports whether a frame carries nothing but handshake events, so
++// holding it back cannot delay any generated output.
++func codexFrameIsHandshake(frame []byte) bool {
++	data := codexFrameData(frame)
++	if len(data) == 0 {
++		return true
++	}
++	if !ojson.ValidBytes(data) {
++		return false
++	}
++	return isCodexBootstrapBufferableEvent(ojson.GetBytesNoCopy(data, "type").String(), data)
++}
+diff --git a/internal/runtime/executor/codex_overload_retry_policy.go b/internal/runtime/executor/codex_overload_retry_policy.go
+new file mode 100644
+index 0000000..7945448
+--- /dev/null
++++ b/internal/runtime/executor/codex_overload_retry_policy.go
+@@ -0,0 +1,130 @@
++package executor
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
++)
++
++// codexOverloadSniffedError reports an attempt refused by an overload rejection delivered
++// before any generated event, so nothing reached the client. It wraps the error the buffered
++// bootstrap path of upstream produces for the same frame, so a spent budget reports exactly
++// what the stock build reports with StreamBootstrapBuffering on.
++type codexOverloadSniffedError struct {
++	cause error
++}
++
++func (e *codexOverloadSniffedError) Error() string { return e.cause.Error() }
++func (e *codexOverloadSniffedError) Unwrap() error { return e.cause }
++
++func asCodexOverloadSniffedError(err error) (*codexOverloadSniffedError, bool) {
++	var sniffed *codexOverloadSniffedError
++	if errors.As(err, &sniffed) && sniffed != nil {
++		return sniffed, true
++	}
++	return nil, false
++}
++
++// codexOverloadRetryPolicy is the effective overload-retry policy of one executor.
++type codexOverloadRetryPolicy struct {
++	enabled      bool
++	maxAttempts  int
++	initialDelay time.Duration
++	maxDelay     time.Duration
++}
++
++func (e *CodexExecutor) overloadRetryPolicy() codexOverloadRetryPolicy {
++	var zero codexOverloadRetryPolicy
++	if e == nil || e.cfg == nil {
++		return zero
++	}
++	retry := e.cfg.Codex.OverloadRetry
++	if !retry.Enabled {
++		return zero
++	}
++	attempts := retry.MaxAttempts
++	if attempts <= 0 {
++		attempts = config.DefaultCodexOverloadRetryAttempts
++	}
++	if attempts > config.MaxCodexOverloadRetryAttempts {
++		attempts = config.MaxCodexOverloadRetryAttempts
++	}
++	initial, max := retry.InitialDelayDuration(), retry.MaxDelayDuration()
++	if initial <= 0 {
++		initial = config.DefaultCodexOverloadRetryInitialDelay
++	}
++	if max <= 0 {
++		// Without a cap the delay doubles for every retry, up to a fixed ceiling.
++		max = config.MaxCodexOverloadRetryDelay
++	}
++	if max < initial {
++		max = initial
++	}
++	return codexOverloadRetryPolicy{enabled: true, maxAttempts: attempts, initialDelay: initial, maxDelay: max}
++}
++
++// backoff returns the wait before the retry numbered attempt (1-based): the initial delay,
++// doubling per retry and never above maxDelay.
++func (p codexOverloadRetryPolicy) backoff(attempt int) time.Duration {
++	delay := p.initialDelay
++	for i := 1; i < attempt && delay < p.maxDelay; i++ {
++		delay *= 2
++	}
++	if delay > p.maxDelay {
++		delay = p.maxDelay
++	}
++	return delay
++}
++
++// sleep waits for one backoff interval or until the request is cancelled.
++func sleepOverloadRetry(ctx context.Context, d time.Duration) error {
++	timer := time.NewTimer(d)
++	defer timer.Stop()
++	select {
++	case <-ctx.Done():
++		return ctx.Err()
++	case <-timer.C:
++		return nil
++	}
++}
++
++// retryStreamOnHandshakeOverload sniffs the handshake of a 200 response. When the handshake
++// carries an overload rejection and nothing has reached the client, it waits and resends the
++// same request, up to the retry budget. It returns the response to read. Once the budget is
++// spent it returns the overload error itself, which is what the stock build reports for the
++// same frame, so the conductor's cooldown and the client's retry advice are unchanged.
++//
++// A response that is not refused, or that was refused by anything other than an overload, is
++// returned as is and is never replayed.
++func (e *CodexExecutor) retryStreamOnHandshakeOverload(ctx context.Context, policy codexOverloadRetryPolicy, resp *http.Response, resend func() (*http.Response, error)) (*http.Response, error) {
++	for attempt := 0; ; attempt++ {
++		sniff := newCodexHandshakeSniffingBody(resp.Body)
++		err := sniff.sniff()
++		if err == nil {
++			resp.Body = sniff
++			return resp, nil
++		}
++		_ = resp.Body.Close()
++		sniffed, ok := asCodexOverloadSniffedError(err)
++		if !ok {
++			return nil, err
++		}
++		if attempt >= policy.maxAttempts {
++			return nil, sniffed.cause
++		}
++		delay := policy.backoff(attempt + 1)
++		helps.LogWithRequestID(ctx).Warnf("codex executor: overload rejection before any output (attempt %d), retrying in %s", attempt+1, delay)
++		if errSleep := sleepOverloadRetry(ctx, delay); errSleep != nil {
++			return nil, errSleep
++		}
++		next, errResend := resend()
++		if errResend != nil {
++			return nil, errResend
++		}
++		resp = next
++	}
++}
+diff --git a/internal/runtime/executor/codex_overload_retry_test.go b/internal/runtime/executor/codex_overload_retry_test.go
+new file mode 100644
+index 0000000..c8bc0f9
+--- /dev/null
++++ b/internal/runtime/executor/codex_overload_retry_test.go
+@@ -0,0 +1,271 @@
++package executor
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net/http"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
++)
++
++// codexScriptedTransport serves each request from a fixed script of SSE responses and records
++// how many upstream attempts a single ExecuteStream call made, plus the body bytes of each.
++type codexScriptedTransport struct {
++	mu        sync.Mutex
++	script    []string
++	attempts  int
++	bodyBytes []int
++}
++
++func (tr *codexScriptedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	body, _ := io.ReadAll(req.Body)
++	tr.mu.Lock()
++	tr.attempts++
++	tr.bodyBytes = append(tr.bodyBytes, len(body))
++	index := tr.attempts - 1
++	if index >= len(tr.script) {
++		index = len(tr.script) - 1
++	}
++	stream := tr.script[index]
++	tr.mu.Unlock()
++	return &http.Response{
++		StatusCode: http.StatusOK,
++		Header:     http.Header{"Content-Type": {"text/event-stream"}},
++		Body:       io.NopCloser(strings.NewReader(stream)),
++		Request:    req,
++	}, nil
++}
++
++const (
++	codexTestHandshake = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5.4\"}}\n\n" +
++		"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n" +
++		"event: response.metadata\ndata: {\"type\":\"response.metadata\"}\n\n"
++	// The shape retained from the live upstream on 2026-12-07: the rejection arrives as a
++	// top-level `error` event right after the handshake.
++	codexTestOverload = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"code\":\"server_is_overloaded\",\"message\":\"The server is overloaded. Please try again later.\"}}\n\n"
++	codexTestOutput   = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n" +
++		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"total_tokens\":6}}}\n\n"
++)
++
++func codexOverloadRetryTestConfig(enabled bool, attempts int, initialDelay string) *config.Config {
++	cfg := &config.Config{}
++	cfg.Codex.OverloadRetry = config.CodexOverloadRetryConfig{Enabled: enabled, MaxAttempts: attempts, InitialDelay: initialDelay}
++	return cfg
++}
++
++func codexCollectStream(t *testing.T, cfg *config.Config, tr *codexScriptedTransport) (string, error) {
++	t.Helper()
++	executor := NewCodexExecutor(cfg)
++	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", tr)
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test"}}
++	result, err := executor.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)},
++		cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse})
++	if err != nil {
++		return "", err
++	}
++	var text strings.Builder
++	for chunk := range result.Chunks {
++		if chunk.Err != nil {
++			return text.String(), chunk.Err
++		}
++		text.Write(chunk.Payload)
++	}
++	return text.String(), nil
++}
++
++func TestCodexOverloadRetryRetriesHandshakeOverloadAndServesTheSameRequest(t *testing.T) {
++	served := codexTestHandshake + codexTestOutput
++	tr := &codexScriptedTransport{script: []string{
++		codexTestHandshake + codexTestOverload,
++		codexTestHandshake + codexTestOverload,
++		served,
++	}}
++	text, err := codexCollectStream(t, codexOverloadRetryTestConfig(true, 2, "1ms"), tr)
++	if err != nil {
++		t.Fatalf("expected the retried stream to be served, got %v", err)
++	}
++	if tr.attempts != 3 {
++		t.Fatalf("upstream attempts = %d, want 3", tr.attempts)
++	}
++	// The client must see exactly what it would have seen had the first attempt been served:
++	// one handshake and the output, with nothing from the two refused attempts.
++	baselineTr := &codexScriptedTransport{script: []string{served}}
++	baseline, err := codexCollectStream(t, &config.Config{}, baselineTr)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if text != baseline {
++		t.Fatalf("retried stream differs from a stream served on the first attempt\n got: %q\nwant: %q", text, baseline)
++	}
++	first := tr.bodyBytes[0]
++	for i, size := range tr.bodyBytes {
++		if size != first {
++			t.Fatalf("resend %d carried %d body bytes, want %d: the request must be replayed unchanged", i, size, first)
++		}
++	}
++}
++
++func TestCodexOverloadRetryReportsTheOverloadOnceTheBudgetIsSpent(t *testing.T) {
++	tr := &codexScriptedTransport{script: []string{codexTestHandshake + codexTestOverload}}
++	_, err := codexCollectStream(t, codexOverloadRetryTestConfig(true, 2, "1ms"), tr)
++	if err == nil {
++		t.Fatal("expected the overload to be reported once the budget is spent")
++	}
++	if tr.attempts != 3 {
++		t.Fatalf("upstream attempts = %d, want 3 (1 + 2 retries)", tr.attempts)
++	}
++	var sniffed *codexOverloadSniffedError
++	if errors.As(err, &sniffed) {
++		t.Fatalf("a spent budget must report upstream's own overload error, not the sniff marker: %v", err)
++	}
++	if !strings.Contains(err.Error(), "server_is_overloaded") {
++		t.Fatalf("reported error does not name the upstream overload: %v", err)
++	}
++}
++
++func TestCodexOverloadRetryIsOffByDefault(t *testing.T) {
++	tr := &codexScriptedTransport{script: []string{codexTestHandshake + codexTestOverload}}
++	_, _ = codexCollectStream(t, &config.Config{}, tr)
++	if tr.attempts != 1 {
++		t.Fatalf("upstream attempts = %d, want 1 with the retry off", tr.attempts)
++	}
++}
++
++func TestCodexOverloadRetryNeverReplaysAfterOutput(t *testing.T) {
++	// An overload that follows generated output is not a handshake rejection: replaying it would
++	// repeat work the client has already received.
++	tr := &codexScriptedTransport{script: []string{codexTestHandshake + codexTestOutput[:strings.Index(codexTestOutput, "event: response.completed")] + codexTestOverload}}
++	text, err := codexCollectStream(t, codexOverloadRetryTestConfig(true, 2, "1ms"), tr)
++	if tr.attempts != 1 {
++		t.Fatalf("upstream attempts = %d, want 1: output was already produced", tr.attempts)
++	}
++	if !strings.Contains(text, `"delta":"hi"`) {
++		t.Fatalf("generated output was not delivered: %q", text)
++	}
++	if err == nil {
++		t.Fatal("expected the in-stream overload to be delivered as the stream error")
++	}
++}
++
++func TestCodexOverloadRetryWaitsBetweenAttemptsAndHonoursCancellation(t *testing.T) {
++	tr := &codexScriptedTransport{script: []string{codexTestHandshake + codexTestOverload}}
++	cfg := codexOverloadRetryTestConfig(true, 3, "5s")
++	started := time.Now()
++	ctx, cancel := context.WithCancel(t.Context())
++	go func() {
++		time.Sleep(50 * time.Millisecond)
++		cancel()
++	}()
++	executor := NewCodexExecutor(cfg)
++	wrapped := context.WithValue(ctx, "cliproxy.roundtripper", tr)
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test"}}
++	_, err := executor.ExecuteStream(wrapped, auth, cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)},
++		cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse})
++	if err == nil {
++		t.Fatal("expected cancellation to abort the retry")
++	}
++	if elapsed := time.Since(started); elapsed > 2*time.Second {
++		t.Fatalf("cancellation did not interrupt the backoff (took %s)", elapsed)
++	}
++	if tr.attempts != 1 {
++		t.Fatalf("upstream attempts = %d, want 1: the request was cancelled during the backoff", tr.attempts)
++	}
++}
++
++func TestCodexOverloadRetryPolicyClampsAndDefaults(t *testing.T) {
++	cfg := codexOverloadRetryTestConfig(true, 0, "")
++	policy := NewCodexExecutor(cfg).overloadRetryPolicy()
++	if policy.maxAttempts != config.DefaultCodexOverloadRetryAttempts || policy.initialDelay != config.DefaultCodexOverloadRetryInitialDelay {
++		t.Fatalf("default policy = %+v", policy)
++	}
++	cfg = codexOverloadRetryTestConfig(true, 99, "1s")
++	policy = NewCodexExecutor(cfg).overloadRetryPolicy()
++	if policy.maxAttempts != config.MaxCodexOverloadRetryAttempts {
++		t.Fatalf("max attempts = %d, want the clamp %d", policy.maxAttempts, config.MaxCodexOverloadRetryAttempts)
++	}
++	if got := policy.backoff(1); got != time.Second {
++		t.Fatalf("first backoff = %s, want 1s", got)
++	}
++	if got := policy.backoff(2); got != 2*time.Second {
++		t.Fatalf("second backoff = %s, want 2s", got)
++	}
++	if got := policy.backoff(3); got != 4*time.Second {
++		t.Fatalf("third backoff = %s, want 4s: the delay doubles per retry", got)
++	}
++	cfg = codexOverloadRetryTestConfig(true, 2, "1s")
++	cfg.Codex.OverloadRetry.MaxDelay = "3s"
++	policy = NewCodexExecutor(cfg).overloadRetryPolicy()
++	if got := policy.backoff(1); got != time.Second {
++		t.Fatalf("first backoff with a cap = %s, want 1s", got)
++	}
++	if got := policy.backoff(5); got != 3*time.Second {
++		t.Fatalf("backoff above max-delay = %s, want the 3s cap", got)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyReleasesBytesUnchanged(t *testing.T) {
++	stream := codexTestHandshake + codexTestOutput
++	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader(stream)))
++	if err := body.sniff(); err != nil {
++		t.Fatalf("sniff = %v, want nil for a served stream", err)
++	}
++	got, err := io.ReadAll(body)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(got) != stream {
++		t.Fatalf("released bytes differ from the upstream stream")
++	}
++	if !body.released {
++		t.Fatal("sniff should have released the stream on the first generated frame")
++	}
++}
++
++func TestCodexHandshakeSniffingBodyDetectsTheLiveOverloadShape(t *testing.T) {
++	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader(codexTestHandshake + codexTestOverload)))
++	err := body.sniff()
++	var sniffed *codexOverloadSniffedError
++	if !errors.As(err, &sniffed) {
++		t.Fatalf("sniff = %v, want a *codexOverloadSniffedError", err)
++	}
++	if !strings.Contains(err.Error(), "server_is_overloaded") {
++		t.Fatalf("sniffed error does not name the overload: %v", err)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyReleasesOnANonOverloadFailure(t *testing.T) {
++	// A policy or auth failure is the client's to see in-stream; it is never a reason to replay.
++	failure := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_prompt\",\"message\":\"bad prompt\"}}\n\n"
++	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader(codexTestHandshake + failure)))
++	if err := body.sniff(); err != nil {
++		t.Fatalf("sniff = %v, want the failure released in-stream", err)
++	}
++	got, err := io.ReadAll(body)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(string(got), "invalid_prompt") {
++		t.Fatalf("failure frame was not handed back: %q", got)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyReleasesAHoldThatExceedsItsBudget(t *testing.T) {
++	// A stream that never leaves its handshake must not be held forever.
++	var stream strings.Builder
++	for i := 0; i < codexOverloadSniffMaxFrames+5; i++ {
++		stream.WriteString("event: response.metadata\ndata: {\"type\":\"response.metadata\"}\n\n")
++	}
++	stream.WriteString(codexTestOverload)
++	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader(stream.String())))
++	if err := body.sniff(); err != nil {
++		t.Fatalf("sniff = %v, want the overlong handshake released rather than failed over", err)
++	}
++}
+diff --git a/internal/runtime/executor/helps/thinking_test.go b/internal/runtime/executor/helps/thinking_test.go
+index 35085c1..53e9310 100644
+--- a/internal/runtime/executor/helps/thinking_test.go
++++ b/internal/runtime/executor/helps/thinking_test.go
+@@ -2,12 +2,18 @@ package helps_test
+ 
+ import (
+ 	"context"
++	"net/http"
+ 	"testing"
+ 
+ 	"github.com/MoeForge/moego/ojson"
++	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+ 	helps "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
++	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/antigravity"
+ 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/gemini"
+ 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/translator"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+ 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+ )
+ 
+@@ -208,3 +214,89 @@ func TestApplyRequestThinking_AntigravityClaude55PreservesThinkingLevel(t *testi
+ 		}
+ 	}
+ }
++
++type antigravityEnvelopeExecutor struct {
++	targetFormat string
++	translated   []byte
++}
++
++func (e *antigravityEnvelopeExecutor) Identifier() string { return "antigravity" }
++
++func (e *antigravityEnvelopeExecutor) run(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) ([]byte, error) {
++	if e.translated == nil {
++		e.translated = sdktranslator.TranslateRequest(opts.SourceFormat, sdktranslator.FormatAntigravity, req.Model, req.Payload, opts.Stream)
++	}
++	doc := ojson.NewDoc(e.translated)
++	if err := helps.ApplyRequestThinkingDoc(doc, req, opts, opts.SourceFormat.String(), e.targetFormat, e.Identifier()); err != nil {
++		return nil, err
++	}
++	return doc.Bytes(), nil
++}
++
++func (e *antigravityEnvelopeExecutor) Execute(_ context.Context, _ *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
++	out, err := e.run(req, opts)
++	return cliproxyexecutor.Response{Payload: out}, err
++}
++
++func (e *antigravityEnvelopeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
++	resp, err := e.Execute(ctx, auth, req, opts)
++	if err != nil {
++		return nil, err
++	}
++	chunks := make(chan cliproxyexecutor.StreamChunk, 1)
++	chunks <- cliproxyexecutor.StreamChunk{Payload: resp.Payload}
++	close(chunks)
++	return &cliproxyexecutor.StreamResult{Chunks: chunks}, nil
++}
++
++func (*antigravityEnvelopeExecutor) Refresh(_ context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
++	return auth, nil
++}
++
++func (e *antigravityEnvelopeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
++	return e.Execute(ctx, auth, req, opts)
++}
++
++func (*antigravityEnvelopeExecutor) HttpRequest(context.Context, *cliproxyauth.Auth, *http.Request) (*http.Response, error) {
++	return nil, nil
++}
++
++// A Responses turn addressed to an antigravity Claude model carries its effort at
++// reasoning.effort, while the translated envelope holds it at
++// request.generationConfig.thinkingConfig.thinkingLevel. The model is registered
++// only up to "high", so an xhigh turn must reach upstream as high rather than as
++// an unsupported level the upstream substitutes on its own.
++func TestApplyRequestThinkingDocAntigravityClaudeClampsEnvelopeLevel(t *testing.T) {
++	manager := cliproxyauth.NewManager(nil, nil, nil)
++	manager.SetConfig(&internalconfig.Config{})
++	executor := &antigravityEnvelopeExecutor{targetFormat: sdktranslator.FormatAntigravity.String()}
++	manager.RegisterExecutor(executor)
++	auth := &cliproxyauth.Auth{ID: "antigravity-claude", Provider: "antigravity"}
++	modelRegistry := registry.GetGlobalRegistry()
++	modelRegistry.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{
++		ID: "claude-sonnet-5-5-high", Type: "anthropic",
++		Thinking: &registry.ThinkingSupport{Levels: []string{"minimal", "low", "medium", "high"}},
++	}})
++	t.Cleanup(func() { modelRegistry.UnregisterClient(auth.ID) })
++	if _, errRegister := manager.Register(t.Context(), auth); errRegister != nil {
++		t.Fatalf("Register() error = %v", errRegister)
++	}
++	for _, tc := range []struct{ effort, want string }{
++		{"xhigh", "HIGH"},
++		{"medium", "MEDIUM"},
++	} {
++		t.Run(tc.effort, func(t *testing.T) {
++			executor.translated = nil
++			original := []byte("{\"instructions\":\"sys\",\"reasoning\":{\"effort\":\"" + tc.effort + "\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Reply OK\"}]}]}")
++			req := cliproxyexecutor.Request{Model: "claude-sonnet-5-5-high", Payload: original, Format: sdktranslator.FormatOpenAIResponse}
++			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, OriginalRequest: original}
++			resp, err := executor.Execute(t.Context(), auth, req, opts)
++			if err != nil {
++				t.Fatalf("Execute() error = %v", err)
++			}
++			if got := ojson.GetBytes(resp.Payload, "request.generationConfig.thinkingConfig.thinkingLevel").String(); got != tc.want {
++				t.Fatalf("thinkingLevel = %q, want %q: %s", got, tc.want, resp.Payload)
++			}
++		})
++	}
++}
+diff --git a/internal/thinking/apply_envelope_effort_test.go b/internal/thinking/apply_envelope_effort_test.go
+new file mode 100644
+index 0000000..5f7e129
+--- /dev/null
++++ b/internal/thinking/apply_envelope_effort_test.go
+@@ -0,0 +1,60 @@
++package thinking_test
++
++import (
++	"testing"
++
++	"github.com/MoeForge/moego/ojson"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
++	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/antigravity"
++)
++
++// antigravityEnvelope is what the antigravity translator emits for a Responses
++// request: the level lands in request.generationConfig.thinkingConfig, outside
++// the body the caller sent. ExtractEnvelopeLevelForTest mirrors the copy
++// ApplyRequestThinkingWithModelInfo performs before the shared pass, so these
++// tests pin what the provider would otherwise be handed.
++func antigravityEnvelope(level string) string {
++	if level == "" {
++		return "{\"request\":{\"contents\":[]}}"
++	}
++	return "{\"request\":{\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"" + level + "\",\"includeThoughts\":true}}}}"
++}
++
++const (
++	sourceNoLevel = "{\"instructions\":\"sys\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}]}"
++	sourceLow     = "{\"reasoning\":{\"effort\":\"low\"},\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}]}"
++)
++
++func antigravityClaudeInfo() *registry.ModelInfo {
++	return &registry.ModelInfo{
++		ID:       "claude-sonnet-5-5-high",
++		Type:     "anthropic",
++		Thinking: &registry.ThinkingSupport{Levels: []string{"minimal", "low", "medium", "high"}},
++	}
++}
++
++func applyEnvelope(t *testing.T, envelope, source string) string {
++	t.Helper()
++	info := antigravityClaudeInfo()
++	got, errApply := thinking.ApplyThinkingWithModelInfo([]byte(envelope), []byte(source), info.ID, "openai-response", "antigravity", "antigravity", info)
++	if errApply != nil {
++		t.Fatalf("ApplyThinkingWithModelInfo() error = %v", errApply)
++	}
++	return ojson.GetBytesNoCopy(got, "request.generationConfig.thinkingConfig.thinkingLevel").String()
++}
++
++func TestApplyThinkingUsesAntigravityEnvelopeLevel(t *testing.T) {
++	if got := applyEnvelope(t, antigravityEnvelope("xhigh"), sourceNoLevel); got != "HIGH" {
++		t.Fatalf("unsupported xhigh applied as %q, want the highest supported level", got)
++	}
++	if got := applyEnvelope(t, antigravityEnvelope("medium"), sourceNoLevel); got != "MEDIUM" {
++		t.Fatalf("supported level applied as %q, want medium", got)
++	}
++	if got := applyEnvelope(t, antigravityEnvelope("xhigh"), sourceLow); got != "LOW" {
++		t.Fatalf("explicit source level applied as %q, want low", got)
++	}
++	if got := applyEnvelope(t, antigravityEnvelope(""), sourceNoLevel); got != "" {
++		t.Fatalf("envelope without a level produced %q, want none", got)
++	}
++}
