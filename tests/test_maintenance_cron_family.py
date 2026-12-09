@@ -532,6 +532,7 @@ function Invoke-VpsMaintenanceCli {
         # AUTO_REBOOT_ON_MAINT=1 delay=15 exception only through the explicit
         # -PreserveAutoReboot path after the old cron matches exactly.
         self.assertIn("[switch]$PreserveAutoReboot", text)
+        self.assertIn("[switch]$EnableAutoReboot", text)
         self.assertIn("-PreserveAutoReboot is restricted to profile zz", text)
         self.assertIn("automatic reboot disabled", text)
         self.assertIn('shutdown -r "+`$AUTO_REBOOT_DELAY_MIN"', text)
@@ -901,6 +902,101 @@ apt-get() {
         self.assertIn("duration_seconds", text)
         self.assertNotIn("DeactivateOAuthLuna", text)
         self.assertNotIn("RotatePath", text)
+
+    def test_system_maintenance_cron_supports_aliyun_with_cst_default_schedule(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        text = (repo_root / "scripts/system_maintenance_cron.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('[ValidateSet("bwg", "zz", "aliyun")]', text)
+        self.assertIn(
+            '$Schedule = if ($Profile -eq "aliyun") { "0 4 1 * *" } else { "0 14 1 * *" }',
+            text,
+        )
+        self.assertIn("cpa-admission-cn.service frps.service", text)
+
+    def test_aliyun_host_tuning_safety_and_lock_contracts(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        text = (repo_root / "scripts/aliyun_host_tuning.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(text.startswith("#requires -Version 7"))
+        self.assertIn('[ValidateSet("aliyun")]', text)
+        self.assertIn(
+            'LOCK_FILE="${MAINTENANCE_LOCK_FILE:-/run/vps-ssh-launcher-maintenance.lock}"',
+            text,
+        )
+        self.assertIn("trap 'rollback 129' HUP", text)
+        self.assertIn("trap 'rollback 130' INT", text)
+        self.assertIn("trap 'rollback 143' TERM", text)
+        self.assertGreaterEqual(text.count("trap - ERR HUP INT TERM"), 2)
+        self.assertIn("vm.vfs_cache_pressure = 50", text)
+        self.assertIn('Unattended-Upgrade::Automatic-Reboot "false";', text)
+        self.assertIn('"max-size") != "10m"', text)
+        self.assertIn("systemctl reload docker", text)
+        self.assertNotIn("systemctl restart docker", text)
+        self.assertIn("qq-codex-bot-system-maintenance.timer", text)
+        self.assertIn("Invoke-LauncherRemoteCommand", text)
+        self.assertNotIn("ssh_tool.py", text)
+
+    def test_aliyun_full_maintenance_rejects_mismatched_target_configs(self) -> None:
+        powershell = shutil.which("pwsh")
+        if powershell is None:
+            self.skipTest("PowerShell 7 is unavailable")
+        source = Path(__file__).parents[1] / "scripts/aliyun_full_maintenance.ps1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "first.json", root / "second.json"
+            first.write_text("{}", encoding="utf-8")
+            second.write_text("{}", encoding="utf-8")
+            env = os.environ.copy()
+            env["APPDATA"] = str(root)
+            completed = subprocess.run(
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-File",
+                    str(source),
+                    "-Config",
+                    str(first),
+                    "-TargetConfig",
+                    str(second),
+                    "-OutputDirectory",
+                    str(root / "runs"),
+                    "-RunIntegration",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("same target file", completed.stdout + completed.stderr)
+            self.assertFalse((root / "runs").exists())
+
+    def test_aliyun_full_maintenance_is_scoped_and_serial(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        text = (repo_root / "scripts/aliyun_full_maintenance.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(text.startswith("#requires -Version 7"))
+        self.assertIn('[ValidateSet("Observe", "RunNow")]', text)
+        self.assertIn('"aliyun"', text)
+        self.assertIn("-RunIntegration", text)
+        self.assertIn("cpa_aliyun_guardrails.ps1", text)
+        self.assertIn("system_maintenance_cron.ps1", text)
+        self.assertIn("aliyun_host_tuning.ps1", text)
+        self.assertIn("monthly-maintenance.sh", text)
+        self.assertIn("Invoke-LauncherRemoteCommand", text)
+        self.assertIn("-CaptureOutput", text)
+        self.assertNotIn("ssh_tool.py", text)
+        self.assertIn("duration_seconds", text)
+        self.assertIn("FULL_CHAIN_OK mode=$Mode profile=aliyun", text)
 
 
 if __name__ == "__main__":

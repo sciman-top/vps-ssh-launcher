@@ -2,26 +2,32 @@
 param(
   [string]$Config,
   [Parameter(Mandatory = $true)]
-  [ValidateSet("bwg", "zz")]
+  [ValidateSet("bwg", "zz", "aliyun")]
   [string]$Profile,
-  [string]$Schedule = "0 14 1 * *",
+  [string]$Schedule = "",
   [switch]$PreserveAutoReboot,
+  [switch]$EnableAutoReboot,
   [switch]$Apply
 )
 
 # Monthly apt system maintenance (upgrade + cleanup) on one VPS.
-# Schedule uses the server's local time: bwg/zz run in UTC, so the default
-# "0 14 1 * *" fires at 22:00 UTC+8 on day 1 of every month. For a host
-# already running in UTC+8 pass -Schedule '0 22 1 * *'.
+# Schedule uses the server's local time: bwg/zz run in UTC, so their default
+# "0 14 1 * *" fires at 22:00 UTC+8 on day 1 of every month; aliyun runs in
+# Asia/Shanghai (UTC+8), so its default "0 4 1 * *" fires at 04:00 CST on day 1
+# (outside daytime traffic, 02:20 keepalive, and 06:00 unattended-upgrades).
 # Default is a read-only probe; -Apply installs the wrapper and the cron line
-# with backup + rollback. bwg never reboots automatically. zz can explicitly
-# preserve its existing reviewed AUTO_REBOOT_ON_MAINT=1 delay=15 policy.
+# with backup + rollback. bwg/aliyun never reboot automatically unless
+# explicitly configured. zz can explicitly preserve its existing reviewed
+# AUTO_REBOOT_ON_MAINT=1 delay=15 policy.
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "lib\project_environment.ps1")
 
 Initialize-WindowsProcessEnvironment
+if ([string]::IsNullOrWhiteSpace($Schedule)) {
+  $Schedule = if ($Profile -eq "aliyun") { "0 4 1 * *" } else { "0 14 1 * *" }
+}
 if ($Schedule -notmatch '^[0-9*,/\-]+ [0-9*,/\-]+ [0-9*,/\-]+ [0-9*,/\-]+ [0-9*,/\-]+$') {
   throw "Schedule must be a five-field cron expression."
 }
@@ -37,6 +43,7 @@ if ($PreserveAutoReboot -and $Profile -ne "zz") {
 
 $applyValue = if ($Apply) { "1" } else { "0" }
 $preserveAutoRebootValue = if ($PreserveAutoReboot) { "1" } else { "0" }
+$enableAutoRebootValue = if ($EnableAutoReboot) { "1" } else { "0" }
 
 $remoteCommand = @"
 set -Eeuo pipefail
@@ -44,6 +51,7 @@ profile='__PROFILE__'
 schedule='$Schedule'
 apply='$applyValue'
 preserve_auto_reboot='__PRESERVE_AUTO_REBOOT__'
+enable_auto_reboot='__ENABLE_AUTO_REBOOT__'
 maintenance_script='/usr/local/sbin/monthly-maintenance.sh'
 cron_file='/etc/cron.d/vps-launcher-monthly-maintenance'
 logrotate_file='/etc/logrotate.d/vps-launcher-monthly-maintenance'
@@ -263,6 +271,17 @@ verify_proxy_services() {
       log "ERROR: fail2ban post-maintenance verification failed"
       failed=1
     fi
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    for unit in cpa-admission-cn.service frps.service; do
+      if systemctl is-enabled --quiet "`$unit" 2>/dev/null; then
+        checked=1
+        if ! service_is_active "`$unit"; then
+          log "ERROR: `$unit post-maintenance verification failed"
+          failed=1
+        fi
+      fi
+    done
   fi
   if [ "`$checked" -eq 0 ]; then
     log "INFO: no managed proxy service detected; service verification skipped"
@@ -648,7 +667,9 @@ EOF
 
 install_cron() {
   reboot_env=''
-  if [ -e "`$cron_file" ] && grep -q 'AUTO_REBOOT' "`$cron_file"; then
+  if [ "`$enable_auto_reboot" = '1' ]; then
+    reboot_env='AUTO_REBOOT_ON_MAINT=1 AUTO_REBOOT_DELAY_MIN=15 '
+  elif [ -e "`$cron_file" ] && grep -q 'AUTO_REBOOT' "`$cron_file"; then
     if [ "`$profile" != 'zz' ] || [ "`$preserve_auto_reboot" != '1' ]; then
       echo 'REFUSED: existing AUTO_REBOOT policy requires zz with -PreserveAutoReboot' >&2
       return 1
@@ -685,6 +706,7 @@ install_logrotate() {
   # unbounded; keep six compressed generations.
   cat > "`$logrotate_file" <<'EOF'
 /var/log/monthly-maintenance.log {
+    su root root
     monthly
     rotate 6
     size 10M
@@ -820,6 +842,7 @@ fi
 
 $remoteCommand = $remoteCommand.
   Replace("__PROFILE__", $Profile).
-  Replace("__PRESERVE_AUTO_REBOOT__", $preserveAutoRebootValue)
+  Replace("__PRESERVE_AUTO_REBOOT__", $preserveAutoRebootValue).
+  Replace("__ENABLE_AUTO_REBOOT__", $enableAutoRebootValue)
 
 Invoke-LauncherRemoteCommand -Python $script:Python -ProjectRoot $repoRoot -Config $Config -Profile $Profile -Command $remoteCommand
