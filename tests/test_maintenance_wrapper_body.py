@@ -115,3 +115,95 @@ def test_the_deployed_wrapper_is_syntactically_valid_bash(tmp_path: Path) -> Non
         timeout=120,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_build_artifact_and_backup_retention_hygiene_behavior(tmp_path: Path) -> None:
+    bash = ScriptValidationMixin._resolve_bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    body = _wrapper_body()
+    inside = _defined_names(body)
+    assert "prune_verified_build_artifacts" in inside
+    assert "prune_verified_backup_retention" in inside
+    assert "prune_verified_docker_build_and_old_cpa_images" in inside
+
+    root_dir = tmp_path / "root"
+    var_tmp = tmp_path / "var_tmp"
+    backups_dir = tmp_path / "backups"
+    root_dir.mkdir()
+    var_tmp.mkdir()
+    backups_dir.mkdir()
+
+    # Old allowlisted build dirs (should be removed)
+    old_build = root_dir / "cpa-fork-image-build-v812"
+    old_build.mkdir()
+    old_tmp = var_tmp / "xray-up-26.11.9"
+    old_tmp.mkdir()
+
+    # Recent allowlisted build dir (must be kept: younger than 14 days)
+    new_build = root_dir / "cpa-fork-image-build-v819"
+    new_build.mkdir()
+
+    # Old non-allowlisted dirs/files (must NEVER be removed)
+    protected_backup = root_dir / "hg03-backups"
+    protected_backup.mkdir()
+    protected_key = root_dir / "wb-canonical-key"
+    protected_key.mkdir()
+
+    # Backups: 3 copies of v2ray-agent-core-update.* all old -> newest 2 kept, oldest 1 pruned
+    b1 = backups_dir / "v2ray-agent-core-update.oldest"
+    b2 = backups_dir / "v2ray-agent-core-update.middle"
+    b3 = backups_dir / "v2ray-agent-core-update.newest"
+    for d in (b1, b2, b3):
+        d.mkdir()
+
+    import os
+    import time
+
+    now = time.time()
+    day = 86400
+    os.utime(old_build, (now - 20 * day, now - 20 * day))
+    os.utime(old_tmp, (now - 20 * day, now - 20 * day))
+    os.utime(protected_backup, (now - 40 * day, now - 40 * day))
+    os.utime(protected_key, (now - 40 * day, now - 40 * day))
+    os.utime(b1, (now - 30 * day, now - 30 * day))
+    os.utime(b2, (now - 25 * day, now - 25 * day))
+    os.utime(b3, (now - 20 * day, now - 20 * day))
+
+    def extract_func(name: str) -> str:
+        start = body.index(f"{name}() {{")
+        end = body.index("\n}\n", start) + 3
+        return body[start:end]
+
+    harness = "\n".join(
+        [
+            "set -Eeuo pipefail",
+            f"LOG='{ScriptValidationMixin._bash_path(bash, tmp_path / 'maint.log')}'",
+            'log() { printf "%s\\n" "$*" >> "$LOG"; }',
+            f"MAINT_BUILD_ROOT='{ScriptValidationMixin._bash_path(bash, root_dir)}'",
+            f"MAINT_VAR_TMP='{ScriptValidationMixin._bash_path(bash, var_tmp)}'",
+            f"MAINT_BACKUPS_DIR='{ScriptValidationMixin._bash_path(bash, backups_dir)}'",
+            extract_func("prune_verified_build_artifacts"),
+            extract_func("prune_verified_backup_retention"),
+            "prune_verified_build_artifacts",
+            "prune_verified_backup_retention",
+        ]
+    )
+    completed = subprocess.run(
+        ScriptValidationMixin._bash_command(bash, "-c", harness),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert not old_build.exists()
+    assert not old_tmp.exists()
+    assert new_build.exists()
+    assert protected_backup.exists()
+    assert protected_key.exists()
+    assert not b1.exists()
+    assert b2.exists()
+    assert b3.exists()

@@ -349,14 +349,22 @@ log "========== monthly maintenance start =========="
 # package changes because its workloads cannot be verified afterwards.
 DOCKER_SNAPSHOT_VALID=0
 DOCKER_SNAPSHOT=""
+DOCKER_SERVICE_ACTIVE_OR_ENABLED=0
 if command -v docker >/dev/null 2>&1; then
-  if ! docker info >/dev/null 2>&1; then
-    record_failure "docker-daemon-preflight"
-  elif ! DOCKER_SNAPSHOT="`$(docker ps --format '{{.Names}}' | sort)"; then
-    record_failure "docker-container-inventory-preflight"
+  if ! command -v systemctl >/dev/null 2>&1 ||
+     systemctl is-active --quiet docker.service 2>/dev/null ||
+     systemctl is-enabled --quiet docker.service 2>/dev/null; then
+    DOCKER_SERVICE_ACTIVE_OR_ENABLED=1
+    if ! docker info >/dev/null 2>&1; then
+      record_failure "docker-daemon-preflight"
+    elif ! DOCKER_SNAPSHOT="`$(docker ps --format '{{.Names}}' | sort)"; then
+      record_failure "docker-container-inventory-preflight"
+    else
+      DOCKER_SNAPSHOT_VALID=1
+      log "INFO: docker containers before upgrade: `$(printf '%s\n' "`$DOCKER_SNAPSHOT" | tr '\n' ' ')"
+    fi
   else
-    DOCKER_SNAPSHOT_VALID=1
-    log "INFO: docker containers before upgrade: `$(printf '%s\n' "`$DOCKER_SNAPSHOT" | tr '\n' ' ')"
+    log "INFO: docker-daemon-preflight=skipped(service_disabled)"
   fi
 fi
 if [ "`$fail" -ne 0 ]; then
@@ -493,12 +501,103 @@ prune_verified_orphan_containers() {
   done
   log "INFO: disk-hygiene scope=orphan_container removed=`$removed"
 }
+prune_verified_build_artifacts() {
+  # Exact-prefix, minimum-age (14d) build/staging directory cleanup. Never touches
+  # backups, keys, or non-allowlisted paths.
+  local root_dir="`${MAINT_BUILD_ROOT:-/root}"
+  local tmp_dir="`${MAINT_VAR_TMP:-/var/tmp}"
+  local min_days="`${MAINT_ARTIFACT_MIN_AGE_DAYS:-14}"
+  local removed=0 path
+  if [ -d "`$root_dir" ]; then
+    while IFS= read -r -d '' path; do
+      [ -n "`$path" ] || continue
+      if rm -rf -- "`$path" >>"`$LOG" 2>&1; then
+        removed="`$((removed + 1))"
+      fi
+    done < <(find "`$root_dir" -mindepth 1 -maxdepth 1 -type d -mtime "+`$min_days" \( \
+      -name 'cpa-v[0-9]*-build*' -o \
+      -name 'cpa-fork-image-build*' -o \
+      -name 'fork-image-proof-*' -o \
+      -name 'cpa-pool-acceptance-*' -o \
+      -name 'cpa-workbuddy-*-build*' -o \
+      -name 'cpa-multi-plugins-*' \
+    \) -print0 2>/dev/null)
+  fi
+  if [ -d "`$tmp_dir" ]; then
+    while IFS= read -r -d '' path; do
+      [ -n "`$path" ] || continue
+      if rm -rf -- "`$path" >>"`$LOG" 2>&1; then
+        removed="`$((removed + 1))"
+      fi
+    done < <(find "`$tmp_dir" -mindepth 1 -maxdepth 1 -type d -mtime "+`$min_days" \( \
+      -name 'cpa-*' -o \
+      -name 'xray-up-*' \
+    \) -print0 2>/dev/null)
+  fi
+  log "INFO: disk-hygiene scope=build_artifacts min_age_days=`$min_days removed=`$removed"
+}
+prune_verified_backup_retention() {
+  # Keep the newest 2 copies of each managed backup prefix and only prune older
+  # copies aged > 14 days so recent rollback material always stays intact.
+  local backups_dir="`${MAINT_BACKUPS_DIR:-/var/backups}"
+  local min_days="`${MAINT_BACKUP_MIN_AGE_DAYS:-14}"
+  local keep=2 removed=0 prefix idx path
+  [ -d "`$backups_dir" ] || { log "INFO: disk-hygiene scope=backup_retention removed=0"; return 0; }
+  for prefix in 'v2ray-agent-core-update.*' 'nginx-camouflage.*'; do
+    idx=0
+    while IFS= read -r path; do
+      [ -n "`$path" ] || continue
+      idx="`$((idx + 1))"
+      if [ "`$idx" -le "`$keep" ]; then
+        continue
+      fi
+      if [ -n "`$(find "`$path" -maxdepth 0 -type d -mtime "+`$min_days" 2>/dev/null)" ]; then
+        if rm -rf -- "`$path" >>"`$LOG" 2>&1; then
+          removed="`$((removed + 1))"
+        fi
+      fi
+    done < <(ls -1dt "`$backups_dir"/`$prefix 2>/dev/null || true)
+  done
+  log "INFO: disk-hygiene scope=backup_retention keep=`$keep min_age_days=`$min_days removed=`$removed"
+}
+prune_verified_docker_build_and_old_cpa_images() {
+  # Only prune build cache older than 14 days (336h) and obsolete CPA tags while
+  # always keeping every container-referenced image ID plus the 2 newest tags per repo.
+  if ! docker info >/dev/null 2>&1; then
+    log "INFO: disk-hygiene scope=docker_cpa_cache skipped=daemon_unavailable"
+    return 0
+  fi
+  docker builder prune -af --filter "until=336h" >>"`$LOG" 2>&1 || true
+  local active_ids repo keep=2 idx ref img_id removed=0
+  active_ids="`$(docker ps -a --format '{{.Image}}' 2>/dev/null | xargs -r -n1 docker image inspect --format '{{.Id}}' 2>/dev/null | sort -u || true)"
+  for repo in 'cli-proxy-api-fork' 'eceasy/cli-proxy-api'; do
+    idx=0
+    while IFS=' ' read -r ref img_id; do
+      [ -n "`$ref" ] || continue
+      idx="`$((idx + 1))"
+      if [ "`$idx" -le "`$keep" ]; then
+        continue
+      fi
+      if [ -n "`$active_ids" ] && printf '%s\n' "`$active_ids" | grep -Fqx "`$img_id"; then
+        continue
+      fi
+      if docker rmi "`$ref" >>"`$LOG" 2>&1; then
+        removed="`$((removed + 1))"
+      fi
+    done < <(docker images --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "`$repo" 2>/dev/null | grep -v ':<none> ' || true)
+  done
+  log "INFO: disk-hygiene scope=docker_cpa_images keep=`$keep removed=`$removed"
+}
 if [ "`$fail" -eq 0 ]; then
   step "apt-get autoclean" apt-get autoclean
+  step "apt-get clean" apt-get clean
   step "journalctl --vacuum-time=30d" journalctl --vacuum-time=30d
+  step "verified build artifact hygiene" prune_verified_build_artifacts
+  step "verified backup retention hygiene" prune_verified_backup_retention
 fi
-if [ "`$fail" -eq 0 ] && command -v docker >/dev/null 2>&1; then
+if [ "`$fail" -eq 0 ] && [ "`$DOCKER_SERVICE_ACTIVE_OR_ENABLED" -eq 1 ] && command -v docker >/dev/null 2>&1; then
   step "verified orphan container hygiene" prune_verified_orphan_containers
+  step "verified docker build cache and CPA image hygiene" prune_verified_docker_build_and_old_cpa_images
 fi
 PACKAGE_STATE_AFTER="`$(package_state_sha)"
 log "INFO: package-state-sha256-after=`$PACKAGE_STATE_AFTER"
