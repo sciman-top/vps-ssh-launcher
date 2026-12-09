@@ -516,3 +516,7 @@ WorkBuddy 当前应保持注册；不要把禁用实例作为常规风控措施�
 - 证据与回滚见 [12-08 台账](../change-evidence/20261208-aliyun-wb-cn-wave3-sweep-visibility.md)。
 
 h3 仍不修改人工 `disabled`，但已确认死亡的确切 token 会被调度及执行入口拦截；首次观察到失效之前仍有探测延迟。上述第三波事件记录描述升级前行为，不代表 h3 仍会调度已确认死亡的会话。
+
+### 上游 `workbuddy-provider-v1.0.3` 裁决：维持 `1.0.2-hardened.3`（2026-12-09）
+
+上游当日 `13:46Z` 发布 `workbuddy-provider-v1.0.3`（40 commits/52 文件），**已收编我方两枚 PR**：#4（聚合模型发现负缓存，`d843e4a3`）与 #5（12-07 fork 提交的刷新单飞/设备头/计费头/429 分类加固，`c756c8dd`）——上节"待上游合并 #5 后切回官方"的条件**部分达成但被 12-08 加固面重新拉开**：1.0.3 的 12153 语义仍是 keepalive 检测到即 **flag disabled + `[SESSION-DEAD]` note，停量至手工 re-login**（workbuddy 增量文件集 billing/keepalive/main/models/oauth 及测试不含 authfile/scheduler/lifecycle/session_dead，`session_dead_refresh_sha256` digest 登记 + relogin generation 自愈不在其中）；而 hardened.3 已把死亡绑定到确切 refresh token 的 SHA-256 并在同 UID 重登换 token 后自然恢复，不占人工 `disabled` 通道。在 upstream 合入同等 digest+generation 修复前，Aliyun 现役维持 `1.0.2-hardened.3`（12-09 换芯启动日志 `plugin_pattern_matched=true`、developer 流式差分零 11128 复验），评估证据见 [12-09 CPA 换芯台账](../change-evidence/20261209-bwg-aliyun-cpa-v8119-swap.md)。
