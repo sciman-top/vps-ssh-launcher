@@ -19,6 +19,22 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
 启用 registry 的三个前置条件见
 [registry 决策台账](../change-evidence/20261109-bwg-registry-decision-and-rollback-identity.md) §5。
 
+## 2026-12-09 更新：参数化六步链首次复跑（v8.1.19）与同边界归并约定
+
+标准六步链原样复跑成功（回执
+[20261209-bwg-aliyun-cpa-v8119-swap.md](../change-evidence/20261209-bwg-aliyun-cpa-v8119-swap.md)），
+零脚本改动。两点沉淀：
+
+- **同边界归并顺序**：上游在我方 hunk 同一 HTTP dispatch 边界插入新调用时，
+  3-way 合并的归并顺序固定为「我方门禁行（如 `enforceAntigravityDailyCap`）
+  在前、上游记账行（如 `RecordAntigravityBusinessExecutionAttempt`）紧随」——
+  门禁拦截即无上游业务尝试，语义保真。归并后除冲突文件外与其余 hunk 逐字节
+  比对（旧新补丁 diff 除 index 行外应只剩插入与行号顺移）。
+- **pin 提交时序**：doctor 期望值取 **HEAD blob** 的
+  `scripts/remote/fork-binary.sha256`（`Get-HeadBlobText`），换芯后先提交
+  pin 再跑 guardrails Observe，否则 `runtime_binary_hash=MISMATCH`（12-08、
+  12-09 两代同序复证）。
+
 ## 2026-12-08 更新：全链交付与双机换芯参数化沉淀
 
 此前仅有第一步二进制构建收进了 `scripts/cpa_fork_rebuild.ps1`，后续 5 步（SFTP 上传、BWG 镜像派生、BWG 换芯、同源镜像同步 Aliyun、Aliyun 换芯与溯源归档）逐代在未入库的 `outputs/` 里手工复制改常量，容易因模型数缩减、加固插件版本名变化或跨代/同 tag 基底检查分叉而踩坑。
