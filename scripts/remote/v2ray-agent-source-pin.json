@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/mack-a/v2ray-agent",
-  "ref": "b407b5e56832c5a5efcd9c73921dface72eff987",
-  "install_sha256": "1c8bc09ee798ab8f825269e58fa3478d5c124f6aa0a5108cb5411bf0f9867a9b",
-  "version": "v3.5.41"
+  "ref": "527e5c211aa2b50441de513ccf2df534a405096a",
+  "install_sha256": "e9778bb3bde9fb02c836d1111f9a0925fe37781813f86d24bab1726f244927ca",
+  "version": "v3.5.45"
 }

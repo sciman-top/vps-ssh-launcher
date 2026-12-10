@@ -124,3 +124,11 @@ systemctl is-active xray nginx fail2ban
   及 updater 的全部菜单锚点，仓库 pin 更新到 v3.5.41。
   本次只更新仓库源与投影门禁，没有执行远端 Apply；投影管理脚本后，仍须按每台
   fresh hash 重新投影 kernel wrapper 的 `VasmaSha256`，避免后续内核周更 exit 13。
+- **2026-12-09**：审查官方 v3.5.42-v3.5.45（commit
+  `527e5c211aa2b50441de513ccf2df534a405096a`，raw `install.sh` SHA-256
+  `e9778bb3bde9fb02c836d1111f9a0925fe37781813f86d24bab1726f244927ca`，
+  555629 bytes），全部菜单与内核更新锚点均存在。注意 v3.5.43（`7a06ac78`）
+  引入了“统一路由”校验（要求 `conf/*.json` 除 `09_routing.json` 与
+  `zz_socks5_routes.json` 外 `.routing==null`，否则报 `custom routing conflict`）；
+  投影后须同步按每台 fresh hash 重新投影 kernel wrapper 的 `VasmaSha256`，并在
+  `bwg` / `zz` 上确认不存在无效历史 `.routing` 残留。
