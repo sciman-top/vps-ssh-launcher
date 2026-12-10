@@ -298,7 +298,7 @@ printf '%s\n' "quoted" | grep quoted && echo 'done'
 
 - **多重认证支持**：支持环境变量 `password_env`、本地 `password`、私钥路径 `key`、运行时 `-Key` 及 `-AllowAgent`（SSH Agent 代理）。运行时指定参数优先级高于配置文件。相对密钥路径按配置文件所在目录解析。
 - **管道安全输入**：支持 `--password-stdin`，从 stdin 读取一行密码，彻底避免明文密码出现在系统进程列表中。
-- **SOCKS5 隧道集成**：支持 `socks5` 字段（如 `"127.0.0.1:10808"` 或 `{"host": "::1", "port": 1080}`）。配置后 SSH 连接底层通过 SOCKS5 代理打通，主机密钥比对与 `known_hosts` 仍严格绑定真实目的地址。
+- **SOCKS5 隧道集成**：支持 `socks5` 字段（如 `"127.0.0.1:10808"` 或 `{"host": "::1", "port": 1080}`）。配置后 SSH 连接底层通过 SOCKS5 代理打通，主机密钥比对与 `known_hosts` 仍严格绑定真实目的地址。Python CLI 支持 `--socks5 <host:port>` 与 `--no-socks5` 互斥参数，可在单次命令中覆盖 profile 的代理设置或临时强制直连。
 - **主机密钥校验**：CLI 与 `connect.ps1` 默认采用严格校验，拒绝未知或已变更的主机密钥；只有显式使用 `--allow-unknown-host-key` / `-AllowUnknownHostKey` 才启用 TOFU，首次接受的密钥写入用户目录的 `known_hosts`，以后密钥变动仍 Fail-Closed 拒连。
 - **本机配置私密性**：加载用户目录或旧版仓库中的 `target.json` 时会核验本机读取权限；Windows 上必要时收敛父目录继承的宽读 ACL，仍不能安全私密化时拒绝加载。非默认端口的主机密钥使用标准 `[host]:port` 形式持久化，旧的 host-only 记录仍可继承，但不会静默放宽已固定的主机身份。
 

@@ -69,21 +69,19 @@ def has_direct_auth_arg(args: Any) -> bool:
     )
 
 
-def resolve_socks5_proxy(
-    entry: dict[str, Any],
+def parse_socks5_proxy(
+    proxy: Any,
     *,
-    profile_name: str,
+    context: str,
 ) -> tuple[str, int] | None:
-    """Resolve the optional profile ``socks5`` tunnel endpoint.
+    """Parse and validate a SOCKS5 proxy specification.
 
-    Accepts ``"host:port"`` or ``{"host": ..., "port": ...}``; returns ``None``
-    when the profile does not configure a proxy. A bare host string means the
-    standard SOCKS5 port. IPv6 literals must use the object form.
+    Accepts ``"host:port"``, ``"host"``, or ``{"host": ..., "port": ...}``;
+    returns ``None`` when ``proxy`` is ``None``. IPv6 literals must use the
+    object form.
     """
-    proxy = entry.get("socks5")
     if proxy is None:
         return None
-    context = f"Profile '{profile_name}'"
     if isinstance(proxy, str):
         text = proxy.strip()
         if not text:
@@ -132,6 +130,30 @@ def resolve_socks5_proxy(
     raise ValueError(
         f"{context}: 'socks5' must be 'host:port' or an object with host/port."
     )
+
+
+def resolve_socks5_proxy(
+    entry: dict[str, Any],
+    *,
+    profile_name: str,
+) -> tuple[str, int] | None:
+    """Resolve the optional profile ``socks5`` tunnel endpoint."""
+    return parse_socks5_proxy(entry.get("socks5"), context=f"Profile '{profile_name}'")
+
+
+def resolve_cli_socks5_override(
+    args: Any,
+) -> tuple[bool, tuple[str, int] | None]:
+    """Resolve an explicit CLI ``--socks5`` or ``--no-socks5`` override."""
+    no_socks5 = bool(getattr(args, "no_socks5", False))
+    raw_socks5 = getattr(args, "socks5", None)
+    if no_socks5:
+        if isinstance(raw_socks5, str):
+            raise ValueError("CLI --socks5 and --no-socks5 cannot be used together.")
+        return True, None
+    if isinstance(raw_socks5, str):
+        return True, parse_socks5_proxy(raw_socks5, context="CLI --socks5")
+    return False, None
 
 
 def has_cli_auth_override(args: Any) -> bool:
@@ -372,6 +394,12 @@ def build_connect_namespace(
     profile_strict = _profile_strict_override(entry, profile_name)
     if profile_strict is not None:
         strict_host_key_checking = strict_host_key_checking or profile_strict
+    has_socks5_override, cli_socks5 = resolve_cli_socks5_override(base_args)
+    socks5_proxy = (
+        cli_socks5
+        if has_socks5_override
+        else resolve_socks5_proxy(entry, profile_name=profile_name)
+    )
     return argparse.Namespace(
         host=cast(str, entry["host"]).strip(),
         port=coerce_port(entry.get("port", 22), context=f"Profile '{profile_name}'"),
@@ -380,7 +408,7 @@ def build_connect_namespace(
         key=key,
         allow_agent=allow_agent_arg(base_args),
         strict_host_key_checking=strict_host_key_checking,
-        socks5=resolve_socks5_proxy(entry, profile_name=profile_name),
+        socks5=socks5_proxy,
     )
 
 
@@ -574,6 +602,10 @@ def _select_config_entry(
 
 def apply_config(args: argparse.Namespace) -> None:
     """Merge config file into CLI args (CLI takes precedence)."""
+    has_socks5_override, cli_socks5 = resolve_cli_socks5_override(args)
+    if has_socks5_override:
+        args.socks5 = cli_socks5
+
     direct_target_complete = bool(
         has_complete_direct_target(args) and has_cli_auth_override(args)
     )
@@ -621,7 +653,11 @@ def apply_config(args: argparse.Namespace) -> None:
             "provide --user plus --password-stdin/--key."
         )
 
-    args.socks5 = resolve_socks5_proxy(entry, profile_name=name)
+    args.socks5 = (
+        cli_socks5
+        if has_socks5_override
+        else resolve_socks5_proxy(entry, profile_name=name)
+    )
     profile_strict = _profile_strict_override(entry, name)
     # A profile may tighten the caller's host-key policy, but never weaken an
     # explicit CLI setting. Parser-created namespaces default to strict mode;

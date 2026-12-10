@@ -11,6 +11,7 @@ import unittest.mock
 from types import SimpleNamespace
 from typing import Any
 
+from vps_ssh_launcher import cli
 from vps_ssh_launcher import connection
 from vps_ssh_launcher import config as target_config
 
@@ -236,6 +237,103 @@ class NamespaceCarryingTests(unittest.TestCase):
             )
             target_config.apply_config(args)
             self.assertEqual(args.socks5, ("127.0.0.1", 10808))
+
+    def test_cli_socks5_and_no_socks5_override_profile_and_direct_mode(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        parser = cli.build_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--socks5", "127.0.0.1:10808", "--no-socks5", "check"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "target.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "profiles": {
+                            "proxied": {
+                                "host": "203.0.113.10",
+                                "user": "root",
+                                "password": "pw",
+                                "socks5": "127.0.0.1:10808",
+                            }
+                        },
+                        "default": "proxied",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            no_proxy_args = parser.parse_args(
+                ["--config", str(config_path), "--no-socks5", "check"]
+            )
+            target_config.apply_config(no_proxy_args)
+            self.assertIsNone(no_proxy_args.socks5)
+
+            override_args = parser.parse_args(
+                [
+                    "--config",
+                    str(config_path),
+                    "--socks5",
+                    "127.0.0.1:10810",
+                    "check",
+                ]
+            )
+            target_config.apply_config(override_args)
+            self.assertEqual(override_args.socks5, ("127.0.0.1", 10810))
+
+        direct_args = parser.parse_args(
+            [
+                "--host",
+                "203.0.113.10",
+                "--user",
+                "root",
+                "--password-stdin",
+                "--socks5",
+                "127.0.0.1:10810",
+                "check",
+            ]
+        )
+        target_config.apply_config(direct_args)
+        self.assertEqual(direct_args.socks5, ("127.0.0.1", 10810))
+
+        invalid_args = parser.parse_args(["--socks5", "127.0.0.1:bad", "check"])
+        with self.assertRaises(ValueError):
+            target_config.apply_config(invalid_args)
+
+    def test_build_connect_namespace_honors_cli_socks5_overrides(self) -> None:
+        entry = {
+            "host": "203.0.113.10",
+            "port": 22,
+            "user": "root",
+            "password": "pw",
+            "socks5": "127.0.0.1:10808",
+        }
+        ns_disabled = target_config.build_connect_namespace(
+            entry,
+            profile_name="p",
+            base_args=argparse.Namespace(
+                password=None, key=None, allow_agent=False, no_socks5=True
+            ),
+            config_dir=target_config.SOURCE_ROOT,
+            strict_host_key_checking=True,
+        )
+        self.assertIsNone(ns_disabled.socks5)
+
+        ns_overridden = target_config.build_connect_namespace(
+            entry,
+            profile_name="p",
+            base_args=argparse.Namespace(
+                password=None,
+                key=None,
+                allow_agent=False,
+                socks5="127.0.0.1:10810",
+            ),
+            config_dir=target_config.SOURCE_ROOT,
+            strict_host_key_checking=True,
+        )
+        self.assertEqual(ns_overridden.socks5, ("127.0.0.1", 10810))
 
 
 class Socks5TunnelTests(unittest.TestCase):

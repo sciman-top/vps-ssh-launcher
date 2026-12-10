@@ -105,6 +105,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Compatibility-only TOFU mode; accepts and persists an unknown host key",
     )
+    socks5_group = parser.add_mutually_exclusive_group()
+    socks5_group.add_argument(
+        "--socks5",
+        help="Override profile SOCKS5 proxy ('host:port' or 'host')",
+    )
+    socks5_group.add_argument(
+        "--no-socks5",
+        action="store_true",
+        help="Disable any profile-configured SOCKS5 proxy for a direct connection",
+    )
 
     sub = parser.add_subparsers(dest="action", required=True)
 

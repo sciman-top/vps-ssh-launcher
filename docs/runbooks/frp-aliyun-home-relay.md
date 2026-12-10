@@ -62,3 +62,9 @@ Unregister-ScheduledTask -TaskName vps-ssh-launcher-frpc
 ```
 
 恢复后应复验 BWG、ECS 服务和真实客户端访问；不要用单独的 Git 回退代替远端恢复。客户端建议保留独立别名与原 `bwg-reality-vision`，以便回切本地核实入口。
+
+## 直连恢复与双线热备原则
+
+- 当 Office 主机恢复直连 `bwg-reality-vision`（`fq.sciman.top:443`）时，日常主用建议切回直连，以避开 ECS 3Mbps 带宽上限并减少中转延迟。
+- **建议保留双线共存**：BWG `frpc-relay.service` 与 ECS `frps.service` 在无中转流量时仅维持一条空闲控制连接，不干扰直连；保留中转服务与客户端备用别名，可在 Office 网络再次波动时秒切兜底。
+- 双线共存期间仅需留意两项维护：若 BWG 轮换 REALITY ShortId，需同步更新 Office 侧中转别名节点；若 Office 公网出口 IP 变动且备用节点不通，需同步更新 ECS `52443` 安全组 `/32` 放行规则。
