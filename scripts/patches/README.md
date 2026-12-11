@@ -2,15 +2,30 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.20-daily-cap-overload-retry.patch`（sha `0a72bded622e1b402258469b61f1628c7e0b71d7743c29684f22a3492d95f142`）
+基于上游 `v8.1.20` / `8aaf875c8dddf577d47f57b01206bdffa255ddbb`，是这一代 fork
+二进制的**现役构建输入**（2026-12-11；13 个 diff 头与 v8.1.19 代逐一对应，
+去 index 行 diff 仅 `config_types.go`/`config_v8.go` 两处 hunk 头行号顺移——
+上游 Google AI Ultra 配置段插入所致——hunk 正文逐字节一致，本代零归并裁决点，
+`git apply` 对纯净 v8.1.20 零冲突）。
+上游 v8.1.20 无我方叠层吸收面（daily-cap 与握手期过载重试均仍为 fork 独有；
+grep 命中的 `AnnotateMidStreamOverloadRetryAfter` 系上游既有 mid-stream
+Retry-After 注记机器，非我方握手期重试层），正向吸收：signed-history replay
+guard 收敛为仅 Antigravity 尝试（跨车道误拦修复，#8963 测试钉住）、
+Antigravity thinking 变体继承静态 web search 能力与 home veto、新增
+Google AI Ultra OAuth 车道（本部署无 Ultra 凭据不可路由）及其目录项
+`gemini-4-carbon/hydrogen/neon`、`gemini-3.5-flash-lite`、
+`gemini-flash-lite-latest`（`MODEL_IDS_UNKNOWN` 换芯后复证）。
+
 `cpa-v8.1.19-daily-cap-overload-retry.patch`（sha `5ba980e96494364744cd51e0ecb7d1f0c1a8b6ff8ebd55642ce99f9d54868c23`）
-基于上游 `v8.1.19` / `44c9b4e06f50259502dde8ff106c9614b35180b4`，是这一代 fork
-二进制的**现役构建输入**：daily-cap 日限叠层 + 握手期过载重试合并补丁的
-跨代重放（2026-12-09；13 个 diff 头与 v8.1.18 代逐一对应，11 个文件逐字节
+基于上游 `v8.1.19` / `44c9b4e06f50259502dde8ff106c9614b35180b4`（2026-12-09，
+**已被 v8.1.20 版取代，留作溯源对照**）：daily-cap 日限叠层 + 握手期过载重试
+合并补丁的跨代重放；13 个 diff 头与 v8.1.18 代逐一对应，11 个文件逐字节
 相同；仅 `antigravity_executor_execute.go`/`antigravity_executor_stream.go`
 三处 HTTP dispatch 边界因上游新增
 `RecordAntigravityBusinessExecutionAttempt` 记录行而 3-way 归并——归并顺序
 固定为「我方 cap 门先行、上游业务尝试记录紧随」，cap 拦截时不产生业务尝试
-记录，`git apply` 对纯净 v8.1.19 零冲突）。
+记录，`git apply` 对纯净 v8.1.19 零冲突。
 上游 v8.1.19 无我方叠层吸收面（daily-cap 与握手期过载重试均仍为 fork 独有），
 正向吸收：Codex websocket Home 流错误失效时保留活动回合上下文、Antigravity
 可清洗 thought signature 的 mid-request failover 记账（request ownership）、
