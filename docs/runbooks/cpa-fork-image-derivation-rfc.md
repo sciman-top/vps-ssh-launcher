@@ -35,6 +35,27 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
   pin 再跑 guardrails Observe，否则 `runtime_binary_hash=MISMATCH`（12-08、
   12-09 两代同序复证）。
 
+## 2026-12-11 更新：v8.1.20 零冲突复跑与三项新沉淀
+
+六步链零脚本改动第三次复跑成功（回执
+[20261211-bwg-aliyun-cpa-v8120-swap.md](../change-evidence/20261211-bwg-aliyun-cpa-v8120-swap.md)）。本代上游增量 3 提交/66 文件（主体=新增
+Google AI Ultra OAuth 车道），与我方叠层无同边界交叠：重叠文件
+`config_types.go`/`config_v8.go` ort 自动合并零冲突，新旧补丁除 index 行与
+两处 hunk 头行号顺移外逐字节一致——同边界归并约定（12-09 节）本代无适用点。
+
+- **GitHub tarball 字节 sha 跨日不稳定**：同 tag 两次下载（不同日/不同工具）
+  得到不同 gzip 字节（`092214fb…` → `aca15cb4…` / `4deceee2…`）。**不要跨代
+  复用 tarball 字节 sha 做基线断言**；等价性改判「内容级」：外置仓
+  `git -c core.autocrlf=false archive v8.1.19` 与解包树 `diff -rq` 全等
+  （注意本机全局 autocrlf 会污染 archive 输出，必须显式 `-c core.autocrlf=false`），
+  当次下载 sha 只入当次台账。
+- **cache-canary 阈值**：智谱隐式缓存的最小可缓存前缀 ≈4096 tokens，
+  glm-5.3-flash 同体两连发 filler 3439/3979 tokens 时 sample2 恒 `cached=0`
+  （探针形状问题非缓存回归）；prompt=4429 时 sample2 `hit_ratio=0.9971`。
+  **canary 判缓存前必须 prompt>4096**。
+- **pin 时序约定第三次复证**：换芯 → 提交 pin → Observe；
+  `runtime_binary_hash=MATCH`（HEAD blob 读取）。
+
 ## 2026-12-08 更新：全链交付与双机换芯参数化沉淀
 
 此前仅有第一步二进制构建收进了 `scripts/cpa_fork_rebuild.ps1`，后续 5 步（SFTP 上传、BWG 镜像派生、BWG 换芯、同源镜像同步 Aliyun、Aliyun 换芯与溯源归档）逐代在未入库的 `outputs/` 里手工复制改常量，容易因模型数缩减、加固插件版本名变化或跨代/同 tag 基底检查分叉而踩坑。
