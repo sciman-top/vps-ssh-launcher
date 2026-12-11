@@ -72,6 +72,8 @@ Observe/三发验收至 `13:40Z`）。
 
 - 换芯后即时（~15 分钟）：BWG `running restarts=0 started=2026-12-11T13:24:21Z`；Aliyun `running restarts=0 oom=false started=2026-12-11T13:32:15Z`（均为换芯原启动）。
 - 换芯后 30–40 分钟终验（14:04Z）：BWG `running/0 restarts`、40 分钟日志窗 `panic/fatal/crash` 关键词 0、MemAvailable 1462MB；Aliyun `running/0 restarts/oom=false`、35 分钟日志窗 fault 关键词 0、`zcode-start-plan` 边车 `active`。双机零异常、零复活。
+- **投影审计腿（与 12-09 收口同形补跑，14:10Z）**：BWG `-AuditProjection` → `CPA_PROJECTION_AUDIT=PASS evidence=filesystem_projection`；Aliyun 的审计面即 Observe 本体（已留证：`ALIYUN_CPA_OBSERVE=OK` + 4/4 投影 MATCH）。本任务零投影源改动，双机远端字节与仓内真源一致。
+- **自然流量窗二次复跑（14:12Z，`--hours 1`）**：仍 `records=0`——换芯后 1h 无客户端真实流量经过 BWG admission 面（桌面车道指针在 `localhost:5288`、QQ bot 等走 Aliyun 宿主直连 8317，均不经该面）；6h 稳态审计保持挂账，待真实流量累积后复跑。
 
 ## 门禁与本地测试收口（环境性失败定性，2026-12-11）
 
