@@ -70,8 +70,8 @@ Observe/三发验收至 `13:40Z`）。
 
 ## 增补复检（换芯后稳定性终验）
 
-- BWG：`running restarts=0 started=2026-12-11T13:24:21Z`（换芯原启动，零异常）。
-- Aliyun：`running restarts=0 oom=false started=2026-12-11T13:32:15Z`（换芯原启动，零异常）。
+- 换芯后即时（~15 分钟）：BWG `running restarts=0 started=2026-12-11T13:24:21Z`；Aliyun `running restarts=0 oom=false started=2026-12-11T13:32:15Z`（均为换芯原启动）。
+- 换芯后 30–40 分钟终验（14:04Z）：BWG `running/0 restarts`、40 分钟日志窗 `panic/fatal/crash` 关键词 0、MemAvailable 1462MB；Aliyun `running/0 restarts/oom=false`、35 分钟日志窗 fault 关键词 0、`zcode-start-plan` 边车 `active`。双机零异常、零复活。
 
 ## 门禁与本地测试收口（环境性失败定性，2026-12-11）
 
@@ -96,3 +96,8 @@ catalog/build 腿 PASS）的 test 腿在本机连续两次挂同 3 例；逐层�
   ③ 推送后 CI receipt 为权威绿；④ catalog/build 腿与 `git diff --check` 本机 PASS。
 - 本机 ZCode 会话内本地门禁无法全绿属结构性限制（详见会话记忆
   `zcode-session-dacl-test-failures`），用户普通终端/CI 不受影响。
+- **CI receipt（权威绿）**：推送 `830d85a` 后 CI run `48798233914`
+  conclusion=success（`Tests windows-latest/py3.13` 51s、`ubuntu/py3.11` 62s、
+  `ubuntu/py3.13` 26s、`Static gates` 47s、`windows-latest/py3.11` 190s，5/5 绿）
+  ——全量套件含本任务 diff 在 CI 通过，反向确证本地 5 例失败纯为本机
+  ZCode 会话环境工件；`Documentation checks` run `48798233990` 亦 success。
