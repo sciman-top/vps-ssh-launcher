@@ -87,6 +87,15 @@ blob 索引随基底移动。
   initial-delay）。2026-12-07 经用户授权开启：二进制先以关闭态换芯并过 doctor，再翻转
   此期望值并经护栏 `-Apply` 生效。调整预算须在同一提交里改策略、apply 写入值与对应测试。
 
+**下代重建候选（2026-12-12 深审挂账，未实施）**：握手期过载重试的扣帧体
+`codexHandshakeSniffingBody` 会把握手帧一直扣到第一个非握手帧；对静默推理的请求，
+首个下游字节因此落到 CPA 的 `keepalive-seconds` 心跳上。线上实测（chatgpt-oauth
+车道，两天 62 发）`upstream_header_ms` 恒为 `15004–15026ms`（12-04..07 旧值约 1s），
+副作用是该车道的 header 时延遥测不再度量上游。这是首字节时间而非内容变慢
+（首帧早于 15s 到达的样本 header 即首帧时刻）。现未改动：车道凭据为零，补丁正文
+与二进制 pin 绑定。下次重建 fork 时的候选是给嗅探扣帧加时限（超时即放行握手帧），
+并在有真实凭据后重测；是否改动 fork 行为由用户裁决。
+
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
 
 ## WorkBuddy 插件历史补丁归档索引
