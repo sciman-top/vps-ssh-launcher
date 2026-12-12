@@ -2836,6 +2836,19 @@ def validate_config(
                     issues.append(
                         "openai-compatibility.aliyun-cn-cpa.request-retry must be 0"
                     )
+                if item.get("disable-cooling") is not False:
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.disable-cooling must be False"
+                    )
+                if item.get("support-prompt-cache-key") is not False:
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.support-prompt-cache-key must be False"
+                    )
+                cn_pool = item.get("connection-pool")
+                if not isinstance(cn_pool, dict) or cn_pool.get("enabled") is False:
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.connection-pool must be enabled"
+                    )
                 cn_keys = item.get("keys")
                 if (
                     not isinstance(cn_keys, list)

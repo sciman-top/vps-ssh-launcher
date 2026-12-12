@@ -110,17 +110,41 @@ issues = []
 kv = cfg.get("server", {}).get("kv-store", {})
 if kv.get("sync-mode") != "batch" or kv.get("ttl-refresh-threshold") != 0.5:
     issues.append("kv-store")
+if cfg.get("server", {}).get("shutdown-timeout") != 15:
+    issues.append("server.shutdown-timeout")
 routing = cfg.get("routing", {})
+if routing.get("force-model-prefix") is not True:
+    issues.append("routing.force-model-prefix")
 if routing.get("strategy") != "round-robin":
     issues.append("routing.strategy")
 if routing.get("session-affinity") is not True or routing.get("session-affinity-ttl") != "6h":
     issues.append("routing.session-affinity")
+if routing.get("session-affinity-rebind-on") != "quota":
+    issues.append("routing.session-affinity-rebind-on")
 if routing.get("session-affinity-subagents") is not True:
     issues.append("routing.session-affinity-subagents")
-if routing.get("cooldown", {}).get("transient-error-cooldown-seconds") != 30:
-    issues.append("routing.cooldown.transient")
-if routing.get("retry", {}).get("request-retry") != 0:
-    issues.append("routing.retry.request-retry")
+cooldown = routing.get("cooldown", {})
+if (
+    cooldown.get("disable-cooling") is not False
+    or cooldown.get("save-cooldown-status") is not False
+    or cooldown.get("transient-error-cooldown-seconds") != 30
+):
+    issues.append("routing.cooldown")
+retry = routing.get("retry", {})
+if retry.get("request-retry") != 0 or retry.get("max-retry-credentials") != 1:
+    issues.append("routing.retry")
+requests_cfg = cfg.get("requests", {})
+streaming = requests_cfg.get("streaming", {})
+if (
+    streaming.get("keepalive-seconds") != 15
+    or streaming.get("send-keepalive-before-ft") is not True
+    or streaming.get("bootstrap-retries") != 0
+):
+    issues.append("requests.streaming")
+if requests_cfg.get("tls-handshake-timeout-seconds") != 15:
+    issues.append("requests.tls-handshake-timeout-seconds")
+if cfg.get("oauth", {}).get("auth-auto-refresh-workers") != 1:
+    issues.append("oauth.auth-auto-refresh-workers")
 usage = cfg.get("observability", {}).get("usage", {})
 if usage.get("usage-statistics-enabled") is not True or usage.get("redis-usage-queue-retention-seconds") != 3600:
     issues.append("observability.usage")
@@ -154,6 +178,24 @@ actual_zhipu_models = [
 ]
 if actual_zhipu_models != want_zhipu_models:
     issues.append("zhipu-plan.models")
+zhipu_entry = next(
+    (
+        p
+        for p in cfg.get("api-keys", {}).get("openai-compatibility", [])
+        if isinstance(p, dict) and p.get("name") == "zhipu-plan"
+    ),
+    None,
+)
+if isinstance(zhipu_entry, dict):
+    zhipu_pool = zhipu_entry.get("connection-pool")
+    if (
+        zhipu_entry.get("request-retry") != 0
+        or zhipu_entry.get("disable-cooling") is not False
+        or zhipu_entry.get("support-prompt-cache-key") is not False
+        or not isinstance(zhipu_pool, dict)
+        or zhipu_pool.get("enabled") is False
+    ):
+        issues.append("zhipu-plan.hardening")
 wb_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("workbuddy-provider", []))
 want_wb_excl = set(routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []))
 if not want_wb_excl.issubset(wb_excl):
@@ -351,18 +393,27 @@ server["shutdown-timeout"] = 15
 server["kv-store"] = {"sync-mode": "batch", "ttl-refresh-threshold": 0.5}
 
 routing = cfg.setdefault("routing", {})
+routing["force-model-prefix"] = True
 routing["strategy"] = "round-robin"
 routing["session-affinity"] = True
 routing["session-affinity-ttl"] = "6h"
 routing["session-affinity-rebind-on"] = "quota"
 routing["session-affinity-subagents"] = True
-routing.setdefault("cooldown", {})["transient-error-cooldown-seconds"] = 30
-routing["retry"] = {"request-retry": 0, "max-retry-credentials": 3}
+cooldown = routing.setdefault("cooldown", {})
+cooldown["disable-cooling"] = False
+cooldown["save-cooldown-status"] = False
+cooldown["transient-error-cooldown-seconds"] = 30
+# Single credential per request (matches BWG 2026-11-21 hardening): never fan out
+# a flagged or rate-limited prompt across multiple consumer OAuth accounts.
+routing["retry"] = {"request-retry": 0, "max-retry-credentials": 1}
 
-cfg.setdefault("requests", {})["streaming"] = {
+requests_cfg = cfg.setdefault("requests", {})
+requests_cfg["streaming"] = {
     "keepalive-seconds": 15,
     "send-keepalive-before-ft": True,
+    "bootstrap-retries": 0,
 }
+requests_cfg["tls-handshake-timeout-seconds"] = 15
 
 obs = cfg.setdefault("observability", {})
 obs["logs"] = {"error-logs-max-files": 5, "logs-max-total-size-mb": 16}
@@ -412,10 +463,21 @@ if isinstance(compat, list):
         if p.get("name") == "zhipu-plan":
             p = dict(p)
             p["models"] = want_zhipu_models
+            p["request-retry"] = 0
+            p["disable-cooling"] = False
+            p["support-prompt-cache-key"] = False
+            if (
+                not isinstance(p.get("connection-pool"), dict)
+                or p["connection-pool"].get("enabled") is False
+            ):
+                p["connection-pool"] = {}
         new_compat.append(p)
     api_keys["openai-compatibility"] = new_compat
 
 oauth_cfg = cfg.setdefault("oauth", {})
+# Serialize OAuth auto-refresh workers (upstream defaults to 16) to avoid
+# lockstep refresh bursts from the single Aliyun egress IP across CN accounts.
+oauth_cfg["auth-auto-refresh-workers"] = 1
 excl_cfg = oauth_cfg.setdefault("excluded-models", {})
 wb_excl = list(excl_cfg.get("workbuddy-provider", []))
 for item in routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []):

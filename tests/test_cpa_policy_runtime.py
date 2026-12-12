@@ -569,6 +569,27 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                     "delegation slot advertises a different window than the manifest pins",
                 )
 
+        # The cross-Pacific delegation slot must also keep HTTP connection pooling
+        # enabled and cooling / prompt-cache-key flags aligned with other compat slots.
+        slot_header = apply_source[start:models_at]
+        for expected in (
+            '"request-retry": 0',
+            '"disable-cooling": False',
+            '"support-prompt-cache-key": False',
+            '"connection-pool": {}',
+        ):
+            self.assertIn(expected, slot_header)
+
+        policy_source = (repo_root / "scripts" / "remote" / "cpa_policy.py").read_text(
+            encoding="utf-8"
+        )
+        for expected in (
+            "openai-compatibility.aliyun-cn-cpa.disable-cooling must be False",
+            "openai-compatibility.aliyun-cn-cpa.support-prompt-cache-key must be False",
+            "openai-compatibility.aliyun-cn-cpa.connection-pool must be enabled",
+        ):
+            self.assertIn(expected, policy_source)
+
     def test_gemini_capacity_marker_is_lane_scoped(self) -> None:
         """RESOURCE_EXHAUSTED must cool the Antigravity lane, and only it.
 

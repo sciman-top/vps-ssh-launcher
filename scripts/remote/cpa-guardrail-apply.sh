@@ -1582,6 +1582,9 @@ if aliyun_cn_env_path.is_file():
             "keys": [{"api-key": cn_key}],
             "priority": 10,
             "request-retry": 0,
+            "disable-cooling": False,
+            "support-prompt-cache-key": False,
+            "connection-pool": {},
             "models": [
                 {
                     "name": "glm-5.3-flash",

@@ -759,6 +759,46 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         sweep_at = aliyun_guardrails.index("credits sweep done")
         self.assertLess(sweep_at, aliyun_guardrails.index("==fail2ban=="))
 
+    def test_aliyun_guardrails_hardening_parity_with_bwg_locked(self) -> None:
+        """Aliyun CN CPA must enforce single-credential retry cap, zero bootstrap
+        replay, bounded TLS handshake, serialized OAuth refresh, and zhipu
+        connection pooling in both -Apply and -Observe."""
+        ps1 = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        observe_part, apply_part = ps1.split("$applyScript = @'", 1)
+
+        # -Apply must project BWG-equivalent risk & latency controls.
+        for expected in (
+            'routing["force-model-prefix"] = True',
+            'cooldown["disable-cooling"] = False',
+            'cooldown["save-cooldown-status"] = False',
+            'routing["retry"] = {"request-retry": 0, "max-retry-credentials": 1}',
+            '"bootstrap-retries": 0',
+            'requests_cfg["tls-handshake-timeout-seconds"] = 15',
+            'oauth_cfg["auth-auto-refresh-workers"] = 1',
+            'p["request-retry"] = 0',
+            'p["disable-cooling"] = False',
+            'p["support-prompt-cache-key"] = False',
+            'p["connection-pool"] = {}',
+        ):
+            self.assertIn(expected, apply_part)
+        self.assertNotIn('"max-retry-credentials": 3', apply_part)
+
+        # -Observe must detect drift on every hardened control.
+        for expected in (
+            'issues.append("server.shutdown-timeout")',
+            'issues.append("routing.force-model-prefix")',
+            'issues.append("routing.session-affinity-rebind-on")',
+            'issues.append("routing.cooldown")',
+            'retry.get("max-retry-credentials") != 1',
+            'streaming.get("bootstrap-retries") != 0',
+            'issues.append("requests.tls-handshake-timeout-seconds")',
+            'issues.append("oauth.auth-auto-refresh-workers")',
+            'issues.append("zhipu-plan.hardening")',
+        ):
+            self.assertIn(expected, observe_part)
+
     def test_auth_time_does_not_trigger_forced_refresh_when_iat_absent(self) -> None:
         header = (
             base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode("ascii")
