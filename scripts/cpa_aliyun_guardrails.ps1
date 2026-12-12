@@ -105,6 +105,36 @@ if ! python3 - <<'PY'
 import json, urllib.request, yaml
 from pathlib import Path
 
+
+def catalog_contract(routes_manifest, host_providers, published):
+    """Split the published model ids into declared and undeclared names.
+
+    A plugin registers whatever its upstream catalog serves, and admission lets a
+    model no lane owns through with none of that lane's RPM / inflight / cooldown /
+    hold protection, so a published name the manifest does not declare for this
+    host is one request away from spending a shared credential ungoverned. This is
+    the BWG client-model-catalog contract (MODEL_IDS_UNKNOWN) on the CN host.
+    """
+    aliases = {}
+    for provider, entries in (routes_manifest.get("oauth_model_aliases") or {}).items():
+        for entry in entries or []:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                aliases[(provider, entry["name"])] = entry.get("alias") or entry["name"]
+    expected = set()
+    for provider in routes_manifest.get("providers") or []:
+        if isinstance(provider, dict) and provider.get("name") in host_providers:
+            for model in provider.get("models") or []:
+                if isinstance(model, dict) and isinstance(model.get("name"), str):
+                    expected.add(model.get("alias") or model["name"])
+    for route in routes_manifest.get("plugin_routes") or []:
+        if isinstance(route, dict):
+            for name in route.get("models") or []:
+                if isinstance(name, str):
+                    expected.add(aliases.get((route.get("provider"), name), name))
+    published = set(published)
+    return expected, sorted(published - expected), sorted(expected - published)
+
+
 cfg = yaml.safe_load(Path("/opt/cliproxyapi-cn/config.yaml").read_text(encoding="utf-8"))
 issues = []
 kv = cfg.get("server", {}).get("kv-store", {})
@@ -208,6 +238,15 @@ wb_settings = cfg.get("oauth", {}).get("settings", {}).get("workbuddy-provider",
 want_wb_settings = routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
 if wb_settings != want_wb_settings:
     issues.append("workbuddy-provider.settings")
+# Reported, not enforced (observe before enforce): a retired lane's model settings
+# that still sit on the host. -Apply projects these two keys from the manifest.
+settings_drift = [
+    provider
+    for provider in ("codex", "antigravity")
+    if cfg.get("oauth", {}).get("settings", {}).get(provider, [])
+    != routes_manifest.get("oauth_settings", {}).get(provider, [])
+]
+print("oauth_settings_drift=" + (",".join(settings_drift) if settings_drift else "none"))
 
 print("config_hardening=" + ("OK" if not issues else "DRIFT:" + ",".join(issues)))
 
@@ -227,6 +266,27 @@ req = urllib.request.Request("http://127.0.0.1:8318/v1/models", headers={"Author
 with urllib.request.urlopen(req, timeout=10) as r:
     models = sorted(m["id"] for m in json.loads(r.read())["data"])
 print(f"models_count={len(models)} models={models}")
+expected_models, undeclared, missing = catalog_contract(
+    routes_manifest, compat_names, models
+)
+# An undeclared name is the tripwire; a declared name the gateway no longer
+# publishes is a pin whose upstream dropped the model and is reported only.
+print(f"catalog_contract expected_count={len(expected_models)} undeclared={undeclared} missing={missing}")
+if undeclared:
+    issues.append("catalog_undeclared:" + ",".join(undeclared))
+# Observation, not a gate (new check: observe before enforce): an enabled plugin
+# the manifest does not declare is the state before its first credential lands.
+declared_plugins = {
+    route.get("provider")
+    for route in routes_manifest.get("plugin_routes") or []
+    if isinstance(route, dict)
+}
+undeclared_plugins = sorted(
+    name
+    for name, plugin in (cfg.get("plugins", {}).get("configs") or {}).items()
+    if isinstance(plugin, dict) and plugin.get("enabled") is True and name not in declared_plugins
+)
+print(f"plugin_contract undeclared_enabled={undeclared_plugins}")
 if issues:
     raise SystemExit(1)
 PY
@@ -494,6 +554,12 @@ settings_cfg = oauth_cfg.setdefault("settings", {})
 settings_cfg["workbuddy-provider"] = list(
     routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
 )
+# The manifest is the only source of per-provider model settings, so a lane retired
+# there (2026-12-12: chatgpt-oauth, antigravity) keeps no host-side pin on the CN
+# host: a declared name is published as soon as a credential lands, and admission
+# serves a model no lane owns with none of that lane's caps.
+for provider in ("codex", "antigravity"):
+    settings_cfg[provider] = list(routes_manifest.get("oauth_settings", {}).get(provider, []))
 
 tmp = cfg_path.with_name(".config.yaml.new")
 tmp.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")

@@ -799,6 +799,142 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         ):
             self.assertIn(expected, observe_part)
 
+    def test_aliyun_apply_projects_retired_lane_settings_from_manifest(self) -> None:
+        """A lane retired in the manifest (2026-12-12: chatgpt-oauth, antigravity)
+        keeps no host-side pin on the CN host: -Apply projects both keys, and
+        observe reports a leftover without failing on it yet."""
+        ps1 = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        observe_part, apply_part = ps1.split("$applyScript = @'", 1)
+        self.assertIn('for provider in ("codex", "antigravity"):', apply_part)
+        self.assertIn(
+            "settings_cfg[provider] = list("
+            'routes_manifest.get("oauth_settings", {}).get(provider, []))',
+            apply_part,
+        )
+
+        start = observe_part.index("settings_drift = [")
+        end = observe_part.index('print("oauth_settings_drift="', start)
+        end = observe_part.index("\n", end) + 1
+        self.assertLess(start, observe_part.index("raise SystemExit(1)", start))
+        self.assertNotIn('issues.append("oauth_settings', observe_part)
+        manifest: dict[str, Any] = {"oauth_settings": {"codex": [], "antigravity": []}}
+        for live, want in (
+            # What the host carried on 2026-12-12, left over from the migration.
+            (
+                {
+                    "codex": [{"name": "gpt-6-luna", "max-context-length": 272000}],
+                    "antigravity": [{"name": "gemini-4-hydrogen-xhigh"}],
+                },
+                ["codex", "antigravity"],
+            ),
+            # Absent and empty are the same declared state.
+            ({"workbuddy-provider": [{"name": "hy4flash"}]}, []),
+            ({"codex": [], "antigravity": []}, []),
+        ):
+            with self.subTest(live=live):
+                namespace: dict[str, Any] = {
+                    "cfg": {"oauth": {"settings": live}},
+                    "routes_manifest": manifest,
+                }
+                exec(observe_part[start:end], namespace)
+                self.assertEqual(namespace["settings_drift"], want)
+
+    def _aliyun_observe_catalog_contract(self) -> tuple[str, Any]:
+        """Load catalog_contract() out of the Aliyun observe block (no host I/O)."""
+        source = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        start = source.index("def catalog_contract(")
+        end = source.index("\ncfg = yaml.safe_load(", start)
+        namespace: dict[str, Any] = {}
+        exec(source[start:end], namespace)
+        return source, namespace["catalog_contract"]
+
+    def test_aliyun_observe_catalog_tripwire_fails_on_undeclared_model(self) -> None:
+        """The CN host holds the live plugin credentials, so it needs the BWG
+        client-model-catalog contract: admission passes a model no lane owns
+        through with none of that lane's caps, so a published name the manifest
+        never declared must fail observe instead of serving silently."""
+        source, contract = self._aliyun_observe_catalog_contract()
+        observe_part = source.split("$applyScript = @'", 1)[0]
+        check_at = observe_part.index('issues.append("catalog_undeclared:"')
+        self.assertLess(check_at, observe_part.index("raise SystemExit(1)", check_at))
+        self.assertIn("catalog_contract expected_count=", observe_part)
+
+        manifest: dict[str, Any] = {
+            "providers": [
+                {
+                    "name": "zhipu-plan",
+                    "models": [{"name": "glm-5.3-flash", "alias": "glm-5.3-flash"}],
+                },
+                {"name": "ai.input.im", "models": [{"name": "gpt-6-astra"}]},
+            ],
+            "oauth_model_aliases": {
+                "workbuddy-provider": [
+                    {"name": "glm-5.3-flash", "alias": "glm-5.3-flash-wb"}
+                ]
+            },
+            "plugin_routes": [
+                {
+                    "provider": "workbuddy-provider",
+                    "models": ["deepseek-v4.1-flash", "glm-5.3-flash", "hy4flash"],
+                }
+            ],
+        }
+        live = ["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3-flash-wb", "hy4flash"]
+
+        # The published set on 2026-12-12: every name declared, nothing to report.
+        expected, undeclared, missing = contract(manifest, {"zhipu-plan"}, live)
+        self.assertEqual(
+            expected,
+            {"glm-5.3-flash", "deepseek-v4.1-flash", "glm-5.3-flash-wb", "hy4flash"},
+        )
+        self.assertEqual(undeclared, [])
+        self.assertEqual(missing, [])
+
+        # A plugin credential lands and a name the manifest never declared shows up.
+        _, undeclared, _ = contract(
+            manifest, {"zhipu-plan"}, [*live, "undeclared-model"]
+        )
+        self.assertEqual(undeclared, ["undeclared-model"])
+
+        # The plugin publishes glm-5.3-flash under its -wb alias only; the bare
+        # name belongs to zhipu, so neither may stand in for the other.
+        _, undeclared, missing = contract(
+            manifest,
+            {"zhipu-plan"},
+            ["glm-5.3-flash-wb", "deepseek-v4.1-flash", "hy4flash"],
+        )
+        self.assertEqual(undeclared, [])
+        self.assertEqual(missing, ["glm-5.3-flash"])
+        _, undeclared, _ = contract(
+            manifest, {"zhipu-plan"}, [*live, "glm-5.3-flash-intl"]
+        )
+        self.assertEqual(undeclared, ["glm-5.3-flash-intl"])
+
+        # A provider this host does not carry contributes nothing to the expected set.
+        expected, undeclared, _ = contract(manifest, set(), [])
+        self.assertEqual(
+            expected, {"deepseek-v4.1-flash", "glm-5.3-flash-wb", "hy4flash"}
+        )
+        self.assertEqual(undeclared, [])
+
+    def test_aliyun_observe_reports_enabled_plugin_the_manifest_does_not_declare(
+        self,
+    ) -> None:
+        """A new check reports before it enforces: the line is printed ahead of
+        the exit and never feeds the drift list."""
+        source = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        observe_part = source.split("$applyScript = @'", 1)[0]
+        report_at = observe_part.index('print(f"plugin_contract undeclared_enabled=')
+        self.assertLess(report_at, observe_part.index("raise SystemExit(1)", report_at))
+        self.assertIn('plugin.get("enabled") is True', observe_part)
+        self.assertNotIn('issues.append("plugin_undeclared', observe_part)
+
     def test_auth_time_does_not_trigger_forced_refresh_when_iat_absent(self) -> None:
         header = (
             base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode("ascii")
