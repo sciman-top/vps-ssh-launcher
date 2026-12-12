@@ -161,4 +161,18 @@ doctor：投影 17/17 `MATCH`、`admission-integrity=OK`、`admission-health=OK`
 
 **GitHub CI 回执**：`b3a88fb2`（承载 `d800947e`）的 `CI` run `48999389187`（Static gates +
 Windows/Ubuntu × Python 3.11/3.13，5/5 `success`）与 `Documentation checks` run
-`48999389309`（`success`）。补丁文案对钉测试因此在四个平台上各跑过一遍。
+`48999389309`（`success`）。补丁文案对钉测试因此在四个平台上各跑过一遍。回执补记提交
+`46e9714a` 为纯文档，只触发 `Documentation checks`（run `49000114348`，`success`）。
+
+**部署后复查**（`16:59Z`，BWG 换代后 18 分钟、Aliyun 重建后 17 分钟；只读，不发上游请求）：
+
+- BWG：三件套一致（`c865a70a…`）、`cpa-admission` 零重启、admission 日志零错误零 5xx、
+  healthz ok、账本 0 文件；近 40 分钟 journal 只有本轮探针（未声明拒绝 1 次、
+  `deepseek-v4.1-flash` 200 一次）。容器日志唯一的 `[error]` 行是 `10:17:37Z` 的
+  `gpt-6.3-astra` 502（`server_is_overloaded`，当日新模型容量饱和的已知记录，早于本轮改动）。
+  本轮 BWG 的 `-Apply` 只重启了容器（`StartedAt`=`16:09:29Z`）而没有重建，日志自容器创建起
+  累计，这类计数要按时间戳过滤。
+- Aliyun：`cpa-admission-cn` 零重启、admission 零错误零 5xx、容器 `[error]`/panic 0 行、
+  `credits sweep done` 已出现 1 次（上文 `wb_sweep=NO_DATA` 瞬态已消）、healthz ok、账本 0 文件。
+  journal 另有 `16:43:02Z` 一次 `lane=passthrough model=other` 的 200（容器启动 6 秒后），
+  判断为 apply 脚本的启动后自检，未逐项核对。
