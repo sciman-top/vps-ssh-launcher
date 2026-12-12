@@ -103,8 +103,58 @@
 
 - `traework-provider` 插件保持 `enabled: true`、manifest 零声明：其模型在凭据登录后被
   admission 拒绝（`model_undeclared`），直到按目录清单声明 lane。未做它的接入、指纹或关键词配置。
-- 未覆盖的模型端点：multipart 的 `/v1/images/edits` 与 websocket 的 `/v1/live`、
-  `/v1/realtime*`（admission 不解析模型名），已记入 runbook。
+- 未覆盖的模型端点：第二轮已处理，见文末「第二轮」。
 - `oauth.settings.workbuddy` 的 4 条 INTL 旧条目不在 manifest 投影范围内，未触碰。
 - 部署发生在 `15:49Z–16:13Z`（北京时间 23:49–00:13），以事务自带的排他流量锁与
   "近 60 分钟零请求"的 journal 证据作为空闲依据，而非操作者当面报告。
+
+## 第二轮（`d800947e`，`16:41Z–16:44Z`）：续段日帽与不可读的图像编辑
+
+**改动**（本地门禁 `2095 passed, 32 skipped, 957 subtests passed`；pin `5e648fd8…` → `c865a70a…`）：
+
+- **流内日帽不再升级为车道级冷却。** fork 在每次上游发送前执行日帽，续段撞帽时 429 落在
+  已发头的 200 流里；上游给流内错误帧打的是通用 `rate_limit_exceeded` 错误码，admission 的
+  车道容量标记据此判为 `scope=lane`，健康的同车道凭据一起被拒。非流式路径对同一文案早已
+  判为单凭据轮换。现流内探针采用同一消息判定（`antigravity_credential_switch_message`），
+  该事件不参与容量判定；真实的限额文案仍判 `lane`（对照测试）。今天车道被锁且零凭据，
+  属潜伏缺陷。
+- **`/v1/images/edits` 回 `415 model_not_readable`。** 该端点的模型名在表单字段里，admission
+  读不到，按压缩体 (`415 unsupported_content_encoding`) 的同一先例在读取请求体之前拒绝；
+  JSON 的 `/v1/images/generations` 不受影响。
+- **websocket 更正**：`/v1/live`、`/v1/realtime*` 与 `/v1/responses` 的升级传输不是绕过而是
+  不支持——admission 转发时剥掉 `Upgrade`/`Connection` 逐跳头。runbook 此前把它写成未覆盖。
+- **补丁文案对钉**：`test_daily_cap_message_is_pinned_between_the_fork_patch_and_admission`
+  从 patches README 指定的现役构建补丁里渲染日帽文案，断言 admission 仍识别它（非流式与
+  流内两条路径）。此前补丁与 admission 各写各的字面量，没有任何测试相连。
+
+**BWG**：换代前三件套一致且等于 `5e648fd8…`，近一小时的请求均为本轮探针与 doctor；
+`-DryRun` → `DRY_RUN_OK baseline=5e648fd8… candidate=c865a70a…`；
+reviewed deploy（`16:41:28Z`）→ 备份
+`/opt/cliproxyapi/backups/20261212T164128.775192827Z-admission-20261213`、
+`ADMISSION_SWAP_OK pin=c865a70a…`。换代后：三件套一致、`ADMISSION_INTEGRITY_OK`、启动零错误、
+healthz ok；`trae-solo-undefined` → `404 model_undeclared`（回归无碍）；
+`/v1/images/edits`（multipart，车道模型名）→ `415 model_not_readable`、`upstream_contacted=False`；
+`deepseek-v4.1-flash` → HTTP `200`、`finish=stop`、`'OK'`、`2.07s`（`16:41:56Z`）。
+doctor：投影 17/17 `MATCH`、`admission-integrity=OK`、`admission-health=OK`、
+`MODEL_IDS_UNKNOWN=none`，红灯仍只有既有的 `lane-hold` 与 `heartbeat-cpa-update`。
+
+**Aliyun**：Apply 前预检 `oauth.settings.codex=[]`、`antigravity=[]`，近 5 分钟零请求，
+无登录活动；`-Apply`（`16:42:54Z`）→ 备份
+`/root/cpa-aliyun-guardrails-backup-20261212T164254.125406770Z`、4 项
+`PROJECTION_HASH_VERIFIED`（admission `c865a70a…`）、容器重建启动、
+`WORKBUDDY_SESSION_HEALTH total=4 assumed_alive=4`、`ALIYUN_GUARDRAILS_APPLIED`。
+`-Observe` → `ALIYUN_CPA_OBSERVE=OK`、4/4 `MATCH`、`oauth_settings_drift=none`、
+`catalog_contract undeclared=[]`。上线后：`cpa-admission-cn` active（`00:42:56 CST`）、
+启动零错误、容器 `[error]`/panic 行为 0；未声明 → `404 model_undeclared`；
+`/v1/images/edits` → `415 model_not_readable`；`deepseek-v4.1-flash` → HTTP `200`、
+`finish=stop`、`'OK'`、`0.51s`（`16:43:18Z`）。
+
+**回滚入口（第二轮）**：BWG 自
+`/opt/cliproxyapi/backups/20261212T164128.775192827Z-admission-20261213` 以另一次 reviewed deploy
+事务恢复上一代三件套（`5e648fd8…`）；Aliyun 自
+`/root/cpa-aliyun-guardrails-backup-20261212T164254.125406770Z` 恢复并重启容器与
+`cpa-admission-cn.service`。
+
+**边界**：`/v1/images/edits` 现在不再经网关提供（此前零流量、无声明模型支持）；
+要在网关上提供图像编辑，先给 `requested_model` 补表单字段解析。Aliyun 新容器启动约 1 分钟时
+日志里尚无 `credits sweep done`（`wb_sweep=NO_DATA` 为瞬态）。
