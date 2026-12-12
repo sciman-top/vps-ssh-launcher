@@ -4634,11 +4634,11 @@ foreach ($case in @(
     def test_cpa_oauth_luna_deactivation_survival_contract_is_manifest_derived(
         self,
     ) -> None:
-        manifest = json.loads(
-            (
-                Path(__file__).parents[1] / "scripts/remote/cpa_provider_routes.json"
-            ).read_text(encoding="utf-8")
-        )
+        # The chatgpt-oauth lane emptied 2026-12-12 (account removal) and the
+        # retire tooling REFUSEs an unpopulated route, so the contract legs run
+        # against the historical lane shape (see the mixin helper).
+        manifest_text = self._chatgpt_historical_manifest_text()
+        manifest = json.loads(manifest_text)
         provider_aliases = {
             model["alias"]
             for provider in manifest["providers"]
@@ -4664,43 +4664,42 @@ foreach ($case in @(
         def catalog(*ids: str) -> dict[str, Any]:
             return {"data": [{"id": model} for model in ids]}
 
+        def run_contract(*ids: str) -> "subprocess.CompletedProcess[bytes]":
+            return self._run_oauth_retire_catalog_contract(
+                catalog(*ids), manifest_text=manifest_text
+            )
+
         # Full post-removal catalog: every provider alias survives, no OAuth
         # alias remains.
-        completed = self._run_oauth_retire_catalog_contract(catalog(*provider_aliases))
+        completed = run_contract(*provider_aliases)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
         # Optional aliases may be absent (availability-filtered catalog).
         required_only = provider_aliases - optional
-        completed = self._run_oauth_retire_catalog_contract(catalog(*required_only))
+        completed = run_contract(*required_only)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
         # Antigravity (the other OAuth route) keeps serving after Luna is
         # destroyed: its aliases surviving is success, not a contract breach.
-        completed = self._run_oauth_retire_catalog_contract(
-            catalog(*(required_only | antigravity_aliases))
-        )
+        completed = run_contract(*(required_only | antigravity_aliases))
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
         # A cooled-down channel hides a required alias: informational marker,
         # not a failure — the doctor gate owns persistent absence.
         incomplete = required_only - {"glm-5.3-flash"}
-        completed = self._run_oauth_retire_catalog_contract(catalog(*incomplete))
+        completed = run_contract(*incomplete)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn(
             "CATALOG_INCOMPLETE missing=glm-5.3-flash", completed.stdout.decode()
         )
 
         # A surviving OAuth alias means the removal failed its own goal.
-        completed = self._run_oauth_retire_catalog_contract(
-            catalog(*(required_only | oauth_aliases))
-        )
+        completed = run_contract(*(required_only | oauth_aliases))
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("CPA_ROUTE_VERIFICATION_FAILED", completed.stderr.decode())
 
         # Unknown IDs are not an alternate namespace; they fail closed.
-        completed = self._run_oauth_retire_catalog_contract(
-            catalog(*required_only, "ghost-model")
-        )
+        completed = run_contract(*required_only, "ghost-model")
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("unknown=ghost-model", completed.stderr.decode())
 
@@ -5237,9 +5236,17 @@ foreach ($case in @(
         providers = ["codex"]
         if ANTIGRAVITY_OAUTH_ROUTE_ALIASES:
             providers.append("antigravity")
+        # The chatgpt-oauth lane emptied 2026-12-12 (account removal); the
+        # quarantine tooling REFUSEs an unpopulated route, so the codex leg
+        # runs against the historical lane shape.
+        manifest_texts = {
+            "codex": self._chatgpt_historical_manifest_text(),
+        }
         for provider in providers:
             with self.subTest(provider=provider):
-                self._exercise_provider_quarantine(provider)
+                self._exercise_provider_quarantine(
+                    provider, manifest_text=manifest_texts.get(provider)
+                )
 
     def test_quarantine_topology_accepts_mixed_providers_without_leaking_auth(
         self,
@@ -5438,7 +5445,9 @@ foreach ($case in @(
             source,
         )
 
-    def _exercise_provider_quarantine(self, provider: str) -> None:
+    def _exercise_provider_quarantine(
+        self, provider: str, manifest_text: str | None = None
+    ) -> None:
         import runpy
 
         import yaml
@@ -5448,11 +5457,10 @@ foreach ($case in @(
         block = payload.split('python3 - "$CONFIG" "$MARKER" "$MODE" <<\'PY\'\n', 1)[
             1
         ].split("\nPY\n", 1)[0]
-        manifest_b64 = base64.b64encode(
-            (
-                Path(__file__).parents[1] / "scripts/remote/cpa_provider_routes.json"
-            ).read_bytes()
-        ).decode("ascii")
+        manifest_text = manifest_text or (
+            Path(__file__).parents[1] / "scripts/remote/cpa_provider_routes.json"
+        ).read_text(encoding="utf-8")
+        manifest_b64 = base64.b64encode(manifest_text.encode("utf-8")).decode("ascii")
         script = block.replace("__CPA_OAUTH_QUARANTINE_MANIFEST_B64__", manifest_b64)
         if os.name == "nt":
             # This extracted payload runs on Linux in production. Windows lacks
@@ -5481,6 +5489,30 @@ foreach ($case in @(
             "antigravity": ANTIGRAVITY_OAUTH_ROUTE_ALIASES,
             "claude": cast(frozenset[str], policy["EXPECTED_CLAUDE_ROUTE_ALIASES"]),
         }[provider]
+        if manifest_text is not None:
+            # The chatgpt-oauth lane emptied 2026-12-12; when the caller pins
+            # the historical lane shape, the alias universe and the policy's
+            # configured-route set must come from the same pinned manifest
+            # (validate_config reads the module global per call, and
+            # runpy.run_path returns a snapshot copy, so the pin goes through
+            # __globals__).
+            pinned = json.loads(manifest_text)
+            lane_of = {
+                "codex": "chatgpt-oauth",
+                "antigravity": "antigravity-oauth",
+                "claude": "claude-oauth",
+            }
+            expected_aliases = {
+                model["alias"]
+                for route in pinned["oauth_routes"]
+                if isinstance(route, dict)
+                and route.get("admission_lane") == lane_of[provider]
+                for model in route["models"]
+            }
+            if provider == "codex":
+                policy["validate_config"].__globals__[
+                    "EXPECTED_OAUTH_ROUTE_ALIASES"
+                ] = frozenset(expected_aliases)
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.yaml"
             luna_marker_path = Path(directory) / "oauth-quarantine.json"
@@ -5541,7 +5573,9 @@ foreach ($case in @(
             after = read_config()
             manifest_path = Path(directory) / "cpa_provider_routes.json"
             manifest_path.write_bytes(
-                (
+                manifest_text.encode("utf-8")
+                if manifest_text is not None
+                else (
                     Path(__file__).parents[1]
                     / "scripts/remote/cpa_provider_routes.json"
                 ).read_bytes()

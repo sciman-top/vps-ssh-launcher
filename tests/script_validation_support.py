@@ -663,8 +663,37 @@ class ScriptValidationMixin:
         rendered = source[body_start:body_end].replace("`", "")
         return rendered.replace("\r\n", "\n").replace("\r", "\n")
 
+    def _chatgpt_historical_manifest_text(self) -> str:
+        """The chatgpt-oauth route manifest with the historical lane pinned.
+
+        The lane emptied on 2026-12-12 (user deleted the only ChatGPT OAuth
+        account), but the luna retire/quarantine tooling structurally requires
+        a populated route and REFUSEs otherwise, so its contract tests run
+        against the historical lane shape the same way the admission fixtures
+        pin it.
+        """
+        manifest = json.loads(
+            (
+                Path(__file__).parents[1] / "scripts/remote/cpa_provider_routes.json"
+            ).read_text(encoding="utf-8")
+        )
+        historical = [
+            "gpt-6-luna",
+            "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+        ]
+        for route in manifest.get("oauth_routes", []):
+            if (
+                isinstance(route, dict)
+                and route.get("admission_lane") == "chatgpt-oauth"
+            ):
+                route["models"] = [{"name": name, "alias": name} for name in historical]
+        return json.dumps(manifest)
+
     def _run_oauth_retire_catalog_contract(
-        self, catalog: dict[str, Any]
+        self, catalog: dict[str, Any], manifest_text: str | None = None
     ) -> "subprocess.CompletedProcess[bytes]":
         source = read_guardrail_source()
         payload = source.split("$deactivateOAuthLunaScript = @'\n", 1)[1].split(
@@ -673,7 +702,7 @@ class ScriptValidationMixin:
         block = payload.split("python3 - \"$RETIRE_CATALOG\" <<'PY'\n", 1)[1].split(
             "\nPY\n", 1
         )[0]
-        manifest_text = (
+        manifest_text = manifest_text or (
             Path(__file__).parents[1] / "scripts/remote/cpa_provider_routes.json"
         ).read_text(encoding="utf-8")
         manifest_b64 = base64.b64encode(manifest_text.encode("utf-8")).decode("ascii")

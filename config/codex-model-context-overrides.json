@@ -2,28 +2,10 @@
   "schema_version": 1,
   "models": [
     {
-      "slug": "gpt-6.1-sol",
-      "context_window": 500000,
-      "max_context_window": 500000,
-      "auto_compact_token_limit": 320000
-    },
-    {
-      "slug": "gpt-6-luna",
-      "context_window": 272000,
-      "max_context_window": 272000,
-      "auto_compact_token_limit": 200000
-    },
-    {
       "slug": "gpt-6.2-astra",
       "context_window": 272000,
       "max_context_window": 272000,
       "auto_compact_token_limit": 200000
-    },
-    {
-      "slug": "gpt-6.2-sol",
-      "context_window": 500000,
-      "max_context_window": 500000,
-      "auto_compact_token_limit": 320000
     },
     {
       "slug": "glm-5.3-flash",
@@ -60,12 +42,6 @@
       "context_window": 1000000,
       "max_context_window": 1000000,
       "auto_compact_token_limit": 320000
-    },
-    {
-      "slug": "gpt-6.1-terra",
-      "context_window": 272000,
-      "max_context_window": 272000,
-      "auto_compact_token_limit": 244800
     },
     {
       "slug": "codex-auto-review",

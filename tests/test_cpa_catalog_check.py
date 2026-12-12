@@ -123,13 +123,27 @@ def test_deployed_guardrail_lane_tables_must_match_the_manifest(
     host -- which is exactly the six-place edit the checker exists to collapse.
     """
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
-    derived = cpa_catalog_check.derive_lanes(manifest, [])
+    # The chatgpt-oauth lane emptied on 2026-12-12 (account removal), so the
+    # live lane shape this test exercises comes from a synthetic derivation:
+    # inject two historical aliases the same way test_lane_model_drift_is_reported
+    # injects a ghost, keeping the oracle independent of the production lane.
+    original = cpa_catalog_check.derive_lanes
+
+    def synthetic(
+        manifest_arg: dict[str, object], errors: list[str]
+    ) -> dict[str, list[str]]:
+        lanes = original(manifest_arg, errors)
+        lanes[cpa_catalog_check.CHOICE_LANE] = ["gpt-6-luna", "gpt-6.1-sol"]
+        return lanes
+
+    monkeypatch.setattr(cpa_catalog_check, "derive_lanes", synthetic)
+    derived = synthetic(manifest, [])
     lane = cpa_catalog_check.CHOICE_LANE
     live = derived[lane]
     assert len(live) >= 2, live
 
     doctor = cpa_catalog_check.DEPLOYED_LANE_TABLES[-1]
-    original = doctor.read_text(encoding="utf-8")
+    original_text = doctor.read_text(encoding="utf-8")
     body = (
         'expected = {\n    "'
         + lane
@@ -137,10 +151,10 @@ def test_deployed_guardrail_lane_tables_must_match_the_manifest(
         + "".join(f'        "{name}",\n' for name in live[:-1])
         + "    ],\n}\n"
     )
-    assert 'expected = {\n    "' + lane + '":' in original, "anchor changed"
-    start = original.index('expected = {\n    "' + lane + '":')
-    end = original.index("\n}\n", start) + 3
-    broken = original[:start] + body + original[end:]
+    assert 'expected = {\n    "' + lane + '":' in original_text, "anchor changed"
+    start = original_text.index('expected = {\n    "' + lane + '":')
+    end = original_text.index("\n}\n", start) + 3
+    broken = original_text[:start] + body + original_text[end:]
     target = tmp_path / "cpa-guardrail-doctor.sh"
     target.write_text(broken, encoding="utf-8")
 
@@ -154,6 +168,11 @@ def test_lane_that_serves_and_tombstones_the_same_name_is_reported(
 ) -> None:
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
     manifest["oauth_exclusions"] = list(manifest["oauth_exclusions"]) + ["gpt-6-luna"]
+    # The chatgpt-oauth lane emptied on 2026-12-12, so serving the name needs
+    # a synthetic route model injected into the drifted manifest copy.
+    for route in manifest["oauth_routes"]:
+        if route.get("admission_lane") == cpa_catalog_check.CHOICE_LANE:
+            route["models"] = [{"name": "gpt-6-luna", "alias": "gpt-6-luna"}]
     drifted = tmp_path / "cpa_provider_routes.json"
     drifted.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setattr(cpa_catalog_check, "MANIFEST", drifted)
@@ -169,10 +188,22 @@ def test_entry_points_must_offer_every_live_alias(
     Only the "retired name must not be offered" half existed, so when
     gpt-6.1-sol/terra were revived on 2026-11-14 the manifest gained two aliases
     while the three operator entry points kept offering the previous two: the
-    gateway served names an operator could not select.
+    gateway served names an operator could not select. The chatgpt-oauth lane
+    emptied on 2026-12-12, so the live set here comes from the same synthetic
+    derivation the deployed-tables test uses.
     """
+    original = cpa_catalog_check.derive_lanes
+
+    def synthetic(
+        manifest_arg: dict[str, object], errors: list[str]
+    ) -> dict[str, list[str]]:
+        lanes = original(manifest_arg, errors)
+        lanes[cpa_catalog_check.CHOICE_LANE] = ["gpt-6-luna", "gpt-6.1-sol"]
+        return lanes
+
+    monkeypatch.setattr(cpa_catalog_check, "derive_lanes", synthetic)
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
-    derived = cpa_catalog_check.derive_lanes(manifest, [])
+    derived = synthetic(manifest, [])
     live = derived[cpa_catalog_check.CHOICE_LANE]
     assert len(live) >= 2, live
 
@@ -250,10 +281,14 @@ def test_context_overrides_must_match_live_manifest_windows(
                         "auto_compact_token_limit": 900000,
                     },
                     {
-                        "slug": "gpt-6.1-sol",
-                        "context_window": 272000,
-                        "max_context_window": 272000,
-                        "auto_compact_token_limit": 244800,
+                        # Still-live alias with a manifest pin (slot-1
+                        # gpt-6-astra pins 272000): gpt-6.1-sol lost its pin
+                        # with the 2026-12-12 lane removal and would take the
+                        # not-a-live-alias path instead of the mismatch one.
+                        "slug": "gpt-6-astra",
+                        "context_window": 999000,
+                        "max_context_window": 999000,
+                        "auto_compact_token_limit": 899100,
                     },
                 ],
             }
@@ -263,7 +298,7 @@ def test_context_overrides_must_match_live_manifest_windows(
     monkeypatch.setattr(cpa_catalog_check, "CONTEXT_OVERRIDES", overrides)
     errors = cpa_catalog_check.check()
     assert any("hy4free" in error for error in errors), errors
-    assert any("gpt-6.1-sol" in error and "500000" in error for error in errors), errors
+    assert any("gpt-6-astra" in error and "272000" in error for error in errors), errors
 
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
     manifest["oauth_settings"]["workbuddy-provider"] = [
@@ -383,21 +418,19 @@ def test_sync_repairs_drifted_derived_files_in_sandbox(
     apply_copy.write_text(
         cpa_catalog_check.DEPLOYED_LANE_TABLES[0]
         .read_text(encoding="utf-8")
-        .replace("gpt-6-luna", "drifted-model"),
+        .replace("glm-5.3-flash", "drifted-model"),
         encoding="utf-8",
     )
     doctor_copy = tmp_path / "cpa-guardrail-doctor.sh"
     doctor_copy.write_text(
         cpa_catalog_check.DEPLOYED_LANE_TABLES[1]
         .read_text(encoding="utf-8")
-        .replace("gpt-6-luna", "drifted-model"),
+        .replace("glm-5.3-flash", "drifted-model"),
         encoding="utf-8",
     )
     expectations_copy = tmp_path / "cpa_catalog_expectations.py"
     expectations_copy.write_text(
-        cpa_catalog_check.EXPECTATIONS.read_text(encoding="utf-8").replace(
-            "gpt-6-luna", "drifted-model"
-        ),
+        cpa_catalog_check.EXPECTATIONS.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
 
@@ -411,6 +444,11 @@ def test_sync_repairs_drifted_derived_files_in_sandbox(
 
     assert cpa_catalog_check.check() != []
     changed = cpa_catalog_check.sync()
-    assert len(changed) == 5
+    # The drift set covers admission, overrides and the two deployed tables.
+    # The expectations file used to be the fifth drifted member, but the
+    # sync-managed expectation blocks (OAUTH_ROUTE_ALIASES and the tombstone
+    # lists) all went empty with the 2026-12-12 chatgpt-oauth lane removal, so
+    # there is no sync-managed literal left to drift inside it.
+    assert len(changed) == 4
     assert cpa_catalog_check.check() == []
     assert cpa_catalog_check.sync() == []

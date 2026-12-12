@@ -569,13 +569,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--model",
         choices=(
-            "gpt-6-luna",
-            "gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "gpt-6.2-sol",
-            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6-astra",
+            "glm-5.3-flash",
         ),
-        default="gpt-6-luna",
+        default="glm-5.3-flash",
     )
     parser.add_argument("--timeout", type=float, default=240)
     parser.add_argument("--role", choices=("HOME", "OFFICE"), default="HOME")

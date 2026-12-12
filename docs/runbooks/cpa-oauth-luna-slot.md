@@ -4,7 +4,12 @@
 
 This runbook applies only to the BWG CPA deployment. It keeps the logical
 Luna slot while removing every locally stored Codex OAuth token from the VPS.
-The live names `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6.3-astra` (opened 2026-12-12 on user directive after the Codex upstream enabled it for the account and the v8.1.23 catalog registered it; `gpt-5.6-luna` served again from the
+The OAuth route carried `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, and `gpt-6.3-astra`
+(opened 2026-12-12 on user directive after the Codex upstream enabled it for the account and the v8.1.23 catalog
+registered it) until the user deleted the only ChatGPT OAuth account later the same day: `models` was emptied in
+the route manifest (all five names kept as tombstones in the exclusion lists, so a re-appearing alias fails the
+readiness catalog gate) and a re-added account re-opens names via the catalog-change checklist. Historical shape:
+`gpt-5.6-luna` served again from the
 2026-10-02 restoration until its final retirement on 2026-11-20, tombstone
 in `oauth_exclusions`) (terra adopted 2026-10-27; both 6.1 names
 retired 2026-11-13 when the ChatGPT-Codex upstream rejected them with

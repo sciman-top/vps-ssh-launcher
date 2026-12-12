@@ -369,21 +369,35 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
         )
         self.assertEqual(refused.call_args_list[-1].args[1]["model"], "glm-5.3-flash")
 
-        # One live alias stays out of the upstream catalog on purpose so the
-        # not_listed oauth=unverified path keeps being exercised. It used to be
-        # the literal "gpt-6.1-sol", retired 2026-11-13: the filter then matched
-        # nothing and the not_listed path silently stopped being covered.
-        unlisted_alias = OAUTH_ROUTE_ALIASES[-1]
-        matrix_targets = [
-            alias for alias in OAUTH_ROUTE_ALIASES if alias != unlisted_alias
-        ] + list(PROVIDER_MATRIX_TAIL)
-        full_catalog = {
-            "data": [
-                {"id": model}
-                for model in required_models
-                + [alias for alias in OAUTH_ROUTE_ALIASES if alias != unlisted_alias]
-            ]
-        }
+        # The optional_route_unavailable path needs a declared-but-absent
+        # OAuth alias to exercise. The chatgpt-oauth lane emptied 2026-12-12
+        # (account removal) and OAUTH_ROUTE_ALIASES went empty with it, so the
+        # OAuth matrix legs below are guarded: they were covered while the
+        # lane was populated and a re-attached account reintroduces them.
+        matrix_targets = list(PROVIDER_MATRIX_TAIL)
+        full_catalog = {"data": [{"id": model} for model in required_models]}
+        unlisted_alias = None
+        if OAUTH_ROUTE_ALIASES:
+            # One live alias stays out of the upstream catalog on purpose so
+            # the not_listed oauth=unverified path keeps being exercised. It
+            # used to be the literal "gpt-6.1-sol", retired 2026-11-13: the
+            # filter then matched nothing and the not_listed path silently
+            # stopped being covered.
+            unlisted_alias = OAUTH_ROUTE_ALIASES[-1]
+            matrix_targets = [
+                alias for alias in OAUTH_ROUTE_ALIASES if alias != unlisted_alias
+            ] + list(PROVIDER_MATRIX_TAIL)
+            full_catalog = {
+                "data": [
+                    {"id": model}
+                    for model in required_models
+                    + [
+                        alias
+                        for alias in OAUTH_ROUTE_ALIASES
+                        if alias != unlisted_alias
+                    ]
+                ]
+            }
         responses: list[object] = [full_catalog]
         responses.extend(
             cpa_test_generation_response({"model": model}) for model in matrix_targets
@@ -410,40 +424,42 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
             set(matrix_targets),
         )
 
-        closed_responses: list[object] = [full_catalog]
-        closed_responses.extend(
-            urllib.error.HTTPError("", 404, "", Message(), None)
-            if model == "gpt-6-luna"
-            else cpa_test_generation_response({"model": model})
-            for model in matrix_targets
-        )
-        closed_responses.extend(
-            cpa_test_generation_response({"model": "claude-haiku-5-5"})
-            for _ in range(2 * claude_in_matrix)
-        )
-        closed_request = mock.Mock(side_effect=closed_responses)
-        closed_lines: list[str] = []
-        with mock.patch.dict(os.environ, {"CPA_HEALTH_INCLUDE_OAUTH": "1"}):
+        if unlisted_alias is not None:
+            closed_responses: list[object] = [full_catalog]
+            closed_responses.extend(
+                urllib.error.HTTPError("", 404, "", Message(), None)
+                if model == unlisted_alias
+                else cpa_test_generation_response({"model": model})
+                for model in matrix_targets
+            )
+            closed_responses.extend(
+                cpa_test_generation_response({"model": "claude-haiku-5-5"})
+                for _ in range(2 * claude_in_matrix)
+            )
+            closed_request = mock.Mock(side_effect=closed_responses)
+            closed_lines: list[str] = []
+            with mock.patch.dict(os.environ, {"CPA_HEALTH_INCLUDE_OAUTH": "1"}):
+                self.assertEqual(
+                    check(
+                        {},
+                        "generation-all",
+                        closed_request,
+                        mock.Mock(),
+                        closed_lines.append,
+                    ),
+                    10,
+                )
             self.assertEqual(
-                check(
-                    {},
-                    "generation-all",
-                    closed_request,
-                    mock.Mock(),
-                    closed_lines.append,
-                ),
-                10,
+                closed_request.call_count,
+                1 + len(matrix_targets) + 2 * claude_in_matrix,
             )
-        self.assertEqual(
-            closed_request.call_count, 1 + len(matrix_targets) + 2 * claude_in_matrix
-        )
-        self.assertTrue(
-            any(
-                line.startswith("GENERATION model=gpt-6-luna status=404 ")
-                and "error_class=optional_route_unavailable" in line
-                for line in closed_lines
+            self.assertTrue(
+                any(
+                    line.startswith(f"GENERATION model={unlisted_alias} status=404 ")
+                    and "error_class=optional_route_unavailable" in line
+                    for line in closed_lines
+                )
             )
-        )
 
     def test_cpa_health_relay_soft_is_observability_only(self) -> None:
         import runpy

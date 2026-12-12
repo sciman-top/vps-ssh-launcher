@@ -780,7 +780,12 @@ def sync() -> list[Path]:
                 )
             else:
                 models = derived[lane]
-                if len(models) == 1 and len(lane) + len(models[0]) < 56:
+                if not models:
+                    # ruff collapses an empty list literal onto one line; emit
+                    # the same shape so sync output never flip-flops against
+                    # the formatter.
+                    lane_lines.append(f'    "{lane}": [],')
+                elif len(models) == 1 and len(lane) + len(models[0]) < 56:
                     lane_lines.append(f'    "{lane}": ["{models[0]}"],')
                 else:
                     lane_lines.append(f'    "{lane}": [')

@@ -58,7 +58,12 @@
           "name": "glm-5.3-flash",
           "alias": "glm-5.3-flash",
           "max-context-length": 1000000,
-          "thinking-levels": ["low", "medium", "high", "xhigh"]
+          "thinking-levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
         }
       ],
       "optional_models": []
@@ -84,28 +89,7 @@
       "shared_consumption": true,
       "workload_class": "subscription-oauth",
       "admission_lane": "chatgpt-oauth",
-      "models": [
-        {
-          "name": "gpt-6-luna",
-          "alias": "gpt-6-luna"
-        },
-        {
-          "name": "gpt-6.1-sol",
-          "alias": "gpt-6.1-sol"
-        },
-        {
-          "name": "gpt-6.1-terra",
-          "alias": "gpt-6.1-terra"
-        },
-        {
-          "name": "gpt-6.2-sol",
-          "alias": "gpt-6.2-sol"
-        },
-        {
-          "name": "gpt-6.3-astra",
-          "alias": "gpt-6.3-astra"
-        }
-      ]
+      "models": []
     },
     {
       "name": "antigravity-oauth",
@@ -119,29 +103,16 @@
     "note": "Thinking-level contract for OAuth channels whose client surface is the codex (Responses) protocol. The antigravity lane is served to Codex clients, whose built-in thinking capability for these models is the codex family default low/medium/high (sdk/cliproxy/service_models.go buildConfiguredModelInfo), while the same catalog publishes the gemini-4-*-xhigh slugs. Without a declaration an xhigh turn had no enforceable bound on the lane. The declaration stays out of oauth_settings on purpose: that mapping is projected verbatim into oauth.settings and must keep holding only what the gateway serves. The fork build v8.0.79+agy-effort clamps an unsupported level there instead of forwarding it to an upstream that silently substitutes another model (2026-11-17 flash-high -> flash-n). Only the anthropic (Claude) models of the lane consume it: the Gemini models are user-defined and keep their own handling.",
     "channels": {
       "antigravity": {
-        "thinking-levels": ["low", "medium", "high"]
+        "thinking-levels": [
+          "low",
+          "medium",
+          "high"
+        ]
       }
     }
   },
   "oauth_settings": {
-    "codex": [
-      {
-        "name": "gpt-6-luna",
-        "max-context-length": 272000
-      },
-      {
-        "name": "gpt-6.1-sol",
-        "max-context-length": 500000
-      },
-      {
-        "name": "gpt-6.1-terra",
-        "max-context-length": 272000
-      },
-      {
-        "name": "gpt-6.2-sol",
-        "max-context-length": 500000
-      }
-    ],
+    "codex": [],
     "antigravity": [],
     "workbuddy-provider": [
       {
@@ -215,8 +186,19 @@
     "claude-sonnet-5-5-high",
     "gpt-oss-120b-medium",
     "gemini-4-carbon-high",
-    "gemini-4-hydrogen-xhigh"
-  , "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash-thinking", "gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-sonar", "gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh", "tab_flash_lite_preview", "tab_jump_flash_lite_preview"],
+    "gemini-4-hydrogen-xhigh",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash-thinking",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-sonar",
+    "gemini-4-hydrogen-tiered-high",
+    "gemini-4-hydrogen-tiered-xhigh",
+    "tab_flash_lite_preview",
+    "tab_jump_flash_lite_preview"
+  ],
   "antigravity_upstream_static_models": [
     "claude-opus-4-6-thinking",
     "claude-opus-5-5-high",

@@ -25,9 +25,9 @@ doctor 门禁、guardrails 入口与应急开关。README 只保留定位与边�
 真实 manifest；仅从唯一启用的 key 读取凭据，不通过命令行传 key。
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --manifest $manifestPath --port 10909 --model gpt-6-luna
-# 上一请求结束后，才单次验收 Sol
-.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --manifest $manifestPath --port 10909 --model gpt-6.1-sol
+.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --manifest $manifestPath --port 10909 --model gpt-6.2-astra
+# 上一请求结束后，才单次验收基线
+.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --manifest $manifestPath --port 10909 --model glm-5.3-flash
 ```
 
 当前机器选择的是 Cockpit `public_gateway` 车道，两个本地侧车端口均不运行。
@@ -35,9 +35,9 @@ doctor 门禁、guardrails 入口与应急开关。README 只保留定位与边�
 现有的 `base_url` 与 token（只从 `config.toml` 内存读取，不打印）：
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --model gpt-6-luna
+.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --model gpt-6.2-astra
 # 上一条结束且结果为 PASS 后，才单发：
-.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --model gpt-6.1-sol
+.\.venv\Scripts\python.exe scripts/cpa_stream_acceptance.py --model glm-5.3-flash
 ```
 
 公网模式只接受 HTTPS；sidecar 模式必须同时提供 `--manifest` 与 `--port`，
@@ -645,9 +645,11 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
 [cpa-catalog-change-checklist.md](cpa-catalog-change-checklist.md) 执行
 （真源 manifest、同步点、commit→apply→doctor 顺序与已知坑）。
 
-- 现役五条 lane 分别是 `chatgpt-oauth`（`gpt-6-luna` /
-  `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`（2026-12-12 用户指令开放，同时钉入 `codex_api_key_exclusions` 防 API-key 车道抢注）；`gpt-5.6-luna` 于 2026-11-20 退役保留排除项，
-  `gpt-6.1-terra` 于 2026-11-26 退役后于 2026-12-07 重新开放并移出 `oauth_exclusions`）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
+- 现役五条 lane 分别是 `chatgpt-oauth`（`models` 已于 2026-12-12 随用户删除唯一
+  ChatGPT OAuth 账号清空；`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` /
+  `gpt-6.2-sol` / `gpt-6.3-astra` 全部转入排除清单墓碑，重挂账号按
+  [cpa-catalog-change-checklist.md](cpa-catalog-change-checklist.md) 重开；
+  当日早间曾按用户指令开名 `gpt-6.3-astra`）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
   `antigravity-oauth`（`gemini-3.8-flash-high` / `gemini-4-hydrogen-xhigh` /
   `gemini-4-argon-high` / `gemini-4-neon-xhigh` / `claude-opus-5-5-high` /
   `claude-sonnet-5-5-high`，2026-11-16..19 扩池）、CN `workbuddy-oauth`

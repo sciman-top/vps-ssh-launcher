@@ -387,7 +387,7 @@ def ready():
     for _ in range(40):
         try:
             status, body = api()
-            if status == 200 and "gpt-6-luna" in body:
+            if status == 200 and "gpt-6.2-astra" in body:
                 return
         except OSError:
             pass
@@ -418,7 +418,9 @@ def assert_catalog_contract():
     # gpt-6-sol retired 2026-09-30: a tombstoned name must fail closed like
     # any other unknown ID instead of silently rejoining the catalog.
     assert readiness_for(required | {"gpt-6-sol"}) == 20
-    assert readiness_for(required | {"gpt-6-luna"}) == 0
+    # gpt-6.2-astra is live on the slot-1 channel (the chatgpt-oauth lane
+    # emptied 2026-12-12, so the old gpt-6-luna row became an unknown ID).
+    assert readiness_for(required | {"gpt-6.2-astra"}) == 0
     assert readiness_for(required | {"codex/gpt-6-sol"}) == 20
 
 
@@ -571,13 +573,12 @@ def main():
             {
                 "api-key": "fixture-upstream",
                 "base-url": "http://127.0.0.1:18318/v1",
-                "models": [
-                    {"name": "gpt-6-luna", "alias": "gpt-6-luna"},
-                    {"name": "gpt-6.1-sol", "alias": "gpt-6.1-sol"},
-                ],
+                # The chatgpt-oauth lane emptied 2026-12-12 (account removal)
+                # and the manifest's codex_api_key_routes list is empty with
+                # it, so this group serves nothing: any model declared here
+                # would read as an unknown catalog ID.
+                "models": [],
             },
-            # The muse codex lane retired with the opencode.ai channel; a
-            # second entry here would read as an unknown catalog ID.
         ],
         # The claude-oauth lane retired 2026-10-20 (account suspended); a
         # fixture lane declaring claude models would read as an unknown
@@ -639,7 +640,7 @@ def main():
         if os.environ.get("CPA_ACCEPTANCE_UPDATE_ONLY") == "1":
             run_update_rehearsal(ROOT)
         else:
-            body = {"model": "gpt-6-luna", "input": "Reply OK", "stream": True}
+            body = {"model": "gpt-6.2-astra", "input": "Reply OK", "stream": True}
             STATE["mode"] = "overload"
             before = STATE["calls"]
             status, text = api("responses", body)

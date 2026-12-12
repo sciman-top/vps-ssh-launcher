@@ -1093,6 +1093,26 @@ def config() -> dict[str, Any]:
             ]
     for model in historical:
         loaded["model_lanes"][model] = "antigravity-oauth"
+    # The five gpt models retired from the chatgpt-oauth lane on 2026-12-12
+    # (user deleted the only ChatGPT OAuth account; the route manifest models
+    # list was emptied and the names tombstoned in the exclusion lists). The
+    # admission mechanics below -- model scoping, quota families, envelope
+    # scopes, latching -- still exercise those names, so the synthetic config
+    # pins the historical model set here, decoupled from the production
+    # catalog exactly like the antigravity pin above. model_lanes is the
+    # runtime model-to-lane resolver, so both faces must be pinned.
+    chatgpt_historical = [
+        "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ]
+    for lane in loaded["lanes"]:
+        if lane.get("name") == "chatgpt-oauth":
+            lane["models"] = list(chatgpt_historical)
+    for model in chatgpt_historical:
+        loaded["model_lanes"][model] = "chatgpt-oauth"
     return loaded
 
 
@@ -1167,6 +1187,22 @@ def claude_lane_config() -> dict[str, Any]:
     for route in synthetic_manifest["oauth_routes"]:
         if route.get("name") == "antigravity-oauth":
             route["models"] = [{"name": n, "alias": n} for n in antigravity_models]
+    # The five gpt models retired 2026-12-12 (see config()): the chatgpt-lane
+    # parametrizations still exercise those names, so pin them onto the
+    # synthetic config AND its manifest the same way.
+    chatgpt_historical = [
+        "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ]
+    for lane in synthetic["lanes"]:
+        if lane.get("name") == "chatgpt-oauth":
+            lane["models"] = list(chatgpt_historical)
+    for route in synthetic_manifest["oauth_routes"]:
+        if route.get("name") == "chatgpt-plus-oauth":
+            route["models"] = [{"name": n, "alias": n} for n in chatgpt_historical]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         config_path = root / "cpa-admission.json"
@@ -1191,15 +1227,28 @@ def test_config_rejects_admission_model_route_drift(tmp_path: Path, drift: str) 
         )
     )
     manifest = json.loads(ROUTE_MANIFEST_PATH.read_text(encoding="utf-8"))
-    chatgpt = raw_config["lanes"][0]["models"]
-    zhipu = raw_config["lanes"][1]["models"]
+    # The chatgpt-oauth lane emptied in the manifest on 2026-12-12 (user
+    # deleted the only ChatGPT OAuth account), so the manifest-side drift is
+    # produced by ADDING a historical name to the empty lane while the
+    # admission config stays behind, instead of removing from a populated one.
+    chatgpt = next(
+        item for item in raw_config["lanes"] if item["name"] == "chatgpt-oauth"
+    )
+    zhipu = next(
+        item for item in raw_config["lanes"] if item["name"] == "zhipu-coding-plan"
+    )
+    chatgpt_route = next(
+        route
+        for route in manifest["oauth_routes"]
+        if route.get("admission_lane") == "chatgpt-oauth"
+    )
     if drift == "missing-model":
-        chatgpt.remove("gpt-6-luna")
+        chatgpt_route["models"].append({"name": "gpt-6-luna", "alias": "gpt-6-luna"})
     elif drift == "extra-model":
-        chatgpt.append("unregistered-model")
+        chatgpt["models"].append("unregistered-model")
     else:
-        chatgpt.remove("gpt-6-luna")
-        zhipu.append("gpt-6-luna")
+        chatgpt_route["models"].append({"name": "gpt-6-luna", "alias": "gpt-6-luna"})
+        zhipu["models"].append("gpt-6-luna")
 
     config_path = tmp_path / "cpa-admission.json"
     manifest_path = tmp_path / "cpa_provider_routes.json"

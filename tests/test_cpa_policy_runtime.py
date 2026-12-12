@@ -716,9 +716,12 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 )
             )
         duplicate_route_manifest = json.loads(json.dumps(route_manifest))
-        duplicate_route_manifest["oauth_routes"][0]["models"][0]["alias"] = (
-            "gpt-6.2-astra"
-        )
+        # The chatgpt-oauth lane emptied 2026-12-12 (account removal), so the
+        # duplicate-alias mutation injects the historical name with a colliding
+        # alias instead of mutating a route model that no longer exists.
+        duplicate_route_manifest["oauth_routes"][0]["models"] = [
+            {"name": "gpt-6-luna", "alias": "gpt-6.2-astra"}
+        ]
         self.assertTrue(
             any(
                 "assigned to multiple routes" in issue
@@ -773,6 +776,13 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             "gpt-5.7*",
             "gpt-6*",
         ]
+        # The chatgpt-oauth lane emptied 2026-12-12 (account removal), so the
+        # wildcard-block leg pins a configured alias through
+        # validate_config.__globals__ (runpy.run_path returns a snapshot copy)
+        # — without it there is no live OAuth route for "gpt-6*" to block.
+        policy["validate_config"].__globals__["EXPECTED_OAUTH_ROUTE_ALIASES"] = (
+            frozenset({"gpt-6-luna"})
+        )
         issues = policy["validate_config"](config)
         self.assertTrue(any("configured OAuth routes" in issue for issue in issues))
         config["oauth"]["excluded-models"]["codex"] = [
@@ -922,15 +932,19 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             for model in route_manifest["providers"][0]["models"]
             if model["name"] == "gpt-6.2-astra"
         )
-        config["oauth"]["settings"]["codex"][0]["max-context-length"] = 300000
+        # The chatgpt-oauth lane emptied 2026-12-12, so oauth.settings.codex is
+        # empty; the window-drift leg targets the still-served workbuddy entry.
+        config["oauth"]["settings"]["workbuddy-provider"][0]["max-context-length"] = (
+            300000
+        )
         self.assertTrue(
             any(
-                "oauth.settings.codex context-window drift" in issue
+                "oauth.settings.workbuddy-provider context-window drift" in issue
                 for issue in policy["validate_config"](config)
             )
         )
-        config["oauth"]["settings"]["codex"] = json.loads(
-            json.dumps(route_manifest["oauth_settings"]["codex"])
+        config["oauth"]["settings"]["workbuddy-provider"] = json.loads(
+            json.dumps(route_manifest["oauth_settings"]["workbuddy-provider"])
         )
         self.assertEqual(
             config["oauth"]["model-alias"]["workbuddy-provider"],
@@ -1491,7 +1505,10 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             str(Path(__file__).parents[1] / "scripts/remote/cpa_policy.py")
         )
         manifest = json.loads(json.dumps(policy["ROUTE_MANIFEST"]))
-        manifest["oauth_settings"]["codex"][0]["max-context-length"] = 0
+        # The chatgpt-oauth lane emptied 2026-12-12, so oauth_settings.codex is
+        # empty too; the bad-window mutation targets the still-served
+        # workbuddy entry instead.
+        manifest["oauth_settings"]["workbuddy-provider"][0]["max-context-length"] = 0
         issues = policy["_route_manifest_issues"](manifest)
         self.assertTrue(
             any(
@@ -1727,7 +1744,14 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
                 )
                 marker["provider"] = "antigravity"
                 ag_marker.write_text(json.dumps(marker), encoding="utf-8")
-            # One account's stop must not authorize blocking its sibling.
+            # One account's stop must not authorize blocking its sibling. The
+            # chatgpt-oauth lane emptied 2026-12-12 (account removal), so the
+            # historical alias is pinned through validate_config.__globals__
+            # (runpy.run_path returns a snapshot copy) the same way the
+            # admission fixtures pin it.
+            policy["validate_config"].__globals__["EXPECTED_OAUTH_ROUTE_ALIASES"] = (
+                frozenset({"gpt-6-luna"})
+            )
             config["oauth"]["excluded-models"]["codex"].append("gpt-6-luna")
             self.assertTrue(
                 any("configured OAuth" in issue for issue in validate(config))
@@ -1856,6 +1880,20 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         self.assertEqual(
             oauth_aliases,
             sorted(OAUTH_ROUTE_ALIASES),
+        )
+        # The chatgpt-oauth lane emptied 2026-12-12 (account removal); the
+        # quarantine-marker mechanics still need a configured route to guard,
+        # so the historical alias set is pinned into the policy module the
+        # same way the admission fixtures pin it. runpy.run_path returns a
+        # snapshot copy of the module globals, so the pin must go through
+        # validate_config.__globals__ to be visible at call time; neither
+        # alias sits in the fixture's base codex exclusions, so the
+        # pristine-config assertion below still holds.
+        policy["validate_config"].__globals__["EXPECTED_OAUTH_ROUTE_ALIASES"] = (
+            frozenset({"gpt-6-luna", "gpt-6.1-sol"})
+        )
+        oauth_aliases = sorted(
+            policy["validate_config"].__globals__["EXPECTED_OAUTH_ROUTE_ALIASES"]
         )
 
         def write_marker(payload: object) -> None:

@@ -213,7 +213,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                                 "--port",
                                 "10909",
                                 "--model",
-                                "gpt-6-luna",
+                                "gpt-6.2-astra",
                             ]
                         )
                     self.assertEqual(code, 1)
@@ -229,7 +229,7 @@ class StreamAcceptanceTests(unittest.TestCase):
             manifest = Path(directory) / "manifest.json"
             manifest.write_text('{"apiKeys":[]}', encoding="utf-8")
             with mock.patch("http.client.HTTPConnection") as connection:
-                result = probe(manifest, "gpt-6-luna", 14185, 240)
+                result = probe(manifest, "gpt-6.2-astra", 14185, 240)
             connection.assert_not_called()
             self.assertEqual(result["result"], "FAIL")
             failures = cast("list[str]", result["failures"])
@@ -279,7 +279,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                         "--codex-config",
                         str(config),
                         "--model",
-                        "gpt-6-luna",
+                        "gpt-6.2-astra",
                     ]
                 )
             self.assertEqual(code, 0)
@@ -316,7 +316,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                         "--manifest",
                         str(manifest),
                         "--model",
-                        "gpt-6-luna",
+                        "gpt-6.2-astra",
                         "--codex-config",
                         str(config),
                     ]
@@ -324,7 +324,7 @@ class StreamAcceptanceTests(unittest.TestCase):
             with mock.patch("http.client.HTTPSConnection") as connection:
                 result = probe(
                     None,
-                    "gpt-6-luna",
+                    "gpt-6.2-astra",
                     None,
                     2,
                     codex_config=config,
@@ -340,7 +340,7 @@ class StreamAcceptanceTests(unittest.TestCase):
 
         root = Path(__file__).parents[1]
         guide = (root / "docs/runbooks/cpa-gateway.md").read_text(encoding="utf-8")
-        assert "--manifest $manifestPath --port 10909 --model gpt-6-luna" in guide
+        assert "--manifest $manifestPath --port 10909 --model gpt-6.2-astra" in guide
         assert "sidecar 模式必须同时提供 `--manifest` 与 `--port`" in guide
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "manifest.json"
@@ -365,7 +365,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                             "--port",
                             "10909",
                             "--model",
-                            "gpt-6-luna",
+                            "gpt-6.2-astra",
                         ]
                     )
                     == 1
@@ -376,7 +376,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                             "--manifest",
                             str(manifest),
                             "--model",
-                            "gpt-6-luna",
+                            "gpt-6.2-astra",
                         ]
                     )
 
@@ -404,7 +404,7 @@ class StreamAcceptanceTests(unittest.TestCase):
                     ) as connection:
                         result = probe(
                             None,
-                            "gpt-6-luna",
+                            "gpt-6.2-astra",
                             None,
                             2,
                             codex_config=config,

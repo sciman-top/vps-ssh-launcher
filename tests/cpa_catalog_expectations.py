@@ -25,13 +25,7 @@ literals.
 # on user directive on 2026-12-07.
 # Catalog retirement now requires an explicit user directive
 # (docs/runbooks/cpa-catalog-change-checklist.md 前置铁律).
-OAUTH_ROUTE_ALIASES = [
-    "gpt-6-luna",
-    "gpt-6.1-sol",
-    "gpt-6.1-terra",
-    "gpt-6.2-sol",
-    "gpt-6.3-astra",
-]
+OAUTH_ROUTE_ALIASES: list[str] = []
 
 # Antigravity (Google AI Pro) OAuth lane aliases in route-manifest order.
 # Declared 2026-10-14 and initially restricted to gemini-3.8-flash-high;

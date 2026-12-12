@@ -1926,6 +1926,9 @@ antigravity_provider_after["sensitive-words"] = []
 # ban-response posture explicit in the file cpa_policy.py pins and the doctor
 # reads, instead of depending on a CPA default that a later version could move.
 antigravity_provider_after["tos-pause-window"] = "2h"
+# Stop background OAuth /token refreshes for credentials already suspended with
+# 403 TOS_VIOLATION so they do not keep contacting oauth2.googleapis.com.
+antigravity_provider_after["skip-refresh-on-tos-violation"] = True
 # Fork overlay daily-cap (deployed 2026-11-22): bound per-credential UTC daily
 # attempts so heavy days spread across the pool instead of concentrating on one
 # account. Pinned in cpa_policy.py so -Apply preserves it and doctor catches drift.
@@ -2915,7 +2918,7 @@ print(
     "CONFIG_POLICY_READY "
     f"request_retry={config_after['routing']['retry']['request-retry']}"
 )
-print("CODEX_OAUTH_ROUTES_READY gpt-6-luna/gpt-6.1-sol/gpt-6.1-terra/gpt-6.2-sol/gpt-6.3-astra=allowed gpt-5.6-luna=retired gpt-6-astra=excluded retired=gpt-6.1-sol-input")
+print("CODEX_OAUTH_ROUTES_READY routes=empty-2026-12-12-account-removal gpt-5.6-luna=retired gpt-6-astra=excluded retired=gpt-6.1-sol-input")
 print(
     "CODEX_OAUTH_ALIASES_READY "
     + "/".join(
@@ -3151,11 +3154,6 @@ if config.get("retry_after_max_seconds") != 86400:
     raise SystemExit(1)
 expected = {
     "chatgpt-oauth": [
-        "gpt-6-luna",
-        "gpt-6.1-sol",
-        "gpt-6.1-terra",
-        "gpt-6.2-sol",
-        "gpt-6.3-astra",
     ],
     "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [
