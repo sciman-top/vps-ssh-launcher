@@ -579,6 +579,7 @@ expected = {
         "gpt-6.1-sol",
         "gpt-6.1-terra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     ],
     "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [

@@ -646,7 +646,7 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
 （真源 manifest、同步点、commit→apply→doctor 顺序与已知坑）。
 
 - 现役五条 lane 分别是 `chatgpt-oauth`（`gpt-6-luna` /
-  `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol`；`gpt-5.6-luna` 于 2026-11-20 退役保留排除项，
+  `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`（2026-12-12 用户指令开放，同时钉入 `codex_api_key_exclusions` 防 API-key 车道抢注）；`gpt-5.6-luna` 于 2026-11-20 退役保留排除项，
   `gpt-6.1-terra` 于 2026-11-26 退役后于 2026-12-07 重新开放并移出 `oauth_exclusions`）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
   `antigravity-oauth`（`gemini-3.8-flash-high` / `gemini-4-hydrogen-xhigh` /
   `gemini-4-argon-high` / `gemini-4-neon-xhigh` / `claude-opus-5-5-high` /

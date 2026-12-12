@@ -30,6 +30,7 @@ OAUTH_ROUTE_ALIASES = [
     "gpt-6.1-sol",
     "gpt-6.1-terra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
 ]
 
 # Antigravity (Google AI Pro) OAuth lane aliases in route-manifest order.

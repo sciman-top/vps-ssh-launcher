@@ -100,6 +100,10 @@
         {
           "name": "gpt-6.2-sol",
           "alias": "gpt-6.2-sol"
+        },
+        {
+          "name": "gpt-6.3-astra",
+          "alias": "gpt-6.3-astra"
         }
       ]
     },
@@ -265,6 +269,7 @@
     "gpt-6-luna",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gemini-4-argon-high",
     "codex-auto-review",
     "gpt-5.4-mini",

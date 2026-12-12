@@ -573,6 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "gpt-6.1-sol",
             "gpt-6.1-terra",
             "gpt-6.2-sol",
+            "gpt-6.3-astra",
         ),
         default="gpt-6-luna",
     )
