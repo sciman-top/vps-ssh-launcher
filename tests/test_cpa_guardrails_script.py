@@ -1790,6 +1790,16 @@ docker() {{
                 ]
                 expected.setdefault("oauth", {}).setdefault("providers", {}).setdefault(
                     "antigravity", {}
+                )["skip-refresh-on-tos-violation"] = policy["EXPECTED_CONFIG_PATHS"][
+                    (
+                        "oauth",
+                        "providers",
+                        "antigravity",
+                        "skip-refresh-on-tos-violation",
+                    )
+                ]
+                expected.setdefault("oauth", {}).setdefault("providers", {}).setdefault(
+                    "antigravity", {}
                 )["per-credential-daily-cap"] = policy["EXPECTED_CONFIG_PATHS"][
                     ("oauth", "providers", "antigravity", "per-credential-daily-cap")
                 ]

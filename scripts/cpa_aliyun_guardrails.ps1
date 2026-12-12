@@ -72,7 +72,7 @@ echo "==aliyun-cpa-observe=="
 date -u +%Y-%m-%dT%H:%M:%SZ
 
 echo "==services=="
-for svc in cpa-admission-cn.service zcode-start-plan.service fail2ban.service frps.service; do
+for svc in cpa-admission-cn.service fail2ban.service frps.service; do
   echo "${svc}=$(systemctl is-active "$svc" 2>/dev/null || echo inactive)"
 done
 docker ps --filter name=cli-proxy-api-cn --format 'container={{.Names}} status={{.Status}}'

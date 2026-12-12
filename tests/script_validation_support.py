@@ -378,6 +378,7 @@ class ScriptValidationMixin:
                         "antigravity": {
                             "antigravity-credits": False,
                             "tos-pause-window": "2h",
+                            "skip-refresh-on-tos-violation": True,
                             "per-credential-daily-cap": 150,
                             "connection-pool": {
                                 "enabled": True,

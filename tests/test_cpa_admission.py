@@ -4800,7 +4800,7 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
     assert stats == {
         "promoted_bundles": 1,
         "stripped_skills_parts": 2,
-        "deduped_parts": 8,
+        "deduped_parts": 7,
     }
     parsed = json.loads(cleaned)
     inp = parsed["input"]
@@ -4815,14 +4815,19 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
     )
     assert inp[2]["role"] == "user"
     assert inp[2]["content"][0]["text"] == "early user prompt 1"
-    # Only the latest time context and the single deduplicated multi_agent/tools block survive.
+    # Monotonic forward deduplication preserves earlier distinct time contexts (t1 before t2)
+    # in place so historical prefix positions never shift and prompt caches stay intact.
     mid_devs = [item for item in inp[2:] if item.get("role") == "developer"]
-    assert len(mid_devs) == 2
+    assert len(mid_devs) == 3
     assert (
         mid_devs[0]["content"][0]["text"]
+        == "<codex_apps_client_time_context>t1</codex_apps_client_time_context>"
+    )
+    assert (
+        mid_devs[1]["content"][0]["text"]
         == "<codex_apps_client_time_context>t2</codex_apps_client_time_context>"
     )
-    assert [p["text"] for p in mid_devs[1]["content"]] == [
+    assert [p["text"] for p in mid_devs[2]["content"]] == [
         "<multi_agent_role>role-1</multi_agent_role>",
         "<multi_agent_mode>mode-1</multi_agent_mode>",
         "<tools>deferred-tools</tools>",
@@ -5894,6 +5899,9 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
         "x-claude-code-session-id": "sess-1",
         "x-stainless-lang": "js",
         "x-zcode-session": "z-1",
+        "x-opencode-session-id": "oc-1",
+        "x-trae-trace": "tr-1",
+        "x-workbuddy-client": "wb-1",
         "Accept-Encoding": "gzip, zstd",
         "Content-Type": "application/json",
     }
@@ -5908,13 +5916,23 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
     # headers while keeping protocol headers (anthropic-version).
     filtered_wb = filter_headers(foreign_raw, "workbuddy-oauth")
     assert filtered_wb["anthropic-version"] == "2023-06-01"
+    assert filtered_wb["x-workbuddy-client"] == "wb-1"
     assert "User-Agent" not in filtered_wb
     assert "Originator" not in filtered_wb
     assert "anthropic-beta" not in filtered_wb
     assert "x-claude-code-session-id" not in filtered_wb
     assert "x-stainless-lang" not in filtered_wb
     assert "x-zcode-session" not in filtered_wb
+    assert "x-opencode-session-id" not in filtered_wb
+    assert "x-trae-trace" not in filtered_wb
     assert "Accept-Encoding" not in filtered_wb
+
+    wb_native = {
+        "User-Agent": "WorkBuddy/1.0",
+        "Originator": "codebuddy",
+        "x-workbuddy-client": "wb-1",
+    }
+    assert filter_headers(wb_native, "workbuddy-oauth") == wb_native
 
     # Native Antigravity headers survive on antigravity-oauth while foreign
     # client headers are stripped.
@@ -5932,6 +5950,9 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
     assert "x-claude-code-session-id" not in filtered_ag
     assert "x-stainless-lang" not in filtered_ag
     assert "x-zcode-session" not in filtered_ag
+    assert "x-opencode-session-id" not in filtered_ag
+    assert "x-trae-trace" not in filtered_ag
+    assert "x-workbuddy-client" not in filtered_ag
     assert "x-codex-window-id" not in filtered_ag
 
     # Native Claude lane preserves all Claude / Anthropic headers (except Accept-Encoding).

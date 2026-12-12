@@ -69,13 +69,28 @@ _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
     "anthropic-",
     "x-anthropic-",
     "x-claude-",
+    "x-codebuddy-",
+    "x-opencode-",
     "x-stainless-",
+    "x-trae-",
+    "x-workbuddy-",
     "x-zcode-",
 )
 _NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES = (
     "x-anthropic-",
     "x-claude-",
     "x-stainless-",
+)
+_NON_WORKBUDDY_AGENT_PREFIXES = (
+    "x-codebuddy-",
+    "x-opencode-",
+    "x-trae-",
+    "x-workbuddy-",
+)
+_WORKBUDDY_STRIPPED_AGENT_PREFIXES = (
+    "x-opencode-",
+    "x-trae-",
+    "x-zcode-",
 )
 _NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version"})
 _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS = frozenset(
@@ -96,6 +111,9 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "antigravity",
     "zcode",
     "opencode",
+    "trae",
+    "workbuddy",
+    "codebuddy",
     "curl/",
     "python-httpx",
     "undici",
@@ -112,6 +130,11 @@ def _is_official_antigravity_header_value(value: str) -> bool:
 
 def _is_official_zcode_header_value(value: str) -> bool:
     return "zcode" in value.lower()
+
+
+def _is_official_workbuddy_header_value(value: str) -> bool:
+    lowered = value.lower()
+    return "workbuddy" in lowered or "codebuddy" in lowered
 
 
 def _is_foreign_agent_header_value(value: str) -> bool:
@@ -174,6 +197,7 @@ def filter_upstream_request_headers(
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_WORKBUDDY_AGENT_PREFIXES)
                 or lower.startswith("x-zcode-")
             ):
                 continue
@@ -188,13 +212,14 @@ def filter_upstream_request_headers(
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
-                or lower.startswith("x-zcode-")
+                or lower.startswith(_WORKBUDDY_STRIPPED_AGENT_PREFIXES)
             ):
                 continue
-            if lower in {
-                "user-agent",
-                "originator",
-            } and _is_foreign_agent_header_value(value):
+            if (
+                lower in {"user-agent", "originator"}
+                and not _is_official_workbuddy_header_value(value)
+                and _is_foreign_agent_header_value(value)
+            ):
                 continue
         elif lane_name == "zcode-start-plan":
             if (
@@ -202,6 +227,7 @@ def filter_upstream_request_headers(
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_WORKBUDDY_AGENT_PREFIXES)
             ):
                 continue
             if (
@@ -3529,136 +3555,68 @@ def normalize_antigravity_developer_context(
     deduped_parts = 0
     kept_tail: list[Any] = []
 
-    if lane_name == "chatgpt-oauth":
-        # OpenAI Responses API caches by strict leading prefix and natively
-        # supports mid-conversation `role="developer"` items. Backward
-        # deduplication (dropping an earlier turn's block when a later turn
-        # appends a new one) mutates historical `input` positions on every new
-        # user turn and collapses `usage_cached` back to the ~3.7K system
-        # prefix, forcing a >100K uncached token prefill on long threads.
-        # Use monotonic forward content deduplication on `chatgpt-oauth`:
-        # strip blocks equal to the latest effective value for that tag,
-        # preserving every state transition in place, including A -> B -> A.
-        # Historical membership alone cannot establish a redundant update.
-        seen_tag_texts: dict[str, set[str]] = {
-            tag: set(texts) for tag, texts in prefix_tag_texts.items()
-        }
-        for item in items[first_conv_index:]:
-            if not (
-                isinstance(item, dict)
-                and item.get("role") == "developer"
-                and item.get("type") in (None, "message")
-            ):
-                kept_tail.append(item)
+    # Monotonic forward content deduplication across all lanes: strip blocks
+    # equal to the latest effective value for that tag while preserving every
+    # state transition in place (including A -> B -> A and time-context ticks)
+    # so historical prefix positions never shift and KV/prompt caches stay intact.
+    seen_tag_texts: dict[str, set[str]] = {
+        tag: set(texts) for tag, texts in prefix_tag_texts.items()
+    }
+    for item in items[first_conv_index:]:
+        if not (
+            isinstance(item, dict)
+            and item.get("role") == "developer"
+            and item.get("type") in (None, "message")
+        ):
+            kept_tail.append(item)
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
+                stripped_skills_parts += 1
                 continue
-            content = item.get("content")
-            if isinstance(content, str):
-                if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
-                    stripped_skills_parts += 1
+            tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+            if tag is not None:
+                norm = content.strip()
+                if norm in seen_tag_texts.get(tag, ()):
+                    deduped_parts += 1
                     continue
-                tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
+                seen_tag_texts[tag] = {norm}
+            kept_tail.append(item)
+            continue
+        if not isinstance(content, list):
+            kept_tail.append(item)
+            continue
+
+        kept_parts: list[Any] = []
+        item_changed = False
+        for part in content:
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "input_text"
+                and isinstance(part.get("text"), str)
+            ):
+                text = part["text"]
+                if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
+                    stripped_skills_parts += 1
+                    item_changed = True
+                    continue
+                tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
                 if tag is not None:
-                    norm = content.strip()
+                    norm = text.strip()
                     if norm in seen_tag_texts.get(tag, ()):
                         deduped_parts += 1
+                        item_changed = True
                         continue
                     seen_tag_texts[tag] = {norm}
-                kept_tail.append(item)
-                continue
-            if not isinstance(content, list):
-                kept_tail.append(item)
-                continue
+            kept_parts.append(part)
 
-            kept_parts: list[Any] = []
-            item_changed = False
-            for part in content:
-                if (
-                    isinstance(part, dict)
-                    and part.get("type") == "input_text"
-                    and isinstance(part.get("text"), str)
-                ):
-                    text = part["text"]
-                    if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
-                        stripped_skills_parts += 1
-                        item_changed = True
-                        continue
-                    tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
-                    if tag is not None:
-                        norm = text.strip()
-                        if norm in seen_tag_texts.get(tag, ()):
-                            deduped_parts += 1
-                            item_changed = True
-                            continue
-                        seen_tag_texts[tag] = {norm}
-                kept_parts.append(part)
-
-            if not kept_parts:
-                continue
-            if item_changed:
-                item = dict(item)
-                item["content"] = kept_parts
-            kept_tail.append(item)
-    else:
-        seen_tags: set[str] = set()
-        kept_tail_rev: list[Any] = []
-        for item in reversed(items[first_conv_index:]):
-            if not (
-                isinstance(item, dict)
-                and item.get("role") == "developer"
-                and item.get("type") in (None, "message")
-            ):
-                kept_tail_rev.append(item)
-                continue
-            content = item.get("content")
-            if isinstance(content, str):
-                if _wrapped_xml_tag(content, ("skills_instructions",)) is not None:
-                    stripped_skills_parts += 1
-                    continue
-                tag = _wrapped_xml_tag(content, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
-                if tag is not None:
-                    norm = content.strip()
-                    if tag in seen_tags or norm in prefix_tag_texts.get(tag, ()):
-                        deduped_parts += 1
-                        seen_tags.add(tag)
-                        continue
-                    seen_tags.add(tag)
-                kept_tail_rev.append(item)
-                continue
-            if not isinstance(content, list):
-                kept_tail_rev.append(item)
-                continue
-
-            kept_parts_rev: list[Any] = []
-            item_changed = False
-            for part in reversed(content):
-                if (
-                    isinstance(part, dict)
-                    and part.get("type") == "input_text"
-                    and isinstance(part.get("text"), str)
-                ):
-                    text = part["text"]
-                    if _wrapped_xml_tag(text, ("skills_instructions",)) is not None:
-                        stripped_skills_parts += 1
-                        item_changed = True
-                        continue
-                    tag = _wrapped_xml_tag(text, _ANTIGRAVITY_DEDUP_DEVELOPER_PART_TAGS)
-                    if tag is not None:
-                        norm = text.strip()
-                        if tag in seen_tags or norm in prefix_tag_texts.get(tag, ()):
-                            deduped_parts += 1
-                            seen_tags.add(tag)
-                            item_changed = True
-                            continue
-                        seen_tags.add(tag)
-                kept_parts_rev.append(part)
-
-            if not kept_parts_rev:
-                continue
-            if item_changed:
-                item = dict(item)
-                item["content"] = list(reversed(kept_parts_rev))
-            kept_tail_rev.append(item)
-        kept_tail = list(reversed(kept_tail_rev))
+        if not kept_parts:
+            continue
+        if item_changed:
+            item = dict(item)
+            item["content"] = kept_parts
+        kept_tail.append(item)
 
     stats: dict[str, int] = {}
     if promoted_bundles:

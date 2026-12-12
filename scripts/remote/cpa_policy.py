@@ -119,6 +119,10 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # Deliberately not zero: see the runbook's early-release procedure, which
     # flips the value in place under incident control instead of editing it.
     ("oauth", "providers", "antigravity", "tos-pause-window"): "2h",
+    # Stop periodic background OAuth /token refreshes for Antigravity
+    # credentials already suspended with 403 TOS_VIOLATION so suspended
+    # credentials do not keep hitting oauth2.googleapis.com from the VPS IP.
+    ("oauth", "providers", "antigravity", "skip-refresh-on-tos-violation"): True,
     # Per-credential UTC daily attempt cap (fork overlay daily-cap, deployed
     # 2026-11-22). Bounds single-account concentration on heavy days before
     # selector rotates to a sibling credential. Pinning it here ensures
