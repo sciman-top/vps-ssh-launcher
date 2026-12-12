@@ -2,6 +2,21 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.23-daily-cap-overload-retry.patch`（sha `d5f5fb452d0f2ccd5fa59231e97e23e1499b4e219c913d3aad09f382aba67c79`）
+基于上游 `v8.1.23` / `60c4f9a7395c20c140d244740a766158137efbae`，是这一代 fork
+二进制的**现役构建输入**（2026-12-12；13 个 diff 头与 v8.1.20 代逐一对应，
+去 index 行 diff 仅 `config_types.go` 两处 hunk 头行号顺移（`-353→-357` /
+`-446→-473`，上游 Antigravity/Codex 配置段插入所致）——hunk 正文逐字节一致，
+本代零归并裁决点，`git apply` 对纯净 v8.1.23 零冲突）。
+上游 v8.1.21..v8.1.23 无我方叠层吸收面（daily-cap 与握手期过载重试均仍为
+fork 独有），正向吸收：Claude cloak `caller-system-as-reminder` 选项与
+global cache scope 修复（本部署 claude 车道退役=latent）、Antigravity Hub
+2.39.0 与合成缺失 Claude tool call ID（agy 车道 HELD=latent）、codex
+bootstrap overload failover 既有机器无语义交叠、`gpt-6.3-astra` 入
+`codex_client_models.json`（与本日用户指令开名同向）、`gemini-nano-banana-3`
+目录项、Meta transport connection-pool（`MetaConfig` 专用，默认关=latent）、
+Vertex per-model context/streaming（无 Vertex 车道=latent）。
+
 `cpa-v8.1.20-daily-cap-overload-retry.patch`（sha `0a72bded622e1b402258469b61f1628c7e0b71d7743c29684f22a3492d95f142`）
 基于上游 `v8.1.20` / `8aaf875c8dddf577d47f57b01206bdffa255ddbb`，是这一代 fork
 二进制的**现役构建输入**（2026-12-11；13 个 diff 头与 v8.1.19 代逐一对应，
