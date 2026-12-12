@@ -87,4 +87,4 @@ CPA/插件/zcode-start-plan等的最新版……"；任务中途用户裁决追�
 
 - 开名事务（目录/config 契约变更）走 full：`run_gates.ps1` 首轮挂 `lint:format`（`--sync` 把空列表写成多行，ruff format 修复后全绿）。
 - **Full receipt（权威本地绿）**：`PASS / Full / tree e4fc663643c81058c23100206845aacb4757c0bd1382333add1e5cd39970c3ed / 2079 tests / 336.8s / 2026-12-12T09:35:10Z`（本会话 ZCode 上下文此次 test 腿全绿，12-11 的 DACL 环境性失败未复现；`zcode-session-dacl-test-failures` 记忆保持为"按上下文漂移"口径）。
-- 推送后 CI receipt 为最终权威绿（见下节增补）。
+- 推送后 CI receipt（权威绿）：push `3b06322` 后 CI run `48960281246` conclusion=success（`Static gates`、`Tests ubuntu/py3.11`、`ubuntu/py3.13`、`windows/py3.13`、`windows/py3.11` 5/5 绿）；`Documentation checks` run `48960281166` 亦 success。
