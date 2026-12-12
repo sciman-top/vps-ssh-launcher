@@ -128,6 +128,11 @@ def _run(
             **loaded["model_lanes"],
             "deepseek-v4.1-flash-intl": "workbuddy-intl-oauth",
             "deepseek-v4.1-flash-sg": "workbuddy-intl-oauth",
+            # A lane's model must resolve to that lane as well. Left
+            # unresolved it is undeclared, and admission refuses it before
+            # the lease -- the zero-cost admission below would then be a
+            # refusal that never reaches the ladder it claims to pass.
+            ZERO_COST_FIXTURE: "workbuddy-intl-oauth",
         }
     intl_configured = lane(loaded, "workbuddy-intl-oauth")
     intl_configured["models"] = list(intl_configured["models"]) + [ZERO_COST_FIXTURE]

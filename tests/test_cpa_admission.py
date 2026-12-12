@@ -8,6 +8,7 @@ import http.client
 import hashlib
 import logging
 import queue
+import re
 import runpy
 import shutil
 import socket
@@ -107,6 +108,7 @@ read_sse_upstream = cast(Any, MODULE["_read_sse_upstream"])
 antigravity_risk_signal = cast(Any, MODULE["antigravity_risk_signal"])
 oauth_risk_signal = cast(Any, MODULE["oauth_risk_signal"])
 shared_route_model_lanes = cast(Any, MODULE["_shared_route_model_lanes"])
+declared_route_models = cast(Any, MODULE["_declared_route_models"])
 request_body_memory_limit = cast(
     int, MODULE["ADMISSION_REQUEST_BODY_MEMORY_LIMIT_BYTES"]
 )
@@ -1657,6 +1659,160 @@ def test_requested_model_names_pass_through_models_for_attribution() -> None:
     assert requested_model("/v1/responses", b'{"model":42}') is None
     assert requested_model("/v1/models", b'{"model":"gpt-6-luna"}') is None
     assert requested_model("/v1/responses", b"") is None
+
+
+# The POST routes upstream registers with a top-level model
+# (internal/api/server_routes.go). Each one selects a credential by that
+# name, so each one must be nameable here: a route requested_model cannot
+# read is a route no lane can gate and no declared-model check can refuse.
+MODEL_BEARING_ROUTES = (
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/responses",
+    "/v1/responses/compact",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/images/generations",
+    "/v1/audio/speech",
+    "/v1/interactions",
+    "/v1beta/interactions",
+    "/v1/decisions",
+    "/v1/alpha/search",
+    "/backend-api/codex/alpha/search",
+    "/v1/videos",
+    "/v1/videos/generations",
+    "/v1/videos/edits",
+    "/v1/videos/extensions",
+    "/openai/v1/videos",
+    "/v1/tts",
+)
+
+
+def test_requested_model_names_every_route_that_selects_a_credential() -> None:
+    for route in MODEL_BEARING_ROUTES:
+        assert requested_model(route, b'{"model":"Some-Model"}') == "some-model", route
+    # Upstream's Antigravity lookup accepts the models/ prefix on the native
+    # route, so the prefixed spelling must resolve to the same name.
+    for route in (
+        "/v1beta/models/models/Gemini-X:generateContent",
+        "/v1/models/models/Gemini-X:countTokens",
+        "/v1beta/models/Gemini-X:streamGenerateContent?alt=sse",
+    ):
+        assert requested_model(route, b"") == "gemini-x", route
+    # Nothing else names a model: listing, retrieval, polling, the multipart
+    # image edits and the management plane stay unattributed.
+    for route in (
+        "/v1/models",
+        "/v1/models/gpt-6-astra",
+        "/v1/videos/req-1",
+        "/v1/images/edits",
+        "/v0/management/quota/fetch",
+        "/healthz",
+    ):
+        assert requested_model(route, b'{"model":"Some-Model"}') is None, route
+
+
+def test_declared_models_match_the_doctor_catalog_contract() -> None:
+    """Admission and the doctor must agree on which model names exist.
+
+    The doctor's client-model-catalog-contract bounds what /v1/models may
+    publish; admission's declared set bounds what a request may name. Both
+    are read from one manifest, so a name one admits and the other refuses is
+    a derivation bug. The oracle below is the doctor's own code.
+    """
+
+    doctor = ROUTE_MANIFEST_PATH.with_name("cpa-guardrail-doctor.sh").read_text(
+        encoding="utf-8"
+    )
+    section = doctor[doctor.index('echo "==client-model-catalog=="') :]
+    start = section.index("allowed = {")
+    namespace: dict[str, Any] = {
+        "manifest": json.loads(ROUTE_MANIFEST_PATH.read_text(encoding="utf-8"))
+    }
+    exec(section[start : section.index("if not allowed:", start)], namespace)  # nosec B102
+    loaded = cast(
+        dict[str, Any], load_config(ROUTE_MANIFEST_PATH.with_name("cpa-admission.json"))
+    )
+    declared = cast(frozenset[str], loaded["declared_models"])
+    assert namespace["allowed"]
+    assert declared == frozenset(name.strip().lower() for name in namespace["allowed"])
+    # A lane-owned name is governed by its lane and never left to the refusal.
+    assert set(loaded["model_lanes"]) <= declared
+
+
+def test_declared_models_follow_each_manifest_section(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "cpa_provider_routes.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "providers": [
+                    {
+                        "name": "relay",
+                        "models": [{"name": "Upstream-Id", "alias": "Relay-Alias"}],
+                    }
+                ],
+                "oauth_routes": [
+                    {"name": "oauth", "models": [{"name": "o", "alias": "OAuth-Alias"}]}
+                ],
+                "codex_api_key_routes": [
+                    {"name": "codex", "models": [{"name": "c", "alias": "Codex-Alias"}]}
+                ],
+                "claude_api_key_routes": [
+                    {
+                        "name": "claude",
+                        "models": [{"name": "cl", "alias": "Claude-Alias"}],
+                    }
+                ],
+                "plugin_routes": [{"provider": "plug", "models": ["Pinned-Model"]}],
+                "oauth_model_aliases": {
+                    "plug": [
+                        {"name": "Pinned-Model", "alias": "Pinned-Alias"},
+                        {"name": "Never-Pinned", "alias": "Orphan-Alias"},
+                    ]
+                },
+                # An exclusion list is a tombstone, not a declaration.
+                "oauth_exclusions": ["Retired-Name"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert declared_route_models(manifest_path) == frozenset(
+        {
+            "relay-alias",
+            "oauth-alias",
+            "codex-alias",
+            "claude-alias",
+            "pinned-model",
+            "pinned-alias",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "providers",
+        "oauth_routes",
+        "codex_api_key_routes",
+        "claude_api_key_routes",
+        "plugin_routes",
+    ],
+)
+def test_config_fails_closed_when_a_declaring_section_is_not_a_list(
+    tmp_path: Path, section: str
+) -> None:
+    raw_config = json.loads(
+        ROUTE_MANIFEST_PATH.with_name("cpa-admission.json").read_text(encoding="utf-8")
+    )
+    manifest = json.loads(ROUTE_MANIFEST_PATH.read_text(encoding="utf-8"))
+    manifest[section] = "not-a-list"
+    config_path = tmp_path / "cpa-admission.json"
+    manifest_path = tmp_path / "cpa_provider_routes.json"
+    config_path.write_text(json.dumps(raw_config), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"{section} must be a list"):
+        load_config(config_path, route_manifest_path=manifest_path)
 
 
 @pytest.mark.parametrize(
@@ -3949,7 +4105,7 @@ def test_proxy_preserves_chunked_stream_framing() -> None:
         client.request(
             "POST",
             "/v1/responses",
-            body=b'{"model":"unregistered-model","input":"hello"}',
+            body=b'{"model":"gpt-6.2-astra","input":"hello"}',
             headers={"Content-Type": "application/json"},
         )
         response = client.getresponse()
@@ -7579,7 +7735,10 @@ def test_auto_and_interactions_cannot_bypass_held_lane(tmp_path: Path) -> None:
             ("/v1beta/interactions", "models/auto(4096)", 400),
             ("/v1beta/models/auto:generateContent", "", 400),
             ("/v1beta/interactions", "models/gemini-3.8-flash-high(high)", 403),
-            ("/v1/responses", "relay-unmanaged", 200),
+            ("/v1beta/models/models/gemini-3.8-flash-high:generateContent", "", 403),
+            # A declared relay slot no lane owns is the one shape that still
+            # passes through a hold; an undeclared name is refused outright.
+            ("/v1/responses", "gpt-6.2-astra", 200),
         ):
             client.request("POST", route, json.dumps({"model": model}).encode())
             response = client.getresponse()
@@ -7587,7 +7746,7 @@ def test_auto_and_interactions_cannot_bypass_held_lane(tmp_path: Path) -> None:
             data = response.read()
             if status == 400:
                 assert json.loads(data)["error"]["code"] == "explicit_model_required"
-        assert received == [b'{"model": "relay-unmanaged"}']
+        assert received == [b'{"model": "gpt-6.2-astra"}']
     finally:
         client.close()
         for service in (server, upstream):
@@ -7595,6 +7754,181 @@ def test_auto_and_interactions_cannot_bypass_held_lane(tmp_path: Path) -> None:
             service.server_close()
         for running in (thread, worker):
             running.join(timeout=2)
+
+
+UNDECLARED = "trae-solo-undefined"
+
+
+class _RecordingUpstream(BaseHTTPRequestHandler):
+    """Loopback CPA stand-in that records request bodies and answers `{}`."""
+
+    received: list[bytes] = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        self.received.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("route", "model", "stream"),
+    [
+        ("/v1/responses", UNDECLARED, False),
+        ("/v1/responses", UNDECLARED + "(high)", True),
+        ("/v1/chat/completions", UNDECLARED.upper(), True),
+        ("/v1/messages", UNDECLARED, True),
+        ("/v1/messages/count_tokens", UNDECLARED, False),
+        ("/v1beta/interactions", "models/" + UNDECLARED, False),
+        ("/v1beta/models/" + UNDECLARED + ":generateContent", None, None),
+        ("/v1beta/models/" + UNDECLARED + ":streamGenerateContent?alt=sse", None, None),
+        ("/v1beta/models/" + UNDECLARED + ":countTokens", None, None),
+        ("/v1/decisions", UNDECLARED, True),
+        ("/v1/alpha/search", UNDECLARED, False),
+        ("/backend-api/codex/alpha/search", UNDECLARED, False),
+        ("/v1/videos", UNDECLARED, False),
+        ("/v1/tts", UNDECLARED, False),
+    ],
+)
+def test_undeclared_model_is_refused_before_upstream(
+    tmp_path: Path, route: str, model: str | None, stream: bool | None, caplog: Any
+) -> None:
+    """A name no lane owns and no manifest section declares never reaches CPA.
+
+    A plugin publishes its models the moment one of its credentials logs in.
+    Before this rule such a name passed straight through with none of the
+    lane's RPM, inflight, cooldown or durable-hold protection, so it was one
+    request away from spending a shared credential ungoverned.
+    """
+
+    upstream, worker = _serve_local(_RecordingUpstream)
+    _RecordingUpstream.received = []
+    loaded = config()
+    loaded["upstream_port"] = upstream.server_port
+    proxy = AdmissionProxy(loaded, state_path=risk_state_path(tmp_path))
+    server, thread = _serve_local(cast(Any, MODULE["Handler"]))
+    server.proxy = proxy
+    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    payload: dict[str, Any] = {} if model is None else {"model": model}
+    if stream is not None:
+        payload["stream"] = stream
+    try:
+        # The lane-reject event is what the traffic audit's local_reject and
+        # the doctor's reject reasons already aggregate. The handler writes it
+        # after the response, so wait for it while INFO capture is still on.
+        pattern = (
+            r"lane_reject lane=undeclared model=(\S+) "
+            r"reason=model_undeclared retry_after=None waited_ms=0"
+        )
+        with caplog.at_level(logging.INFO):
+            client.request("POST", route, json.dumps(payload).encode())
+            response = client.getresponse()
+            data = json.loads(response.read())
+            deadline = time.monotonic() + 2.0
+            reject = re.search(pattern, caplog.text)
+            while reject is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+                reject = re.search(pattern, caplog.text)
+        assert response.status == 404
+        assert data["error"]["code"] == "model_undeclared"
+        assert data["error"]["type"] == "invalid_request_error"
+        assert data["error"]["param"] == "model"
+        assert data["upstream_contacted"] is False
+        assert response.getheader("X-CPA-Admission-Reason") == "model_undeclared"
+        assert response.getheader("Retry-After") is None
+        assert _RecordingUpstream.received == []
+        assert reject is not None
+        # The journal keeps the spelling the client sent, suffix included.
+        assert reject.group(1).startswith(UNDECLARED)
+    finally:
+        client.close()
+        for service in (server, upstream):
+            service.shutdown()
+            service.server_close()
+        for running in (thread, worker):
+            running.join(timeout=2)
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/v1/alpha/search",
+        "/backend-api/codex/alpha/search",
+        "/v1/decisions",
+        "/v1/videos",
+        "/v1/videos/generations",
+        "/v1/videos/edits",
+        "/v1/videos/extensions",
+        "/openai/v1/videos",
+        "/v1/tts",
+    ],
+)
+def test_every_model_route_takes_the_lane_lease(tmp_path: Path, route: str) -> None:
+    """A held lane refuses on every model route, not only chat and responses.
+
+    These routes were invisible to requested_model, so a lane-owned name
+    reached its shared credential on them without taking a lease.
+    """
+
+    upstream, worker = _serve_local(_RecordingUpstream)
+    _RecordingUpstream.received = []
+    loaded = config()
+    loaded["upstream_port"] = upstream.server_port
+    proxy = AdmissionProxy(loaded, state_path=risk_state_path(tmp_path))
+    proxy.lanes["chatgpt-oauth"].record_risk("account_restricted", None)
+    server, thread = _serve_local(cast(Any, MODULE["Handler"]))
+    server.proxy = proxy
+    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    try:
+        client.request("POST", route, b'{"model":"gpt-6-luna"}')
+        response = client.getresponse()
+        data = json.loads(response.read())
+        assert response.status == 403
+        assert data["error"]["code"] == "operator_review_required"
+        assert _RecordingUpstream.received == []
+    finally:
+        client.close()
+        for service in (server, upstream):
+            service.shutdown()
+            service.server_close()
+        for running in (thread, worker):
+            running.join(timeout=2)
+
+
+def test_retired_name_is_refused_on_the_production_config() -> None:
+    """A tombstoned name stays closed until a catalog transaction reopens it.
+
+    config() pins the retired names onto their lanes so the lane mechanics
+    stay testable. The production config carries no such pin, and there a
+    retired name is simply undeclared.
+    """
+
+    production_config = ROUTE_MANIFEST_PATH.with_name("cpa-admission.json")
+    loaded = cast(dict[str, Any], load_config(production_config))
+    manifest = json.loads(ROUTE_MANIFEST_PATH.read_text(encoding="utf-8"))
+    retired = sorted(
+        (set(manifest["oauth_exclusions"]) | set(manifest["codex_api_key_exclusions"]))
+        - set(loaded["declared_models"])
+    )
+    assert retired
+    _RecordingUpstream.received = []
+    with _admission_stack(
+        _RecordingUpstream,
+        config_loader=lambda: cast(dict[str, Any], load_config(production_config)),
+    ) as stack:
+        client, response = _post_admission_request(
+            stack["port"], "/v1/responses", json.dumps({"model": retired[0]}).encode()
+        )
+        try:
+            assert response.status == 404
+            assert json.loads(response.read())["error"]["code"] == "model_undeclared"
+            assert _RecordingUpstream.received == []
+        finally:
+            client.close()
 
 
 @pytest.mark.parametrize(
@@ -7657,6 +7991,10 @@ def test_cross_provider_agent_payload_is_normalized_before_upstream(
     ).encode()
     upstream, worker = _serve_local(Upstream)
     loaded = config()
+    # The claude-oauth lane that owned this name retired 2026-10-20. Keep it
+    # as a declared lane-less name so the normalizer's claude- branch stays
+    # covered; an undeclared name is refused before normalization runs.
+    loaded["declared_models"] = loaded["declared_models"] | {"claude-haiku-5-5"}
     loaded["upstream_port"] = upstream.server_port
     proxy = AdmissionProxy(loaded)
     server, thread = _serve_local(cast(Any, MODULE["Handler"]))
@@ -8069,6 +8407,8 @@ def test_text_only_guard_preserves_allowed_bodies_byte_for_byte() -> None:
 
     upstream, upstream_thread = _serve_local(Upstream)
     loaded = config()
+    # glm-5.3 stands for "a declared model with no text-only restriction".
+    loaded["declared_models"] = loaded["declared_models"] | {"glm-5.3"}
     loaded["upstream_port"] = upstream.server_port
     proxy = AdmissionProxy(loaded)
     server, thread = _serve_local(cast(Any, MODULE["Handler"]))
@@ -8644,7 +8984,7 @@ def test_sse_stream_emits_heartbeat_comments_during_upstream_silence() -> None:
         client.request(
             "POST",
             "/v1/responses",
-            body=b'{"model":"unregistered-model","input":"hello"}',
+            body=b'{"model":"gpt-6.2-astra","input":"hello"}',
             headers={"Content-Type": "application/json"},
         )
         response = client.getresponse()

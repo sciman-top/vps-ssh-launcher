@@ -80,10 +80,13 @@
   **只报告不拦**：`plugin_contract undeclared_enabled=[...]`（已 `enabled: true` 但
   `plugin_routes` 未声明的插件）与 `oauth_settings_drift=`（manifest 已清空而主机仍留
   `oauth.settings.codex/antigravity`，下次 `-Apply` 按 manifest 投影清掉）。
-  背景：admission 对没有车道归属的模型是无帽直通（`cpa-admission.py` 的
-  `requested_lane` 返回 `None`），插件动态目录冒出的新名字在开名事务完成前不受该
-  lane 的 RPM/并发/冷却/持久锁约束。新 provider 接入前先在 manifest 声明
-  `plugin_routes`（含 `admission_lane`）并补 lane，再登录凭据。
+  背景：2026-12-12 当日早些时候 admission 对没有车道归属的模型是无帽直通
+  （`cpa-admission.py` 的 `requested_lane` 返回 `None`），插件动态目录冒出的
+  新名字在开名事务完成前不受该 lane 的 RPM/并发/冷却/持久锁约束。同日已改为
+  运行期拒绝未声明模型（见 [cpa-gateway.md](cpa-gateway.md)「未声明模型本地
+  拒绝」）；这条绊线仍是更早的一道发现面——`-Observe` 在你登录凭据时就报出
+  未声明的名字，不必等第一个请求撞上 404。新 provider 接入前先在 manifest
+  声明 `plugin_routes`（含 `admission_lane`）并补 lane，再登录凭据。
 - OAuth 别名在 health 目录门里天生 optional：上游撤名 = `not_listed`
   优雅降级不红；上游新增未声明名 = fail-closed。
 - doctor 探针目录契约（`test_cpa_doctor_luna_state_*`）直接消费 guardrails

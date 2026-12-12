@@ -773,8 +773,8 @@ def _positive_number(value: Any, name: str) -> float:
     return number
 
 
-def _shared_route_model_lanes(path: Path) -> dict[str, str]:
-    """Load the fail-closed model/lane contract from the adjacent manifest."""
+def _load_route_manifest(path: Path) -> dict[str, Any]:
+    """Load and shape-check the route manifest that sits next to the config."""
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -785,6 +785,12 @@ def _shared_route_model_lanes(path: Path) -> dict[str, str]:
         or manifest.get("version") != 1
     ):
         raise ValueError("shared route manifest must be a version 1 mapping")
+    return manifest
+
+
+def _shared_route_model_lanes(path: Path) -> dict[str, str]:
+    """Load the fail-closed model/lane contract from the adjacent manifest."""
+    manifest = _load_route_manifest(path)
 
     pooled_aliases = manifest.get("pooled_aliases", [])
     if not isinstance(pooled_aliases, list) or not all(
@@ -892,6 +898,74 @@ def _shared_route_model_lanes(path: Path) -> dict[str, str]:
                             "shared route manifest assigns a pooled model to different lanes"
                         )
     return expected
+
+
+def _declared_route_models(path: Path) -> frozenset[str]:
+    """Return every client-facing model name the adjacent manifest declares.
+
+    This is the admission twin of the doctor's client-model-catalog-contract
+    `allowed` set: route sections contribute each model's alias, a plugin pin
+    stays as pinned, and a pinned plugin name adds its client alias through
+    oauth_model_aliases. A declared name no lane owns is a per-key channel
+    (a relay slot) and keeps passing through. A name outside this set has no
+    lane and no manifest section vouching for it, so the handler refuses it.
+    """
+    manifest = _load_route_manifest(path)
+    declared: set[str] = set()
+    for key in (
+        "providers",
+        "oauth_routes",
+        "codex_api_key_routes",
+        "claude_api_key_routes",
+    ):
+        routes = manifest.get(key, [])
+        if not isinstance(routes, list):
+            raise ValueError(f"shared route manifest {key} must be a list")
+        for index, route in enumerate(routes):
+            if not isinstance(route, dict):
+                raise ValueError(
+                    f"shared route manifest {key}[{index}] must be a mapping"
+                )
+            models = route.get("models", [])
+            if not isinstance(models, list):
+                raise ValueError(
+                    f"shared route manifest {key}[{index}].models must be a list"
+                )
+            for model in models:
+                alias = model.get("alias") if isinstance(model, dict) else None
+                if isinstance(alias, str) and alias.strip():
+                    declared.add(alias.strip().lower())
+    plugin_routes = manifest.get("plugin_routes", [])
+    if not isinstance(plugin_routes, list):
+        raise ValueError("shared route manifest plugin_routes must be a list")
+    raw_aliases = manifest.get("oauth_model_aliases", {})
+    for index, route in enumerate(plugin_routes):
+        if not isinstance(route, dict):
+            raise ValueError(
+                f"shared route manifest plugin_routes[{index}] must be a mapping"
+            )
+        pins = route.get("models", [])
+        if not isinstance(pins, list):
+            raise ValueError(
+                f"shared route manifest plugin_routes[{index}].models must be a list"
+            )
+        for pin in pins:
+            if isinstance(pin, str) and pin.strip():
+                declared.add(pin.strip().lower())
+        entries = (
+            raw_aliases.get(route.get("provider"))
+            if isinstance(raw_aliases, dict)
+            else None
+        )
+        for entry in entries if isinstance(entries, list) else []:
+            if (
+                isinstance(entry, dict)
+                and entry.get("name") in pins
+                and isinstance(entry.get("alias"), str)
+                and entry["alias"].strip()
+            ):
+                declared.add(entry["alias"].strip().lower())
+    return frozenset(declared)
 
 
 def load_config(
@@ -1145,6 +1219,12 @@ def load_config(
         )
     config["lanes"] = tuple(normalized_lanes)
     config["model_lanes"] = model_lanes
+    # Every client-facing name the manifest declares, lane-owned or not. A
+    # lane-less name outside this set is refused (see Handler), so a plugin
+    # catalog that appears with a credential cannot spend it ungoverned.
+    config["declared_models"] = _declared_route_models(
+        route_manifest_path or path.with_name("cpa_provider_routes.json")
+    )
     return config
 
 
@@ -3068,7 +3148,11 @@ def requested_model(path: str, body: bytes) -> str | None:
         route,
     )
     if native:
-        return native.group(1)
+        # Upstream's Antigravity lookup drops a leading models/ from the name
+        # (sdk/auth/antigravity_models.go), so one model arrives as either
+        # "gemini-x" or "models/gemini-x". Match the routing identity; the
+        # prefixed spelling used to miss its lane and pass through ungated.
+        return native.group(1).removeprefix("models/")
     if not route.endswith(
         (
             "/completions",
@@ -3079,6 +3163,16 @@ def requested_model(path: str, body: bytes) -> str | None:
             "/images/generations",
             "/audio/speech",
             "/interactions",
+            # The remaining JSON endpoints upstream registers with a
+            # top-level model (internal/api/server_routes.go). Each selects a
+            # credential the same way the endpoints above do.
+            "/decisions",
+            "/alpha/search",
+            "/videos",
+            "/videos/generations",
+            "/videos/edits",
+            "/videos/extensions",
+            "/tts",
         )
     ):
         return None
@@ -6250,6 +6344,45 @@ class Handler(BaseHTTPRequestHandler):
         # and the breaker must keep reading it that way; only the log lines use
         # the wider view, so a pass-through 5xx can be attributed to a model.
         observed_model = model or requested_model(self.path, body)
+        if (
+            selection is None
+            and observed_model is not None
+            and routing_model(observed_model) not in config["declared_models"]
+        ):
+            # No lane owns this name and no manifest section declares it. It
+            # used to pass through untouched, but a plugin publishes names the
+            # moment one of its credentials logs in, and such a name would
+            # spend that credential with no RPM, inflight, cooldown or
+            # durable hold. An undeclared model is now a catalog transaction
+            # away from serving, not one request.
+            reason = "model_undeclared"
+            self._send_json(
+                404,
+                {
+                    "error": {
+                        "type": "invalid_request_error",
+                        "code": reason,
+                        "param": "model",
+                        "message": (
+                            "This gateway has no declared route for the "
+                            "requested model. No upstream request was sent. "
+                            "Select a published model; do not retry unchanged."
+                        ),
+                    },
+                    "upstream_contacted": False,
+                },
+                admission_reason=reason,
+            )
+            # The lane-reject event, so the traffic audit's local_reject and
+            # the doctor's reject reasons count it without a new log shape.
+            logging.info(
+                "lane_reject lane=undeclared model=%s reason=%s retry_after=None "
+                "waited_ms=0 %s",
+                observed_model,
+                reason,
+                self._trace_context,
+            )
+            return
         if lane_name == "antigravity-oauth" and model is None:
             # Some streaming retries arrive through a lane-owned path whose
             # catalog selection omitted the model even though the request

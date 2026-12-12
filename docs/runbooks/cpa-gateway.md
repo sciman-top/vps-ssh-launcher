@@ -623,9 +623,10 @@ location：doctor 的 `random-route-count` 会 fail-closed，需按本文件重�
 
 主业务请求由 `/opt/cliproxyapi/cpa-admission.py` 在 CPA 前单独代理，拦截
 Chat Completions、Responses、Messages、Interactions 与原生 Gemini 生成路径中
-属于已审查共享官方账号的模型别名；其它模型、第三方中转路由和 `/v1/models`
-直接透传。认证 `auth_request` 仍直达 `127.0.0.1:8317`，不会把本地拒绝误报成
-上游调用。
+属于已审查共享官方账号的模型别名；manifest 已声明但没有车道归属的模型
+（第三方中继槽位）与 `/v1/models` 等不命名模型的路径直接透传；既无车道又
+未声明的模型名在 admission 本地拒绝（见下方「未声明模型本地拒绝」）。认证
+`auth_request` 仍直达 `127.0.0.1:8317`，不会把本地拒绝误报成上游调用。
 
 请求体只能是 `identity`（或省略 `Content-Encoding`）。CPA 本身会解码 `zstd`
 请求体，而 admission 不能安全地对同一份原始字节同时完成 lane、图片和加密代理
@@ -644,6 +645,23 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
 裸名/别名目录的增补、改名、退役按
 [cpa-catalog-change-checklist.md](cpa-catalog-change-checklist.md) 执行
 （真源 manifest、同步点、commit→apply→doctor 顺序与已知坑）。
+
+- **未声明模型本地拒绝（2026-12-12）。** admission 启动时从同目录的
+  `cpa_provider_routes.json` 派生「已声明模型集合」——与 doctor
+  `client-model-catalog-contract` 的 `allowed` 是同一套派生，测试钉死两者相等。
+  请求命名的模型既不属于任何 lane、也不在已声明集合里时，本地返回
+  `404 {"error":{"code":"model_undeclared","type":"invalid_request_error","param":"model"}}`
+  与 `upstream_contacted=false`，不发上游请求，journal 记
+  `lane_reject lane=undeclared model=<名字> reason=model_undeclared`。
+  背景：插件在凭据登录的瞬间就发布它的动态目录，此前这类名字不经 RPM、并发、
+  冷却与持久锁直通；退役名（墓碑）同样按未声明拒绝，重开必须走目录事务。
+  同次把 `requested_model` 的路径集合补齐到上游 v8.1.23 全部带顶层 `model` 的
+  JSON 端点（`/v1/decisions`、`/v1/alpha/search`、`/v1/videos*`、`/v1/tts` 等），
+  这些端点上的车道模型此前同样不取车道租约；原生 Gemini 路径的 `models/<名>`
+  前缀写法归一为裸名（上游 Antigravity 查找本就剥掉该前缀）。**仍未覆盖**：
+  multipart 的 `/v1/images/edits`（admission 不解析表单字段）与 websocket 的
+  `/v1/live`、`/v1/realtime*`——任何要声明图像编辑或实时模型的车道事务，
+  都必须先补这两处的模型名解析。
 
 - 现役五条 lane 分别是 `chatgpt-oauth`（`models` 已于 2026-12-12 随用户删除唯一
   ChatGPT OAuth 账号清空；`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` /
