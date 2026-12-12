@@ -1,0 +1,90 @@
+# BWG + Aliyun 双机 CPA 升级 v8.1.23（daily-cap+overload-retry）+ gpt-6.3-astra 开名留证（2026-12-12）
+
+**性质**：真实远端写入 + release 级证据留档（redaction-first）。时间均为 UTC。
+构建干跑 `09:03Z`、编译+Go 测试门至 `09:07Z`（`BUILT_SHA=d0544b04…`），
+SFTP 三件套 `BINARY_UPLOAD_VERIFIED_OK`，BWG 镜像派生 `09:13Z`（基底
+`eceasy/cli-proxy-api:v8.1.23@sha256:e62a131c…`，镜像 `sha256:c0f3885b…`）。
+BWG 换芯首次干跑 `09:16Z` `PREFLIGHT_READINESS_FAILED`（见下节根因），
+用户裁决开名后：开名事务 `4733e66`（Full gates PASS 2079 tests）→ BWG
+`-Apply` `GUARDRAILS_APPLIED` → doctor 终验绿 → pin 提交 `1964349` → BWG
+换芯 `09:40:47Z`–`09:40:50Z` `SWAP_OK` → 溯源归档 `PROVENANCE_OK 09:41Z` →
+验收轮（管理面读回/三发/canary）→ 用户确认联网正常（AskUserQuestion）→
+镜像同步 `IMAGE_SYNC_OK 09:49Z` → Aliyun 换芯 `09:50:21Z`–`09:50:26Z`
+`SWAP_OK` → Aliyun Observe 首轮 DRIFT（开名投影未同步）→ Aliyun
+`-Apply` `ALIYUN_GUARDRAILS_APPLIED 09:51Z` → Observe 复验 OK → 三发+
+developer 流式差分全绿。
+
+**授权**：用户指令（2026-12-12）"v8.1.23，你在bwg/aliyun VPS上直接更新/升级
+CPA/插件/zcode-start-plan等的最新版……"；任务中途用户裁决追加
+"CPA中开放gpt-6.3-astra"；Aliyun 动作前经 AskUserQuestion 获用户确认
+"正常，继续 Aliyun"。
+
+## 裁决
+
+| 事项 | 结论 | 依据 |
+|---|---|---|
+| CPA v8.1.23 | BWG + Aliyun 逐台升级至同源 `cli-proxy-api-fork:v8.1.23-daily-cap-overload-retry` | 上游 `60c4f9a7395c20c140d244740a766158137efbae`（v8.1.20 之上 126 文件 +17231/−795，三代 v8.1.21/22/23 合计）。现役叠层（daily-cap + 握手期过载重试）上游零吸收面（纯净 v8.1.23 树 `enforceAntigravityDailyCap`/`per-credential-daily-cap` grep 0；codex 命中的 overload 字样系上游既有 bootstrap 失败转移机器）。3-way 归并（仓 `HG03-work/cpa-v8123-swap-20261212/merge-repo`）**零冲突**：交集文件仅 `config_types.go`/`config_v8.go`，ort 自动合并；新旧补丁（去 index 行）diff 仅 2 处 hunk 头行号顺移，正文逐字节一致。导出 `scripts/patches/cpa-v8.1.23-daily-cap-overload-retry.patch`（`d5f5fb45…`），对纯净 v8.1.23 `git apply --check` 零冲突（rebuild `PATCH_APPLIED_OK` 复证） |
+| 上游风控/协议/清洗增量 | 零新增必需配置键，模型目录 `gpt-6.3-astra`/`gemini-nano-banana-3` 等，正向吸收多项修复 | v8.1.21：HTTP/1.1 transport + **MetaConfig 专用** connection-pool（默认 `enabled=false`、本部署无 Meta 凭据=latent）、Claude cloak `caller-system-as-reminder`（claude-oauth 退役=latent，默认关）、Antigravity Hub 2.39.0 + 合成缺失 Claude tool call ID（agy HELD=latent）、pluginhost 对 opt-out 拦截器省略请求体、Codex→Gemini usageMetadata 缓存/推理 token 映射。v8.1.22：Claude cloak 移动 system 块后保持 global cache scope（PR #9003）、OpenCode 子会话 date pin 按 `x-opencode-session-id` 隔离、Codex websocket usage 继承 reasoning effort。v8.1.23：Vertex per-model context override 与函数参数流式（无 Vertex 车道=latent）、Codex persistent/ultra effort 枚举（客户端自选，默认无行为变化）。换芯后双机 `MODEL_IDS_UNKNOWN=none`、`MODEL_CONTEXT_DRIFT=none` 实证零意外浮现 |
+| gpt-6.3-astra 开名（用户裁决） | chatgpt-oauth 车道挂名 + `codex_api_key_exclusions` 同钉（API-key 车道永不抢注），`oauth_exclusions` 不动 | 换芯前 readiness 预检失败根因=该模型经 Codex OAuth 动态发现浮现于 BWG `/v1/models`（上游为账号启用），不在钉定 allowed 集→目录门按设计 fail-closed。开名事务按 [cpa-catalog-change-checklist.md](../runbooks/cpa-catalog-change-checklist.md) 执行：真源 manifest 11 文件（含 `--sync` 派生 4 文件、4 个 CHOICE_SITES 入口点、READY 文案、2 runbook），`CATALOG_CHECK=PASS`，full gates PASS（receipt tree `e4fc6636…`，2079 tests，336.8s），`4733e66` → BWG `-Apply` → doctor `MODEL_IDS_UNKNOWN=none`、`catalog_oauth_missing=none`、`catalog_oauth_aliases` 含新名。Aliyun 投影同步于换芯后补 apply（首轮 Observe DRIFT 2 文件即此，复验 4/4 MATCH） |
+| 开名生成级验收 | 契约级完成；生成级 LIVE_ACCEPTED 挂起（上游新模型容量饱和，自愈型） | 经 admission 全链（8318）三发终局：#1 `502 server_is_overloaded`（`retry-after=327`，`sequence_number=3` 流内帧——上游**接受模型名**，非 400 model_not_found）；#2/#3 admission 429 `official_account_admission_circuit_open`（模型级冷却镜像 74s/25s，**sibling gpt-6.1-sol 同窗 6.2s pong 正常**）。三发即停（升级纪律），与 chatgpt 车道上游容量甩载定性（2026-12-07 收口，见既有记忆/证据链）一致：新模型上线日逐发容量裁定饱和；冷却自愈，交自然流量落地 |
+| WorkBuddy CN 插件 | 维持 Aliyun 现役 `workbuddy-provider:1.0.2-hardened.3`（BWG 禁用/委派） | 上游 12-12 `v1.1.1` 增量仅 `main.go`/`panel.go`/`panel.html`（面板 token 授权到期时间展示），**不含 12-08 generation 加固面**（authfile/scheduler/lifecycle/session_dead digest+relogin generation）→「上游合入同等修复」条件仍未达成；换芯 `START_LOG_CLEAN plugin_pattern_matched=true` 实证未覆盖 |
+| zcode-start-plan | 维持 `zcode-proxy 4.9.1`（Aliyun 独享） | `TriDefender/zcode-api` 最新 release 仍 `v4.9.1`（2026-11-20），无新版；换芯后边车 `systemctl is-active=active` |
+| 风控/缓存/TTFT posture | 维持既有最优基线，零无依据改写 | BWG 管理面读回 `per-credential-daily-cap=150`、`tos-pause-window=2h`、`overload-retry={enabled:true,max-attempts:1,initial-delay:4s}`（key sha8 `22bd415f` 锚定）；BWG cache-canary sample2 `hit_ratio=0.9956`（input 4114 > 4096 最小可缓存前缀阈值手筋，与 12-09 持平）；双机 `credential_ban_signals_7d=0`（BWG Observe，八类全 0）；预期红灯仅 BWG `lane-hold=HELD antigravity-oauth:account_restricted` 与 claude-oauth unconfigured-tombstone-inert（12-08/09/11 同款） |
+
+## 构建与镜像
+
+- 纯净基线：`v8.1.23`（`60c4f9a7395c20c140d244740a766158137efbae`，GitHub ref API 核验；外置仓已 fetch 三代 tag）。tarball 当次下载 sha `be69e19f…`（字节 sha 跨日不稳定，内容级核验以 `git -c core.autocrlf=false archive` 等价为准）。
+- 叠层补丁：`scripts/patches/cpa-v8.1.23-daily-cap-overload-retry.patch`（`d5f5fb452d0f2ccd5fa59231e97e23e1499b4e219c913d3aad09f382aba67c79`，13 diff 头）。
+- 构建站点=本地 WSL：`cpa_fork_rebuild.ps1 -BuildSite local -Apply`（Ubuntu-24.04，go1.26.10，glibc 2.39），Go 测试门全绿 `BUILT_SHA=d0544b04e4bac223039061d1bb0038d92354d2181767287747d3863bfb8ac66f`。
+- 派生镜像：`cli-proxy-api-fork:v8.1.23-daily-cap-overload-retry` = `sha256:c0f3885b4ed460dd35b279f729539e8da1996783ba18917928b36d241920a0db`，基底 `eceasy/cli-proxy-api:v8.1.23@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff`（`BASE_DIGEST_OK` Docker Hub 交叉校验），`BOOKWORM_SMOKE_OK`、`OVERLAY_IDENTITY_OK`、`FORK_BINARY_SHA_OK`。
+- 仓内提交：`4733e66`（开名 11 文件）+ `1964349`（pin：补丁+README+`scripts/remote/fork-binary.sha256`）。
+
+## 逐台换芯与验收
+
+### 1. BWG（先执行并复验）
+
+- **换芯前只读探针**：`running restarts=0 started=2026-12-11T13:24:21Z image=sha256:94957e6e… oom=false`、compose v8.1.20、磁盘余 26G（与 12-11 终态逐字节一致）。
+- **首次换芯干跑失败与根因**（09:16Z）：`PREFLIGHT_READINESS_FAILED`（`LOCAL_CONTRACT_FAILED` ×6=wait_readiness 重试循环）。远端 `cpa-health.py readiness` 静默 exit 20；定向取证 `/v1/models` 12 id 中 `UNKNOWN=['gpt-6.3-astra']`（Codex OAuth 动态发现浮现，目录门 fail-closed 按设计）。**生产 v8.1.20 在 09:16Z 前后即处于 readiness 不绿状态**（上游 12-11 深夜至 12-12 为账号启用新模型所致），非本次换芯动作引入。
+- **开名事务**：见裁决表；BWG `-Apply` 备份 `/root/cpa-aliyun…/cpa-guardrails-backup-20261212T095127…`（BWG 侧 guardrails 备份随 apply 日志）+ doctor 终验全绿。
+- **换芯与归档**：干跑 `PREFLIGHT_OK` → `DRY_RUN_OK`（pin 提交 `1964349` 后）；执行备份 `/opt/cliproxyapi/backups/20261212T094046.343203603Z-swap-to-v8.1.23` → `DRAIN_OK` → `IMAGE_ID_READBACK_OK` → `OVERLAY_STAMP_SEEN` → `START_LOG_CLEAN version=v8.1.23 overlays=daily-cap+overload-retry workbuddy=delegated_disabled intl=closed_dark` → `RUNTIME_BINARY_OK sha=d0544b04…` → `READINESS_OK` → `AUTH_BYTES_UNCHANGED` → `LANE_STATE_DELTA=none` → `SWAP_OK`（零回滚）。溯源归档 `PROVENANCE_OK`（stage 清理，磁盘余 26G）。
+- **Guardrails Observe**：`runtime_binary_hash=MATCH`；projection-drift 全 MATCH；`admission-integrity=OK`、`semantic-policy=OK`、`oauth_monitor=OK`、`MODEL_IDS_UNKNOWN=none`、`MODEL_CONTEXT_DRIFT=none`、`credential_ban_signals_7d=0`（八类全 0）；`catalog_oauth_aliases=gpt-6-luna,gpt-6.1-sol,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra`、`catalog_oauth_missing=none`；唯一红灯为预期 `lane-hold=HELD antigravity-oauth:account_restricted`（包装判定，同前三代）。
+- **管理面读回与受控单发验收（n=1 each，零重试）**：
+  - `/v8/management/config`：`daily_cap=150 tos_pause=2h`、`overload_retry={"enabled":true,"initial-delay":"4s","max-attempts":1}`；key sha8 `22bd415f`。
+  - `glm-5.3-flash`（经 BWG 委派至 Aliyun）：HTTP 200 `finish=stop 'pong'` 3.0s。
+  - `deepseek-v4.1-flash`（委派）：HTTP 200 `finish=stop 'pong'` 0.8s。
+  - `gpt-6.1-sol`（宿主本地 8317 直击）：HTTP 200 `finish=stop 'pong'` 6.2s。
+  - `gpt-6.3-astra`：#1 8318 admission 全链 `502 server_is_overloaded`（上游接受模型名）；#2/#3 admission 429 模型级冷却镜像（74s/25s）；三发即停。
+  - **cache-canary**：sample1 `hit_ratio=0.0000`、sample2 `cache_read=4096 hit_ratio=0.9956`（input_tokens=4114，>4096 阈值）。
+- **容器身份**：`running restarts=0 started=2026-12-12T09:40:48Z image=sha256:c0f3885b… oom=false`。
+
+### 2. Aliyun（用户确认 BWG 联网正常后执行）
+
+- **同源镜像同步**：BWG 导出（tar.gz sha `90d0c979…`，105.9 MB）经本地 SFTP 双端校验加载，`IMAGE_SYNC_OK id=sha256:c0f3885b…`。
+- **换芯前只读探针**：compose v8.1.20、磁盘余 23G、zcode-start-plan active、备份目录含 12-11 条目。
+- **换芯事务**：干跑 `PREFLIGHT_OK`（`min_models=5`）→ 执行备份 `/opt/cliproxyapi-cn/backups/20261212T095021.720636703Z-swap-to-v8.1.23` → `DRAIN_OK` → `IMAGE_ID_READBACK_OK` → `START_LOG_CLEAN version=v8.1.23 plugin_pattern_matched=true`（hardened.3 保持）→ `RUNTIME_BINARY_OK` → `READINESS_OK` → `AUTH_BYTES_UNCHANGED` → `LANE_STATE_DELTA=none` → `SWAP_OK`（零回滚）。
+- **投影同步与护栏**：首轮 Observe `ALIYUN_CPA_OBSERVE=DRIFT`——`cpa-admission.json`/`cpa_provider_routes.json` 2 文件 MISMATCH（开名事务仅 apply 至 BWG，HEAD 已含新投影）；`cpa_aliyun_guardrails.ps1 -Apply`（备份 `/root/cpa-aliyun-guardrails-backup-20261212T095127…`，`PROJECTION_HASH_VERIFIED` 对齐 HEAD）→ 复验 `ALIYUN_CPA_OBSERVE=OK`（4/4 投影 MATCH、5 现役模型齐备、4 枚 WB CN 凭据全 `fresh`/`assumed_alive=4`/`needs_relogin=0`、`fail2ban_cpa_cn=OK`）。
+- **三发受控单发验收**（key sha8 `10325c8e`）：
+  - `deepseek-v4.1-flash`：HTTP 200 `finish=stop 'pong'` 0.6s。
+  - `glm-5.3-flash`：HTTP 200 `finish=stop 'pong'` 1.3s。
+  - `deepseek-v4.1-flash` `developer` 角色流式差分探针：`chunks=4 done=True err_marker=False` 0.7s（零 11128，`workbuddy-provider:1.0.2-hardened.3` + v8.1.23 `developer`→`system` 清洗正常）。
+- **容器身份**：`running restarts=0 oom=false started=2026-12-12T09:51:29Z image=sha256:c0f3885b…`；边车 `zcode-start-plan` active。
+
+## 回滚
+
+- **BWG**：在维护锁与排空锁下自 `/opt/cliproxyapi/backups/20261212T094046.343203603Z-swap-to-v8.1.23` 恢复 `compose.yml` 为 `cli-proxy-api-fork:v8.1.20-daily-cap-overload-retry`（`sha256:94957e6e503c35948b324ec37a9ccf89bac3fa5486dd50e453880d89049213ca`）并 `docker compose up -d --force-recreate --pull never`；仓内 `scripts/remote/fork-binary.sha256` 回退至 `2452d35d5450ae6192a8692cde055cb8424990354bb1dfb1d5ba8aeaa8d4db2c`（Git 回滚不能替代远端恢复）。
+- **Aliyun**：在维护锁与排空锁下自 `/opt/cliproxyapi-cn/backups/20261212T095021.720636703Z-swap-to-v8.1.23` 恢复 compose 为 v8.1.20 镜像（同上 id）。
+- **开名回滚**：manifest `providers[].models` 摘名 + `codex_api_key_exclusions` 保留为墓碑（防复现浮现面打红 readiness）→ `--sync` → 双机 apply。
+
+## 证据边界
+
+- 受控探针全部遵守最小探测纪律（每模型 n=1、零重试）；gpt-6.3-astra 三发为**开名验收轮的不同事务轮次**（#1 换芯前开名轮、#2 换芯后验收轮、#3 冷却复验轮），逐发留痕，非失败重试循环；#3 后按升级纪律停止。
+- 换芯窗未跑自然流量审计：BWG admission 面 12-11 收口时已定性（桌面车道指针 `localhost:5288`、QQ bot 等走 Aliyun 宿主直连 8317，均不经该面），本代不重复留证。
+- BWG `proxy_hardening_drift` 本代未触发（`gate_na`：变更不触及代理硬化面，alternative=Observe 的 nginx/tls 段全 OK）。
+- 上游 Meta connection-pool、Claude cloak cache 选项均为 latent（无凭据/车道退役），启用须先风控评估。
+- 本地公网全链探针前置仍失效（12-09 已记录，未改用户配置）；本代继续以宿主本地直击等价覆盖。
+
+## 门禁与本地测试收口
+
+- 开名事务（目录/config 契约变更）走 full：`run_gates.ps1` 首轮挂 `lint:format`（`--sync` 把空列表写成多行，ruff format 修复后全绿）。
+- **Full receipt（权威本地绿）**：`PASS / Full / tree e4fc663643c81058c23100206845aacb4757c0bd1382333add1e5cd39970c3ed / 2079 tests / 336.8s / 2026-12-12T09:35:10Z`（本会话 ZCode 上下文此次 test 腿全绿，12-11 的 DACL 环境性失败未复现；`zcode-session-dacl-test-failures` 记忆保持为"按上下文漂移"口径）。
+- 推送后 CI receipt 为最终权威绿（见下节增补）。
