@@ -83,6 +83,9 @@
   新一代 admission 正常放行并转发，上游原文返回。按纪律一发不重试，该模型在 BWG 上的
   `200` 完成证据留待额度重置后的自然流量或下一次验收。
 - 两台主机的 `model_undeclared` 拒绝均未触上游，不消耗任何额度。
+- **GitHub CI 回执**：`c097b282` 的 `CI` run `48996468446`（Static gates + Windows/Ubuntu ×
+  Python 3.11/3.13 四个测试作业，5/5 `success`）与 `Documentation checks` run
+  `48996468417`（`success`）。留存函数与证据函数的 bash 行为测试因此在 Linux 上也实际执行过。
 
 ## 回滚入口
 
