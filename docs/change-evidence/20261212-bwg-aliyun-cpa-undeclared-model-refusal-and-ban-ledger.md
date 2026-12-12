@@ -176,3 +176,26 @@ Windows/Ubuntu × Python 3.11/3.13，5/5 `success`）与 `Documentation checks` 
   `credits sweep done` 已出现 1 次（上文 `wb_sweep=NO_DATA` 瞬态已消）、healthz ok、账本 0 文件。
   journal 另有 `16:43:02Z` 一次 `lane=passthrough model=other` 的 200（容器启动 6 秒后），
   判断为 apply 脚本的启动后自检，未逐项核对。
+
+**补充验收**（`17:10–17:11Z`，只读，不发上游请求；逐台执行同一脚本）——此前有三条路径
+只有本地测试证据：
+
+- **原生 Gemini 路由的前缀归一（受控实战）**：双机各发三发本地拒绝请求——
+  `POST /v1beta/models/models/trae-solo-undefined:generateContent`（带前缀拼写）、同一路径的
+  裸名拼写、`POST /v1/alpha/search`——均 `404 model_undeclared`、`upstream_contacted=false`、
+  未触上游。journal 三行都是 `lane=undeclared model=trae-solo-undefined`：带前缀的拼写在
+  部署字节上被归一为裸名。
+- **流内日帽判定（真机进程内，模拟事件）**：真上游打不出这个事件（Antigravity 车道零凭据、
+  零模型）；admission 配置强制监听 8318，流量锁与运行回执路径写死在 `/run/cpa-admission`，
+  也不能另起隔离实例做端到端。改为在双机上以 `runpy` 加载部署的 `cpa-admission.py` 与生产
+  `cpa-admission.json`，只调纯函数（不联网、不写文件）。主机 Python 均为 `3.12.3`；三种
+  流内日帽帧均 `scope=None`，对照的普通限额帧 `scope=lane`；非流式日帽 429 判单凭据轮换、
+  近似文案不判；`/v1/decisions`、`/v1/alpha/search`、`/v1/videos*`、`/v1/tts` 等九个端点
+  均读出模型名。双机 24/24 `PASS`。
+- **封号信号留存（真 docker 演练，临时账本目录）**：BWG 用真容器日志演练，「有信号」支写入
+  `<容器id前12位>.log`、首字段为 RFC3339 纳秒时间戳、落在 doctor 的 168h 过滤窗内，
+  9 天前的旧文件被清；「无信号」支不留文件。Aliyun 当前容器日志没有 `auth_file=` 行，
+  「有信号」支无法用真实日志演练，只验到「无信号」与清旧文件两支；该函数四处逐字节相同，
+  并已在 Linux CI 用假 docker 覆盖。两机生产账本目录演练前后均为 0 文件，临时目录已删。
+- **投影**：同一脚本复核 `cpa-admission.py`、`cpa-admission.json`、`cpa_provider_routes.json`
+  在双机的 sha256 均等于 HEAD；自 `d800947e` 起仓库只改过本文档，无需再投影。
