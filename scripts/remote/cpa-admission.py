@@ -1835,6 +1835,18 @@ def antigravity_bare_resource_exhausted(status: int, body: bytes) -> bool:
     )
 
 
+def antigravity_credential_switch_message(message: Any) -> bool:
+    """Tell whether an error message names CPA's single-credential rotation 429."""
+
+    text = str(message or "").strip().lower()
+    return (
+        text.startswith("auth in short cooldown,") and text.endswith("remaining")
+    ) or (
+        text.startswith("antigravity daily credential cap reached,")
+        and text.endswith("seconds remaining")
+    )
+
+
 def antigravity_credential_switch_429(status: int, body: bytes) -> bool:
     """Identify CPA's local single-credential switch 429 on Antigravity.
 
@@ -1856,13 +1868,7 @@ def antigravity_credential_switch_429(status: int, body: bytes) -> bool:
     error = payload.get("error")
     if not isinstance(error, dict):
         return False
-    message = str(error.get("message", "")).strip().lower()
-    return (
-        message.startswith("auth in short cooldown,") and message.endswith("remaining")
-    ) or (
-        message.startswith("antigravity daily credential cap reached,")
-        and message.endswith("seconds remaining")
-    )
+    return antigravity_credential_switch_message(error.get("message"))
 
 
 # A bare Antigravity RESOURCE_EXHAUSTED carries no usable scope, so the 429
@@ -2771,9 +2777,24 @@ class StreamErrorProbe:
                             self.hold_reason = hold
                         if delay is not None:
                             self.retry_after = max(self.retry_after or 0, delay)
-                    scope = capacity_scope(self.status, payload, None, self.lane)
-                    if scope == "lane" or self.scope is None:
-                        self.scope = scope
+                    errors = protocol_errors(payload, lane_name)
+                    credential_switch = lane_name == "antigravity-oauth" and any(
+                        antigravity_credential_switch_message(error.get("message"))
+                        for error in errors
+                        if isinstance(error, dict)
+                    )
+                    if not credential_switch:
+                        # A credential-switch 429 parks ONE credential, and
+                        # CPA selects a sibling on the next attempt. On a
+                        # continuation leg it arrives inside an already
+                        # committed 200 stream, and upstream stamps that frame
+                        # with the generic 429 code, which the lane's capacity
+                        # markers would otherwise promote to a lane-wide park.
+                        # The non-stream path treats the same message as a
+                        # credential switch (see antigravity_credential_switch_429).
+                        scope = capacity_scope(self.status, payload, None, self.lane)
+                        if scope == "lane" or self.scope is None:
+                            self.scope = scope
                     model_retry = workbuddy_6004_retry_after(
                         self.status, payload, self.lane
                     ) or codex_overload_retry_after(self.status, payload, self.lane)
@@ -6208,6 +6229,37 @@ class Handler(BaseHTTPRequestHandler):
                         "message": (
                             "Admission requires an identity request body so shared "
                             "account and protocol guards can inspect it."
+                        ),
+                    },
+                    "upstream_contacted": False,
+                },
+                admission_reason=reason,
+            )
+            logging.info(
+                "protocol_reject reason=%s %s",
+                reason,
+                self._trace_context,
+            )
+            return
+        if urlsplit(self.path).path.rstrip("/").lower().endswith("/images/edits"):
+            # Upstream reads this endpoint's model from a form field
+            # (ImagesEdits: c.PostForm("model")), which admission cannot name,
+            # so neither a lane nor the declared-model check could apply to the
+            # request. Refuse before reading the body or contacting a provider,
+            # exactly like an encoded body above. Serving image edits through
+            # the gateway first needs form-field reading in requested_model.
+            self.close_connection = True
+            reason = "model_not_readable"
+            self._send_json(
+                415,
+                {
+                    "error": {
+                        "type": "invalid_request_error",
+                        "code": reason,
+                        "message": (
+                            "Admission cannot read the model from a form body, "
+                            "so it cannot gate this request. Image edits are "
+                            "not served through this gateway."
                         ),
                     },
                     "upstream_contacted": False,

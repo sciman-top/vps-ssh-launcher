@@ -62,6 +62,11 @@ sanitizer 收窄、plugin host 非 Responses executor 的 Responses compaction�
 发送次数（包含内部重试及 continuation），检查与占用原子化。额度仍为进程内
 状态，重启会清零；不统计 OAuth refresh、目录发现和 CountTokens，不构成账号
 安全保证。补丁保留 envelope effort 行为回归测试，源码适配层由上游实现替代。
+admission 按报错文案把这条 429 识别为**单凭据轮换**信号（`antigravity_credential_switch_message`）：
+非流式 429 与流内错误帧两条路径一致，都不锁模型、不锁车道。流内这一路是 2026-12-13 补的——
+续段撞帽时错误落在已发头的 200 流里，上游给帧打的是通用 429 错误码，此前会被车道容量标记
+判成车道级冷却。文案由测试与补丁对钉（`test_daily_cap_message_is_pinned_between_the_fork_patch_and_admission`），
+重建时改文案必须同改 admission。
 
 上代同文补丁 `cpa-v8.1.13-daily-cap.patch`、`cpa-v8.1.14-daily-cap.patch`、
 `cpa-v8.1.15-daily-cap.patch`、`cpa-v8.1.16-daily-cap.patch` 留作溯源对照：叠层正文逐字节相同，仅 hunk 偏移与

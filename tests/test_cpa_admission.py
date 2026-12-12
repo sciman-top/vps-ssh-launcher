@@ -3515,6 +3515,114 @@ def test_antigravity_credential_switch_429_classification() -> None:
     )
 
 
+def _current_fork_daily_cap_message() -> str:
+    """Render the daily-cap message of the patch the README names as the build input."""
+    root = Path(__file__).parents[1]
+    readme = (root / "scripts" / "patches" / "README.md").read_text(encoding="utf-8")
+    patch_name = re.search(r"## CPA 当前补丁\s+`(cpa-v[^`]+\.patch)`", readme)
+    assert patch_name is not None
+    patch = (root / "scripts" / "patches" / patch_name.group(1)).read_text(
+        encoding="utf-8"
+    )
+    template = re.search(
+        r'fmt\.Sprintf\("(antigravity daily credential cap reached, [^"]*)"',
+        patch,
+    )
+    assert template is not None
+    return template.group(1).replace("%d", "21955")
+
+
+def test_daily_cap_message_is_pinned_between_the_fork_patch_and_admission() -> None:
+    """The fork owns the cap message; admission recognises it by that literal.
+
+    Each side spells the prefix on its own (fmt.Sprintf in the patch,
+    antigravity_credential_switch_message here) and nothing tied them, so a
+    reworded patch at the next rebuild would have turned every daily-cap 429
+    into a lane-wide park without a test going red.
+    """
+    message = _current_fork_daily_cap_message()
+    assert "%d" not in message
+    switch = MODULE["antigravity_credential_switch_message"]
+    assert switch(message) is True
+    body = json.dumps(
+        {
+            "error": {
+                "message": message,
+                "type": "rate_limit_error",
+                "code": "rate_limit_exceeded",
+            }
+        }
+    ).encode()
+    assert MODULE["antigravity_credential_switch_429"](429, body) is True
+    # Near misses stay ordinary capacity: another kind of cap, the same words
+    # without the provider, or the same prefix without a remaining time.
+    assert (
+        switch("antigravity pool credential cap reached, 5 seconds remaining") is False
+    )
+    assert switch("daily credential cap reached, 5 seconds remaining") is False
+    assert switch("antigravity daily credential cap reached, no time left") is False
+
+
+@pytest.mark.parametrize(
+    ("route", "frame"),
+    [
+        (
+            "/v1/responses",
+            'event: error\ndata: {"type":"error","error":{"type":"invalid_request_error",'
+            '"code":"rate_limit_exceeded","message":"{message}","param":null},'
+            '"sequence_number":4}\n\n',
+        ),
+        (
+            "/v1/responses",
+            'event: response.failed\ndata: {"type":"response.failed","sequence_number":5,'
+            '"response":{"status":"failed","error":{"code":"rate_limit_exceeded",'
+            '"message":"{message}"}}}\n\n',
+        ),
+        (
+            "/v1/messages",
+            'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error",'
+            '"code":"rate_limit_exceeded","message":"{message}"}}\n\n',
+        ),
+    ],
+)
+def test_daily_cap_error_inside_a_stream_is_not_a_lane_park(
+    route: str, frame: str
+) -> None:
+    """A cap hit on a continuation leg parks one credential, not the lane.
+
+    The fork enforces its daily cap before every upstream send, a stream's
+    continuation legs included, so the cap 429 can arrive after the 200
+    headers are committed. Upstream stamps that in-stream frame with the
+    generic 429 code, which the lane's capacity markers read as lane-wide
+    exhaustion, and healthy sibling credentials would be refused with it.
+    The non-stream path already treats this message as a credential switch.
+    """
+    probe = StreamErrorProbe(
+        4096, lane(config(), "antigravity-oauth"), path=route, status=200
+    )
+    probe.feed(frame.replace("{message}", _current_fork_daily_cap_message()).encode())
+    probe.finish()
+    assert probe.has_error is True
+    assert probe.scope is None
+    assert probe.hold_reason is None
+    assert probe.retry_after is None
+    assert probe.model_retry_after is None
+
+
+def test_ordinary_quota_error_inside_a_stream_still_parks_the_lane() -> None:
+    """The narrowing is by message; a real quota 429 frame keeps its scope."""
+    probe = StreamErrorProbe(
+        4096, lane(config(), "antigravity-oauth"), path="/v1/responses", status=200
+    )
+    probe.feed(
+        b'event: error\ndata: {"type":"error","error":{"code":"rate_limit_exceeded",'
+        b'"message":"Resource has been exhausted (e.g. check quota)."}}\n\n'
+    )
+    probe.finish()
+    assert probe.has_error is True
+    assert probe.scope == "lane"
+
+
 def test_model_probe_success_cannot_clear_a_newer_model_failure(
     monkeypatch: Any,
 ) -> None:
@@ -7890,6 +7998,76 @@ def test_every_model_route_takes_the_lane_lease(tmp_path: Path, route: str) -> N
         assert response.status == 403
         assert data["error"]["code"] == "operator_review_required"
         assert _RecordingUpstream.received == []
+    finally:
+        client.close()
+        for service in (server, upstream):
+            service.shutdown()
+            service.server_close()
+        for running in (thread, worker):
+            running.join(timeout=2)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        (
+            "multipart/form-data; boundary=boundary",
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="model"\r\n\r\n'
+            b"gemini-3.8-flash-high\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="image"; filename="a.png"\r\n'
+            b"Content-Type: image/png\r\n\r\n"
+            b"\x89PNG\r\n"
+            b"--boundary--\r\n",
+        ),
+        ("application/x-www-form-urlencoded", b"model=gemini-3.8-flash-high&image=x"),
+        ("application/json", b'{"model":"gpt-6.2-astra"}'),
+    ],
+)
+def test_image_edits_are_refused_before_the_body_is_read(
+    tmp_path: Path, content_type: str, body: bytes
+) -> None:
+    """Upstream names this endpoint's model from a form field admission cannot read.
+
+    No lane and no declared-model check can apply to a request whose model is
+    unreadable, so it is refused like an encoded body instead of passing
+    through ungated. The JSON sibling keeps serving declared models.
+    """
+    upstream, worker = _serve_local(_RecordingUpstream)
+    _RecordingUpstream.received = []
+    loaded = config()
+    loaded["upstream_port"] = upstream.server_port
+    proxy = AdmissionProxy(loaded, state_path=risk_state_path(tmp_path))
+    server, thread = _serve_local(cast(Any, MODULE["Handler"]))
+    server.proxy = proxy
+    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    try:
+        client.request(
+            "POST",
+            "/v1/images/edits",
+            body=body,
+            headers={"Content-Type": content_type},
+        )
+        response = client.getresponse()
+        data = json.loads(response.read())
+        assert response.status == 415
+        assert data["error"]["code"] == "model_not_readable"
+        assert data["upstream_contacted"] is False
+        assert response.getheader("X-CPA-Admission-Reason") == "model_not_readable"
+        assert _RecordingUpstream.received == []
+        client.request(
+            "POST",
+            "/v1/images/generations",
+            body=b'{"model":"gpt-6.2-astra","prompt":"x"}',
+            headers={"Content-Type": "application/json"},
+        )
+        response = client.getresponse()
+        response.read()
+        assert response.status == 200
+        assert _RecordingUpstream.received == [
+            b'{"model":"gpt-6.2-astra","prompt":"x"}'
+        ]
     finally:
         client.close()
         for service in (server, upstream):

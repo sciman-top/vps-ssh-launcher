@@ -658,10 +658,13 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
   同次把 `requested_model` 的路径集合补齐到上游 v8.1.23 全部带顶层 `model` 的
   JSON 端点（`/v1/decisions`、`/v1/alpha/search`、`/v1/videos*`、`/v1/tts` 等），
   这些端点上的车道模型此前同样不取车道租约；原生 Gemini 路径的 `models/<名>`
-  前缀写法归一为裸名（上游 Antigravity 查找本就剥掉该前缀）。**仍未覆盖**：
-  multipart 的 `/v1/images/edits`（admission 不解析表单字段）与 websocket 的
-  `/v1/live`、`/v1/realtime*`——任何要声明图像编辑或实时模型的车道事务，
-  都必须先补这两处的模型名解析。
+  前缀写法归一为裸名（上游 Antigravity 查找本就剥掉该前缀）。**例外两处**：
+  `/v1/images/edits` 的模型名在表单字段里（上游 `c.PostForm("model")`），admission
+  读不到，按压缩体的同一先例在读取请求体之前回 `415 model_not_readable`
+  （`upstream_contacted=false`，2026-12-13）——该端点不经网关提供；要在网关上提供
+  图像编辑，先给 `requested_model` 补表单字段解析。websocket（`/v1/live`、
+  `/v1/realtime*` 与 `/v1/responses` 的升级传输）不是绕过而是不支持：admission
+  转发时剥掉 `Upgrade`/`Connection` 逐跳头，升级请求到不了上游。
 - **封号信号跨容器重建留证（2026-12-12）。** docker 只保留在役容器的日志，容器一重建，
   doctor `==credential-ban-signals==` 的 7 天窗就被截成该容器的年龄（12-12 一天重建
   3 次，只剩 47 分钟）。现在每条重建路径（`cpa-auto-update.sh`、`cpa_fork_rollout.ps1`
