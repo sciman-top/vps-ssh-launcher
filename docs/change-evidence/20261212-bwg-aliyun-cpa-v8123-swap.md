@@ -88,3 +88,11 @@ CPA/插件/zcode-start-plan等的最新版……"；任务中途用户裁决追�
 - 开名事务（目录/config 契约变更）走 full：`run_gates.ps1` 首轮挂 `lint:format`（`--sync` 把空列表写成多行，ruff format 修复后全绿）。
 - **Full receipt（权威本地绿）**：`PASS / Full / tree e4fc663643c81058c23100206845aacb4757c0bd1382333add1e5cd39970c3ed / 2079 tests / 336.8s / 2026-12-12T09:35:10Z`（本会话 ZCode 上下文此次 test 腿全绿，12-11 的 DACL 环境性失败未复现；`zcode-session-dacl-test-failures` 记忆保持为"按上下文漂移"口径）。
 - 推送后 CI receipt（权威绿）：push `3b06322` 后 CI run `48960281246` conclusion=success（`Static gates`、`Tests ubuntu/py3.11`、`ubuntu/py3.13`、`windows/py3.13`、`windows/py3.11` 5/5 绿）；`Documentation checks` run `48960281166` 亦 success。
+
+## 增补：用户删除 BWG 唯一 ChatGPT OAuth 账号（2026-12-12 换芯收口后，用户自主动作）
+
+- **事件**：用户经 CPA 管理面删除 ChatGPT OAuth 账号；`/opt/cliproxyapi/auths/` 清零（0 凭据），容器热重载 `running restarts=0`（原 v8.1.23 启动未变）。
+- **验证（只读，全部设计内降级，零红灯）**：readiness `HEALTH_OK`（OAuth 别名目录门天生 optional）；doctor `oauth_monitor=ABSENT_OPTIONAL`、`catalog_oauth_missing=gpt-6-luna,gpt-6.1-sol,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra`（如实列出，missing≠unknown）、`MODEL_IDS_UNKNOWN=none`、`MODEL_CONTEXT_DRIFT=none`、admission-integrity/semantic-policy OK、`credential_ban_signals_7d=0`、`lane-hold-chatgpt-oauth=OPEN`；唯一红=预期 `lane-hold=HELD antigravity-oauth:account_restricted` 包装判定。
+- **catalog 终态**：7 id——slot-1 API-key `gpt-6-astra`/`gpt-6.2-astra`（在役）+ 委派/插件 `deepseek-v4.1-flash`/`glm-5.3-flash`/`glm-5.3-flash-wb`/`hy4flash`/`mimo-v2.6-pro`。
+- **裁定：仓库零改动**。manifest 5 个 chatgpt-oauth 模型声明保留（与 claude-oauth 同款"声明在、凭据无"惰性墓碑形态；用户重挂账号即自动恢复）；`oauth_exclusions`/`codex_api_key_exclusions` 墓碑不动（readiness fail-closed 继续拦截旧名重现）；按退役铁律不做自动摘名——若需正式摘名走 [cpa-catalog-change-checklist.md](../runbooks/cpa-catalog-change-checklist.md) 由用户明示发起。
+- 事件账目登记于本节；探针遵守最小探测纪律（单次合并只读命令 + 一次 Observe）。
