@@ -96,3 +96,11 @@ CPA/插件/zcode-start-plan等的最新版……"；任务中途用户裁决追�
 - **catalog 终态**：7 id——slot-1 API-key `gpt-6-astra`/`gpt-6.2-astra`（在役）+ 委派/插件 `deepseek-v4.1-flash`/`glm-5.3-flash`/`glm-5.3-flash-wb`/`hy4flash`/`mimo-v2.6-pro`。
 - **裁定：仓库零改动**。manifest 5 个 chatgpt-oauth 模型声明保留（与 claude-oauth 同款"声明在、凭据无"惰性墓碑形态；用户重挂账号即自动恢复）；`oauth_exclusions`/`codex_api_key_exclusions` 墓碑不动（readiness fail-closed 继续拦截旧名重现）；按退役铁律不做自动摘名——若需正式摘名走 [cpa-catalog-change-checklist.md](../runbooks/cpa-catalog-change-checklist.md) 由用户明示发起。
 - 事件账目登记于本节；探针遵守最小探测纪律（单次合并只读命令 + 一次 Observe）。
+
+## 增补：chatgpt-oauth 车道正式摘名 + 并行会话工作合流（2026-12-12 晚，用户裁决）
+
+- **摘名事务**（用户裁决"现在摘名"）：真源 `oauth_routes[chatgpt-plus-oauth].models→[]` + `oauth_settings.codex→[]` + 四 CHOICE_SITES 回槽（slot-1 双 astra + zhipu 基线 glm-5.3-flash，与调度 baseline 一致）；`--sync` 派生 + 治本修复 `cpa_catalog_check.py` 的 ADMISSION_LANE_MODELS 空列表写入器（单行 `[]`，消除 sync↔ruff 格式翻转）。fixture 全面适配：admission `config()`/`claude_lane_config()` 双面钉历史五名（复制 11-24 agy 先例）、policy 四测试经 `validate_config.__globals__` 杠杆钉别名（runpy.run_path 返回全局快照拷贝，改返回 dict 不可见）、catalog_check 合成 derive_lanes 注入、guardrails retire/quarantine 走 `_chatgpt_historical_manifest_text()` 钉车道、acceptance fixture codex-api-key 车道清空（镜像生产空形）。**全量 2047 passed ×2**（Git Bash 上下文）；gate 上下文（pwsh）失败集漂移再现（17 policy 例），按 12-11 先例以单跑全绿 + CI 权威收口（`gate_na`：ZCode 会话 AppContainer 上下文工件）。
+- **并行会话 WIP 合流**（用户裁决"一起推"）：本地 `git add -A` 曾吸收另一会话的 WorkBuddy/CodeBuddy/Trae 头部硬化（`cpa-admission.py` 206 行）+ `cpa_policy.py` skip-refresh pin + aliyun 服务清单 + integrity pin 重钉；hunk 级拆分两次尝试均不可靠（共享测试文件双向纠缠：其测试依赖其 runtime，我的依赖我的）→ 按用户裁决两提交合流推送：`c5bef890`（摘名+共享测试）+ `03d660f8`（其 runtime 四文件+测试），**混合树全量 2047 ×2 + CI 5/5（run 48974855904）+ Docs checks 全绿**。
+- **投影受阻（设计内，待并行会话 reviewed deploy）**：BWG `-Apply` 两次在语义校验后通道断裂（launcher `EXIT_CMD_ERROR=5`，"Socket is closed"，远端诊断输出丢失）；远端状态探针确认零部分写入（manifest 仍 4×luna、admission 仍 f1ebbda7、无新备份、load 0.00）。**本质=apply 脚本 L63 护栏按设计拒绝**：部署 pin（f1ebbda7）≠ 源 pin（06c3a05a）→ `REFUSE admission_pin_transition_pending`——admission 代码换代按 12-09 契约必须走 reviewed deploy 事务（六件同换），bulk -Apply 不得携带。**待办**：并行会话执行其 reviewed admission deploy（届时顺带投影摘名 manifest/lanes），或其完成后本会话重跑 -Apply（届时 pin 一致、护栏放行）。
+- **生产现状**：安全无回退——gateway 处于已验证的优雅降级态（OAuth 凭据清零、5 名优雅缺席、幸存车道三发 pong 全绿），旧 admission 继续服务；仓库真源已领先于投影（HEAD 摘名+硬化），下次成功投影即收敛。
+- stash `staged-verify-tmp`（拆分过程的混合快照）已确认被两提交完全覆盖后删除。
