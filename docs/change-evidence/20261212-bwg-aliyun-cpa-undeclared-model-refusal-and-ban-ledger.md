@@ -158,3 +158,7 @@ doctor：投影 17/17 `MATCH`、`admission-integrity=OK`、`admission-health=OK`
 **边界**：`/v1/images/edits` 现在不再经网关提供（此前零流量、无声明模型支持）；
 要在网关上提供图像编辑，先给 `requested_model` 补表单字段解析。Aliyun 新容器启动约 1 分钟时
 日志里尚无 `credits sweep done`（`wb_sweep=NO_DATA` 为瞬态）。
+
+**GitHub CI 回执**：`b3a88fb2`（承载 `d800947e`）的 `CI` run `48999389187`（Static gates +
+Windows/Ubuntu × Python 3.11/3.13，5/5 `success`）与 `Documentation checks` run
+`48999389309`（`success`）。补丁文案对钉测试因此在四个平台上各跑过一遍。
