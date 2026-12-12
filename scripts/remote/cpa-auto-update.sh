@@ -59,6 +59,29 @@ write_status() {
   mv -f -- "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f -- "$tmp"
 }
 
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+# A container recreate discards docker's log for the old container, and with
+# it every per-credential ban signal the doctor's ==credential-ban-signals==
+# section reads. Copy the signal lines out first: one file per container id,
+# overwritten by a repeated harvest, so each container is counted exactly
+# once. This block is pinned byte-identical across every recreate path.
+harvest_credential_ban_signals() {
+  local container="$1" id file
+  id="$(docker inspect --format '{{.Id}}' "$container" 2>/dev/null)" || return 0
+  [[ "$id" =~ ^[0-9a-f]{64}$ ]] || return 0
+  mkdir -p "$CPA_BAN_LEDGER_DIR" 2>/dev/null || return 0
+  chmod 700 "$CPA_BAN_LEDGER_DIR" 2>/dev/null || true
+  file="$CPA_BAN_LEDGER_DIR/${id:0:12}.log"
+  {
+    docker logs -t "$container" 2>&1 | grep -E 'auth_file=' | grep -iE "$CPA_BAN_SIGNAL_PATTERN" || true
+    docker logs -t "$container" 2>&1 | grep -iE "$CPA_WB_PROBE_401_PATTERN" || true
+  } > "$file"
+  [[ -s "$file" ]] || rm -f "$file"
+  find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -name '*.log' -mtime +8 -delete 2>/dev/null || true
+}
+
 on_exit() {
   local code="${1:-$?}" result=failed
   DOCKER_START_PENDING=${DOCKER_START_PENDING:-0}
@@ -140,6 +163,7 @@ restore_verified() {
   cp -a "$BK/compose.yml" "$DIR/compose.yml" || rollback_failed=1
   if [[ "$rollback_failed" == 0 ]]; then
     ROLLBACK_STAGE=compose_up
+    harvest_credential_ban_signals cli-proxy-api
     (cd "$DIR" && docker compose up -d --pull never >>"$LOG" 2>&1) || rollback_failed=1
   fi
   if [[ "$rollback_failed" == 0 ]]; then
@@ -1818,6 +1842,7 @@ if [[ "${ROLLBACK_HUP:-0}" == 1 ]]; then
   rollback 129
 fi
 [[ "$UPDATER_SIGNAL" == 0 ]] || rollback "$UPDATER_SIGNAL"
+harvest_credential_ban_signals cli-proxy-api
 MUTATION_STARTED=1
 DOCKER_START_PENDING=1
 [[ "$UPDATER_SIGNAL" == 0 ]] || rollback "$UPDATER_SIGNAL"

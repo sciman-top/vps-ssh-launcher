@@ -3695,10 +3695,35 @@ echo "==credential-ban-signals=="
 # that failed closed on it would block every unrelated projection. What it must
 # do is make the attribution visible in one place, so "which account is dead"
 # is answered by the gate instead of by grepping 168h of container logs.
+#
+# docker keeps a container's log only until the next recreate, which used to
+# reset this window to the container's age (three recreates in one day left
+# 47 minutes of a 7-day window). Every recreate path now copies the outgoing
+# container's signal lines into CPA_BAN_LEDGER_DIR first, one file per
+# container id; see harvest_credential_ban_signals in cpa-auto-update.sh.
+# The two patterns below are pinned identical to that harvester by test.
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+# The live container log plus every harvested line still inside the window.
+# Harvested lines carry docker's own -t timestamp, so one 168h cutoff covers
+# both halves; live lines have no prefix and always pass the awk filter.
+cpa_ban_evidence_168h() {
+  local cutoff
+  cutoff="$(date -u -d '168 hours ago' +%Y-%m-%dT%H:%M:%S)"
+  {
+    docker logs --since 168h "$1" 2>&1 || true
+    if [ -d "$CPA_BAN_LEDGER_DIR" ]; then
+      find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -type f -name '*.log' -exec cat {} + 2>/dev/null \
+        | awk -v cutoff="$cutoff" '$0 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ || substr($0, 1, 19) >= cutoff' \
+        || true
+    fi
+  }
+}
 BAN_TMP="$DIAGNOSTIC_DIR/cpa-doctor-ban-7d.log"
-docker logs --since 168h cli-proxy-api 2>&1 \
+cpa_ban_evidence_168h cli-proxy-api \
   | grep -E 'auth_file=' \
-  | grep -iE 'invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008' \
+  | grep -iE "$CPA_BAN_SIGNAL_PATTERN" \
   > "$BAN_TMP" 2>/dev/null || true
 BAN_SIGNALS_7D=$(wc -l < "$BAN_TMP")
 echo "credential_ban_signals_7d=$BAN_SIGNALS_7D"
@@ -3734,11 +3759,12 @@ for marker in invalid_grant "invalidated oauth token" TOS_VIOLATION PERMISSION_D
   echo "credential_ban_kind=$marker_label n=${marker_count:-0}"
 done
 rm -f "$BAN_TMP"
+echo "credential_ban_ledger_files=$(find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -type f -name '*.log' 2>/dev/null | wc -l)"
 # Observation-only: surface dead/disabled WorkBuddy credentials that the plugin
 # failover probe keeps hitting with HTTP 401 every 10 minutes.
 WB_PROBE_401_TMP="$DIAGNOSTIC_DIR/cpa-doctor-wb-probe-401-7d.log"
-docker logs --since 168h cli-proxy-api 2>&1 \
-  | grep -iE '\[workbuddy\].*failover probe failed.*HTTP 401' \
+cpa_ban_evidence_168h cli-proxy-api \
+  | grep -iE "$CPA_WB_PROBE_401_PATTERN" \
   > "$WB_PROBE_401_TMP" 2>/dev/null || true
 WB_PROBE_401_7D=$(wc -l < "$WB_PROBE_401_TMP")
 WB_PROBE_401_AUTHS=$(awk '{
@@ -3749,7 +3775,7 @@ WB_PROBE_401_AUTHS=$(awk '{
 rm -f "$WB_PROBE_401_TMP"
 echo "workbuddy_failover_probe_401_7d=$WB_PROBE_401_7D"
 echo "workbuddy_failover_probe_401_auths_7d=$WB_PROBE_401_AUTHS"
-echo "credential_ban_coverage=retained container logs only (168h); container recreation resets coverage; this is an observation, not a gate; labels are sha256[:8] of the auth file name matching the oauth-monitor section; a nonzero count means inspect the matching credential and the provider console before spending more quota on it"
+echo "credential_ban_coverage=retained container logs (168h) plus the lines each container recreate harvested from the outgoing container (credential-ban-ledger, pruned after 8 days); this is an observation, not a gate; labels are sha256[:8] of the auth file name matching the oauth-monitor section; a nonzero count means inspect the matching credential and the provider console before spending more quota on it"
 
 echo "==model-substitution-by-credential=="
 # The model-substitution section above counts pairs, which hides WHICH account

@@ -662,6 +662,17 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
   multipart 的 `/v1/images/edits`（admission 不解析表单字段）与 websocket 的
   `/v1/live`、`/v1/realtime*`——任何要声明图像编辑或实时模型的车道事务，
   都必须先补这两处的模型名解析。
+- **封号信号跨容器重建留证（2026-12-12）。** docker 只保留在役容器的日志，容器一重建，
+  doctor `==credential-ban-signals==` 的 7 天窗就被截成该容器的年龄（12-12 一天重建
+  3 次，只剩 47 分钟）。现在每条重建路径（`cpa-auto-update.sh`、`cpa_fork_rollout.ps1`
+  的 BWG/Aliyun 换芯、`cpa_aliyun_guardrails.ps1 -Apply`）在 `compose up` 之前先调
+  `harvest_credential_ban_signals`，把即将销毁的容器里匹配信号行的内容按容器 ID 写到
+  `/var/lib/vps-ssh-launcher/credential-ban-ledger/<id 前 12 位>.log`（幂等覆写、8 天后
+  清理、仅 root 可读）；doctor 读「在役日志 + 账本」并仍按 168h 过滤，输出多了
+  `credential_ban_ledger_files=N`。Aliyun `-Observe` 同步打印 `credential_ban_signals_7d`。
+  分类与哈希逻辑仍只在 doctor 一处，四份留存函数由测试钉成字节一致。
+  **没有采用** CPA 原生 `logging-to-file`：上游 `ConfigureLogOutput` 是在文件与 stdout
+  之间切换，开启后 `docker logs` 变空，现有所有读容器日志的检查都会失效。
 
 - 现役五条 lane 分别是 `chatgpt-oauth`（`models` 已于 2026-12-12 随用户删除唯一
   ChatGPT OAuth 账号清空；`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` /

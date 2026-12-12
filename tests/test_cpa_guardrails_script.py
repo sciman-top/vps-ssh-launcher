@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Callable, cast
@@ -6001,6 +6002,298 @@ class CpaAdmissionContractParityTests(unittest.TestCase):
             '[ "$(sha256sum "$ADMISSION_SCRIPT" | awk \'{print $1}\')" =\n',
             self.apply_source,
         )
+
+
+def _ban_ledger_text(relative: str) -> str:
+    """Read a script with its own line ending normalised to LF."""
+    raw = (Path(__file__).parents[1] / relative).read_bytes().decode("utf-8")
+    return raw.replace("\r\n", "\n")
+
+
+def _ban_ledger_block(text: str, start: str, function: str) -> str:
+    """Cut one top-level definition, from its first variable to its closing brace."""
+    begin = text.index(start)
+    opening = text.index(function, begin)
+    return text[begin : text.index("\n}\n", opening) + 3]
+
+
+class CpaBanLedgerTests(ScriptValidationMixin, unittest.TestCase):
+    """Per-credential ban evidence must outlive the container that produced it.
+
+    docker drops a container's log when the container is recreated. The
+    doctor's ==credential-ban-signals== window therefore shrank to the
+    container's age: on 2026-12-12 three recreates left 47 minutes of a
+    7-day window. Every recreate path now harvests the outgoing container's
+    signal lines first, and the doctor reads the live log plus that ledger.
+    """
+
+    LEDGER_START = 'CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-'
+    HARVESTER = "harvest_credential_ban_signals() {"
+    EVIDENCE = "cpa_ban_evidence_168h() {"
+
+    def test_harvester_block_is_identical_in_every_recreate_path(self) -> None:
+        texts = {
+            path: _ban_ledger_text(path)
+            for path in (
+                "scripts/remote/cpa-auto-update.sh",
+                "scripts/cpa_fork_rollout.ps1",
+                "scripts/cpa_aliyun_guardrails.ps1",
+            )
+        }
+        # The BWG and Aliyun swaps are separate here-strings in the rollout.
+        self.assertEqual(
+            {path: text.count(self.HARVESTER) for path, text in texts.items()},
+            {
+                "scripts/remote/cpa-auto-update.sh": 1,
+                "scripts/cpa_fork_rollout.ps1": 2,
+                "scripts/cpa_aliyun_guardrails.ps1": 1,
+            },
+        )
+        reference = _ban_ledger_block(
+            texts["scripts/remote/cpa-auto-update.sh"],
+            self.LEDGER_START,
+            self.HARVESTER,
+        )
+        self.assertEqual(texts["scripts/cpa_fork_rollout.ps1"].count(reference), 2)
+        self.assertIn(reference, texts["scripts/cpa_aliyun_guardrails.ps1"])
+
+        def variables(block: str) -> list[str]:
+            return [line for line in block.splitlines() if line.startswith("CPA_")]
+
+        # The readers must agree with the writers on what a signal line is,
+        # and both readers must apply the same 168h cutoff.
+        doctor = _ban_ledger_text("scripts/remote/cpa-guardrail-doctor.sh")
+        readers = [
+            _ban_ledger_block(text, self.LEDGER_START, self.EVIDENCE)
+            for text in (doctor, texts["scripts/cpa_aliyun_guardrails.ps1"])
+        ]
+        self.assertEqual(len(variables(reference)), 3)
+        for reader in readers:
+            self.assertEqual(variables(reader), variables(reference))
+        self.assertEqual(
+            readers[0].split("\n" + self.EVIDENCE, 1)[1],
+            readers[1].split("\n" + self.EVIDENCE, 1)[1],
+        )
+
+    def test_every_recreate_harvests_the_outgoing_container_first(self) -> None:
+        updater = _ban_ledger_text("scripts/remote/cpa-auto-update.sh")
+        for anchor in (
+            "harvest_credential_ban_signals cli-proxy-api\nMUTATION_STARTED=1\n",
+            "    ROLLBACK_STAGE=compose_up\n"
+            "    harvest_credential_ban_signals cli-proxy-api\n"
+            '    (cd "$DIR" && docker compose up -d --pull never',
+        ):
+            self.assertEqual(updater.count(anchor), 1, anchor)
+        rollout = _ban_ledger_text("scripts/cpa_fork_rollout.ps1")
+        for anchor in (
+            'harvest_credential_ban_signals "$CONTAINER"\n'
+            "PRE_RESTART_TS=$(date -u -d '2 seconds ago' +%FT%TZ)\n"
+            '(cd "$DIR" && docker compose up -d --force-recreate',
+            '    harvest_credential_ban_signals "$CONTAINER"\n'
+            '    (cd "$DIR" && docker compose up -d --force-recreate --pull never)'
+            " || log 'ROLLBACK_RECREATE_FAILED'",
+        ):
+            self.assertEqual(rollout.count(anchor), 2, anchor)
+        aliyun = _ban_ledger_text("scripts/cpa_aliyun_guardrails.ps1")
+        harvest = aliyun.index("harvest_credential_ban_signals cli-proxy-api-cn")
+        self.assertLess(aliyun.index(self.HARVESTER), harvest)
+        # -KeepaliveOnly recreates nothing, so it exits before the harvest.
+        self.assertLess(
+            aliyun.index("ALIYUN_GUARDRAILS_APPLIED keepalive_only=1"), harvest
+        )
+        self.assertLess(
+            harvest,
+            aliyun.index(
+                "docker compose -f /opt/cliproxyapi-cn/compose.yml up -d "
+                "--force-recreate"
+            ),
+        )
+        doctor = _ban_ledger_text("scripts/remote/cpa-guardrail-doctor.sh")
+        section = doctor.split('echo "==credential-ban-signals=="', 1)[1].split(
+            'echo "==model-substitution-by-credential=="', 1
+        )[0]
+        # Still an observation: a ban wave never fails the contract.
+        self.assertNotIn("mark_fail", section)
+        self.assertIn("this is an observation, not a gate", section)
+        self.assertEqual(section.count("cpa_ban_evidence_168h cli-proxy-api"), 2)
+        self.assertNotIn("docker logs --since 168h cli-proxy-api 2>&1", section)
+
+    def _run_bash(self, harness: str, environment: dict[str, str]) -> str:
+        bash = self._resolve_bash()
+        if bash is None:
+            self.skipTest("bash unavailable for the ban-ledger probe")
+        result = subprocess.run(
+            self._bash_command(bash, "-c", harness),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={**os.environ, **environment},
+            timeout=90,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def _harvester(self) -> str:
+        return _ban_ledger_block(
+            _ban_ledger_text("scripts/remote/cpa-auto-update.sh"),
+            self.LEDGER_START,
+            self.HARVESTER,
+        )
+
+    def test_harvester_copies_each_containers_signal_lines_once(self) -> None:
+        signal_a = (
+            "2026-12-12T01:00:00.000000000Z [warn] upstream execution failed: "
+            "provider=antigravity auth=auth_file=acc-a.json err=403 TOS_VIOLATION"
+        )
+        noise = "2026-12-12T01:00:01.000000000Z [info] POST /v1/responses 200"
+        signal_b = (
+            "2026-12-12T01:00:02.000000000Z [warn] upstream execution failed: "
+            "provider=codex auth=auth_file=acc-b.json err=invalid_grant"
+        )
+        probe_401 = (
+            "2026-12-12T01:00:03.000000000Z [error] [workbuddy] failover "
+            "probe failed HTTP 401 auth=acc-c.json"
+        )
+        harness = (
+            "set -Eeuo pipefail\n"
+            'export CPA_BAN_LEDGER_DIR="$LEDGER"\n'
+            "docker() {\n"
+            '  case "$1 $2" in\n'
+            '    "inspect --format") printf \'%s\\n\' "$INSPECT" ;;\n'
+            '    "logs -t") printf \'%s\\n\' "$LOG_LINES" ;;\n'
+            "    *) return 1 ;;\n"
+            "  esac\n"
+            "}\n" + self._harvester() + "\n"
+            # A container that is harvested twice (a recreate that failed
+            # after the harvest) must not be counted twice.
+            "harvest_credential_ban_signals cpa\n"
+            "harvest_credential_ban_signals cpa\n"
+            'echo "--files--"\n'
+            'ls -1 "$CPA_BAN_LEDGER_DIR"\n'
+            'echo "--content--"\n'
+            'cat "$CPA_BAN_LEDGER_DIR"/*.log\n'
+        )
+        bash = self._resolve_bash()
+        if bash is None:
+            self.skipTest("bash unavailable for the ban-ledger probe")
+
+        def harvest(ledger: Path, inspect: str, lines: list[str]) -> list[str]:
+            environment = {
+                "LEDGER": self._bash_path(bash, ledger),
+                "INSPECT": inspect,
+                "LOG_LINES": "\n".join(lines),
+            }
+            if ledger.exists():
+                stale = ledger / "aaaaaaaaaaaa.log"
+                stale.write_text("stale\n", encoding="utf-8")
+                nine_days_ago = time.time() - 9 * 86400
+                os.utime(stale, (nine_days_ago, nine_days_ago))
+            return self._run_bash(harness, environment).splitlines()
+
+        container_id = "0123456789abcdef" * 4
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger = root / "ledger"
+            ledger.mkdir()
+            fresh = ledger / "feedfacefeed.log"
+            fresh.write_text("fresh\n", encoding="utf-8")
+            output = harvest(
+                ledger, container_id, [signal_a, noise, signal_b, probe_401]
+            )
+            # One file per container id, named by the first 12 id characters.
+            self.assertEqual(
+                sorted(line for line in output if line.endswith(".log")),
+                ["0123456789ab.log", "feedfacefeed.log"],
+            )
+            for signal in (signal_a, signal_b, probe_401):
+                self.assertEqual(output.count(signal), 1, signal)
+            self.assertNotIn(noise, output)
+            self.assertIn("fresh", output)
+
+            # No signal lines: nothing is written, and a file left empty by
+            # an earlier harvest is removed rather than kept as a shell.
+            output = harvest(ledger, container_id, [noise])
+            self.assertEqual(
+                [line for line in output if line.endswith(".log")], ["feedfacefeed.log"]
+            )
+
+            # A docker that cannot name a real container id (the stubbed test
+            # environments) must make the harvester a no-op: nothing is
+            # written and nothing already in the ledger is pruned, not even
+            # the stale file the helper drops in before every run.
+            untouched = root / "untouched"
+            untouched.mkdir()
+            (untouched / "bbbbbbbbbbbb.log").write_text("keep\n", encoding="utf-8")
+            for inspect in ("", "stub", container_id[:32]):
+                output = harvest(untouched, inspect, [signal_a])
+                self.assertEqual(
+                    output,
+                    [
+                        "--files--",
+                        "aaaaaaaaaaaa.log",
+                        "bbbbbbbbbbbb.log",
+                        "--content--",
+                        "stale",
+                        "keep",
+                    ],
+                    inspect,
+                )
+
+    def test_doctor_evidence_merges_harvested_lines_inside_the_window(self) -> None:
+        doctor = _ban_ledger_text("scripts/remote/cpa-guardrail-doctor.sh")
+        block = _ban_ledger_block(doctor, self.LEDGER_START, self.EVIDENCE)
+        harness = (
+            "set -Eeuo pipefail\n"
+            'export CPA_BAN_LEDGER_DIR="$LEDGER"\n'
+            "docker() {\n"
+            '  case "$1 $2 $3" in\n'
+            '    "logs --since 168h") printf \'%s\\n\' "$LIVE_LINES" ;;\n'
+            "    *) return 1 ;;\n"
+            "  esac\n"
+            "}\n" + block + "\n"
+            'if [ "$MODE" = with-ledger ]; then\n'
+            '  mkdir -p "$CPA_BAN_LEDGER_DIR"\n'
+            "  recent=\"$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%S)\"\n"
+            "  old=\"$(date -u -d '200 hours ago' +%Y-%m-%dT%H:%M:%S)\"\n"
+            '  printf \'%s.000000000Z %s\\n\' "$recent" "$RECENT" > "$CPA_BAN_LEDGER_DIR/aaaaaaaaaaaa.log"\n'
+            '  printf \'%s.000000000Z %s\\n\' "$old" "$OLD" >> "$CPA_BAN_LEDGER_DIR/aaaaaaaaaaaa.log"\n'
+            "fi\n"
+            "cpa_ban_evidence_168h cli-proxy-api\n"
+        )
+        live = "live auth_file=acc-live.json TOS_VIOLATION"
+        recent = "harvested-recent auth_file=acc-a.json TOS_VIOLATION"
+        old = "harvested-old auth_file=acc-b.json invalid_grant"
+        bash = self._resolve_bash()
+        if bash is None:
+            self.skipTest("bash unavailable for the ban-ledger probe")
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = self._bash_path(bash, Path(directory) / "ledger")
+            common = {
+                "LEDGER": ledger,
+                "LIVE_LINES": live,
+                "RECENT": recent,
+                "OLD": old,
+            }
+            output = self._run_bash(harness, {**common, "MODE": "with-ledger"})
+            # The harvested line keeps docker's -t prefix; the live one has none.
+            lines = output.splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[0], live)
+            self.assertRegex(lines[1], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z ")
+            self.assertTrue(lines[1].endswith(recent))
+            self.assertNotIn(old, output)
+            # Without a ledger the window is the live container log alone.
+            output = self._run_bash(
+                harness,
+                {
+                    **common,
+                    "LEDGER": self._bash_path(bash, Path(directory) / "absent"),
+                    "MODE": "none",
+                },
+            )
+            self.assertEqual(output.splitlines(), [live])
 
 
 if __name__ == "__main__":

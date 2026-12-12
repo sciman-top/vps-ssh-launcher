@@ -232,6 +232,28 @@ umask 077
 MODE='__MODE__'
 DIR=/opt/cliproxyapi
 CONTAINER=cli-proxy-api
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+# A container recreate discards docker's log for the old container, and with
+# it every per-credential ban signal the doctor's ==credential-ban-signals==
+# section reads. Copy the signal lines out first: one file per container id,
+# overwritten by a repeated harvest, so each container is counted exactly
+# once. This block is pinned byte-identical across every recreate path.
+harvest_credential_ban_signals() {
+  local container="$1" id file
+  id="$(docker inspect --format '{{.Id}}' "$container" 2>/dev/null)" || return 0
+  [[ "$id" =~ ^[0-9a-f]{64}$ ]] || return 0
+  mkdir -p "$CPA_BAN_LEDGER_DIR" 2>/dev/null || return 0
+  chmod 700 "$CPA_BAN_LEDGER_DIR" 2>/dev/null || true
+  file="$CPA_BAN_LEDGER_DIR/${id:0:12}.log"
+  {
+    docker logs -t "$container" 2>&1 | grep -E 'auth_file=' | grep -iE "$CPA_BAN_SIGNAL_PATTERN" || true
+    docker logs -t "$container" 2>&1 | grep -iE "$CPA_WB_PROBE_401_PATTERN" || true
+  } > "$file"
+  [[ -s "$file" ]] || rm -f "$file"
+  find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -name '*.log' -mtime +8 -delete 2>/dev/null || true
+}
 UPSTREAM_TAG='__TAG__'
 OLD_IMAGE='__OLD_IMAGE__'
 NEW_IMAGE='__NEW_IMAGE__'
@@ -370,6 +392,7 @@ rollback() {
     log "ROLLBACK_BEGIN rc=$rc"
     cp -a "$BK/compose.yml" "$COMPOSE.rollback"
     mv -f "$COMPOSE.rollback" "$COMPOSE"
+    harvest_credential_ban_signals "$CONTAINER"
     (cd "$DIR" && docker compose up -d --force-recreate --pull never) || log 'ROLLBACK_RECREATE_FAILED'
     if [ "$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)" = "$OLD_ID" ]; then
       log 'ROLLBACK_IMAGE_ID_OK'
@@ -408,6 +431,7 @@ os.chmod(temporary, path.stat().st_mode & 0o777)
 os.replace(temporary, path)
 PY
 (cd "$DIR" && docker compose config --quiet)
+harvest_credential_ban_signals "$CONTAINER"
 PRE_RESTART_TS=$(date -u -d '2 seconds ago' +%FT%TZ)
 (cd "$DIR" && docker compose up -d --force-recreate --pull never)
 
@@ -497,6 +521,28 @@ umask 077
 MODE='__MODE__'
 DIR=/opt/cliproxyapi-cn
 CONTAINER=cli-proxy-api-cn
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+# A container recreate discards docker's log for the old container, and with
+# it every per-credential ban signal the doctor's ==credential-ban-signals==
+# section reads. Copy the signal lines out first: one file per container id,
+# overwritten by a repeated harvest, so each container is counted exactly
+# once. This block is pinned byte-identical across every recreate path.
+harvest_credential_ban_signals() {
+  local container="$1" id file
+  id="$(docker inspect --format '{{.Id}}' "$container" 2>/dev/null)" || return 0
+  [[ "$id" =~ ^[0-9a-f]{64}$ ]] || return 0
+  mkdir -p "$CPA_BAN_LEDGER_DIR" 2>/dev/null || return 0
+  chmod 700 "$CPA_BAN_LEDGER_DIR" 2>/dev/null || true
+  file="$CPA_BAN_LEDGER_DIR/${id:0:12}.log"
+  {
+    docker logs -t "$container" 2>&1 | grep -E 'auth_file=' | grep -iE "$CPA_BAN_SIGNAL_PATTERN" || true
+    docker logs -t "$container" 2>&1 | grep -iE "$CPA_WB_PROBE_401_PATTERN" || true
+  } > "$file"
+  [[ -s "$file" ]] || rm -f "$file"
+  find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -name '*.log' -mtime +8 -delete 2>/dev/null || true
+}
 UPSTREAM_TAG='__TAG__'
 OLD_IMAGE='__OLD_IMAGE__'
 NEW_IMAGE='__NEW_IMAGE__'
@@ -640,6 +686,7 @@ rollback() {
     log "ROLLBACK_BEGIN rc=$rc"
     cp -a "$BK/compose.yml" "$COMPOSE.rollback"
     mv -f "$COMPOSE.rollback" "$COMPOSE"
+    harvest_credential_ban_signals "$CONTAINER"
     (cd "$DIR" && docker compose up -d --force-recreate --pull never) || log 'ROLLBACK_RECREATE_FAILED'
     wait_readiness && log 'ROLLBACK_READINESS_OK' || log 'ROLLBACK_READINESS_FAILED'
     log "ROLLBACK_DONE backup=$BK"
@@ -673,6 +720,7 @@ os.chmod(temporary, path.stat().st_mode & 0o777)
 os.replace(temporary, path)
 PY
 (cd "$DIR" && docker compose config --quiet)
+harvest_credential_ban_signals "$CONTAINER"
 PRE_RESTART_TS=$(date -u -d '2 seconds ago' +%FT%TZ)
 (cd "$DIR" && docker compose up -d --force-recreate --pull never)
 

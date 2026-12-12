@@ -358,6 +358,29 @@ else
   echo "wb_sweep=NO_DATA"
 fi
 
+echo "==credential-ban-signals=="
+# The same evidence the BWG doctor reads: the live container log plus
+# whatever the recreate paths harvested before discarding a container.
+# Observation only; a ban wave never fails observe.
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+cpa_ban_evidence_168h() {
+  local cutoff
+  cutoff="$(date -u -d '168 hours ago' +%Y-%m-%dT%H:%M:%S)"
+  {
+    docker logs --since 168h "$1" 2>&1 || true
+    if [ -d "$CPA_BAN_LEDGER_DIR" ]; then
+      find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -type f -name '*.log' -exec cat {} + 2>/dev/null \
+        | awk -v cutoff="$cutoff" '$0 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ || substr($0, 1, 19) >= cutoff' \
+        || true
+    fi
+  }
+}
+CPA_BAN_SIGNALS_7D="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -E 'auth_file=' | grep -icE "$CPA_BAN_SIGNAL_PATTERN" || true)"
+echo "credential_ban_signals_7d=${CPA_BAN_SIGNALS_7D:-0}"
+echo "credential_ban_ledger_files=$(find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -type f -name '*.log' 2>/dev/null | wc -l)"
+
 echo "==fail2ban=="
 if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
   fail2ban-client status cpa-cn-gateway | tr '\n' ' '; echo ""
@@ -669,6 +692,30 @@ F2BJ
 fail2ban-client reload
 fail2ban-client status cpa-cn-gateway
 echo "FAIL2BAN_CPA_CN_READY"
+
+CPA_BAN_LEDGER_DIR="${CPA_BAN_LEDGER_DIR:-/var/lib/vps-ssh-launcher/credential-ban-ledger}"
+CPA_BAN_SIGNAL_PATTERN='invalid_grant|invalidated oauth token|TOS_VIOLATION|PERMISSION_DENIED|11140|account[ _](has[ _]been[ _])?(suspended|disabled|deactivated|restricted)|insufficient_quota|6008'
+CPA_WB_PROBE_401_PATTERN='\[workbuddy\].*failover probe failed.*HTTP 401'
+# A container recreate discards docker's log for the old container, and with
+# it every per-credential ban signal the doctor's ==credential-ban-signals==
+# section reads. Copy the signal lines out first: one file per container id,
+# overwritten by a repeated harvest, so each container is counted exactly
+# once. This block is pinned byte-identical across every recreate path.
+harvest_credential_ban_signals() {
+  local container="$1" id file
+  id="$(docker inspect --format '{{.Id}}' "$container" 2>/dev/null)" || return 0
+  [[ "$id" =~ ^[0-9a-f]{64}$ ]] || return 0
+  mkdir -p "$CPA_BAN_LEDGER_DIR" 2>/dev/null || return 0
+  chmod 700 "$CPA_BAN_LEDGER_DIR" 2>/dev/null || true
+  file="$CPA_BAN_LEDGER_DIR/${id:0:12}.log"
+  {
+    docker logs -t "$container" 2>&1 | grep -E 'auth_file=' | grep -iE "$CPA_BAN_SIGNAL_PATTERN" || true
+    docker logs -t "$container" 2>&1 | grep -iE "$CPA_WB_PROBE_401_PATTERN" || true
+  } > "$file"
+  [[ -s "$file" ]] || rm -f "$file"
+  find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -name '*.log' -mtime +8 -delete 2>/dev/null || true
+}
+harvest_credential_ban_signals cli-proxy-api-cn
 
 # Restart CPA container & admission to pick up hardened config
 docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never
