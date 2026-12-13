@@ -39,11 +39,25 @@
 - **Aliyun Apply**（`09:11:17Z`）：备份 `/root/cpa-aliyun-guardrails-backup-20261213T091117.742808919Z`、5/5 `PROJECTION_HASH_VERIFIED`、`CN_CONFIG_HARDENING_APPLIED`、`ALIYUN_GUARDRAILS_APPLIED`。
 - **Aliyun Observe 复验**（`09:11:33Z`）：**`ALIYUN_CPA_OBSERVE=OK`**、`models_count=8 models=['deepseek-v4.1-flash', 'deepseek-v4.1-flash-trae', 'glm-5.3-flash', 'glm-5.3-flash-trae', 'glm-5.3-flash-wb', 'hy4flash', 'mimo-v2.6-pro', 'mimo-v2.6-pro-trae']`、`catalog_contract expected_count=8 undeclared=[] missing=[]`、`plugin_contract undeclared_enabled=[]`。
 
-### 3. BWG（因大脚本 SSH 传输 `Socket is closed` 暂缓）
+### 3. BWG 根因修复、五件原子换代与全量投影（提交 `86b632fe`，`09:21Z–09:22Z`）
 
-- `scripts/cpa_bwg_guardrails.ps1 -Apply` 在本地 `go-re2` 校验后发送大脚本时复现 `Command failed: Socket is closed`（退出码 `5`），而只读 doctor 小脚本稳定通过且确认 BWG 服务正常在线（`cli-proxy-api`、`8317`/`8318`/`8443`、`POLICY_OK`）。待排查大脚本 `StreamStdin` 传输或切换链路后补跑 BWG `-Apply` 与严格 doctor 复验。
+- **根因定位与修复**：定位到 `cpa_bwg_guardrails.ps1 -Apply` 连续报 `Socket is closed` 并非网络断连，而是 `vps_ssh_launcher/execution.py` 在发送大 `stdin_data` 时未捕获远端提前关闭并 drain stdout/stderr，导致按设计触发的 `REFUSE admission_pin_transition_pending` 被吞成 `Socket is closed`。修复 `vps_ssh_launcher/execution.py` 并补充回归测试（提交 `86b632fe`）。
+- **五件原子 admission 换代事务**（`09:21:46Z`）：在维护锁下备份至 `/root/cpa-bwg-admission-rotate-20261213T092146Z`，原子替换 `/opt/cliproxyapi/cpa-admission.py`、`cpa-admission.json`、`cpa_provider_routes.json`、`/usr/local/libexec/cpa_request_guard.py`（含新 `SOURCE_SHA256`）与 `/etc/vps-ssh-launcher/cpa-admission.sha256`，重启 `cpa-admission.service` 并验通 `/healthz`（`BWG_ADMISSION_ROTATED_OK`）。
+- **BWG 全量 `-Apply`**（`09:22:04Z`）：备份 `/root/cpa-guardrails-backup-20261213T092204.865488531Z`，17/17 `PROJECTION_HASH_VERIFIED`、`config-mount-bytes=MATCH`、`HEALTH_OK`、`READY_STATUS=200`、`models=10`、`GUARDRAILS_APPLIED`。
+- **BWG Doctor 复验**（`09:22:31Z`）：`admission-integrity=OK`、`admission-health=OK`、`POLICY_OK`、`semantic-policy=OK`、`MODEL_ALIAS_CONFIG=OK`、`MODEL_IDS` 10 模型全齐、`credential_ban_signals_7d=0`、全部语法检查 `OK`；唯一既有预期项为 `lane-hold=HELD antigravity-oauth:account_restricted`。
+
+## 受控实战验收（生成级、单发零重试，`09:23Z`）
+
+- **Aliyun 本机回环 `127.0.0.1:8318`（经 admission 全链，各间隔 6s，零重试）**：
+  - `deepseek-v4.1-flash-trae`：HTTP `200`、`served=deepseek-v4.1-flash`、`finish=stop`、`'pong'`、`1.316s` — **`LIVE_ACCEPTED`**。
+  - `glm-5.3-flash-trae`：HTTP `200`、`served=glm-5.3-flash`、`finish=stop`、`'pong'`、`2.196s` — **`LIVE_ACCEPTED`**。
+  - `mimo-v2.6-pro-trae`：HTTP `200`、`served=mimo-v2.6-pro`、`finish=stop`、`'pong'`、`2.213s` — **`LIVE_ACCEPTED`**。
+- **BWG 本机回环 `127.0.0.1:8318`（跨洋委派经 `aliyun-cn-cpa` 至 Aliyun Trae CN，单发零重试）**：
+  - `/v1/models`：`total=10`，`trae_present=['deepseek-v4.1-flash-trae', 'glm-5.3-flash-trae', 'mimo-v2.6-pro-trae']`。
+  - `deepseek-v4.1-flash-trae`：HTTP `200`、`served=deepseek-v4.1-flash`、`finish=stop`、`'pong'`、`2.461s` — **`LIVE_ACCEPTED`**。
 
 ## 回滚入口
 
-- **Aliyun**：在维护锁下自 `/root/cpa-aliyun-guardrails-backup-20261213T084122.815704032Z` 恢复 `config.yaml` 与投影文件，并重启 `cli-proxy-api-cn` 与 `cpa-admission-cn.service`。
+- **Aliyun**：在维护锁下自 `/root/cpa-aliyun-guardrails-backup-20261213T091117.742808919Z` 恢复 `config.yaml` 与投影文件，并重启 `cli-proxy-api-cn` 与 `cpa-admission-cn.service`。
+- **BWG**：在维护锁下自 `/root/cpa-guardrails-backup-20261213T092204.865488531Z` 与 `/root/cpa-bwg-admission-rotate-20261213T092146Z` 恢复，并按 `cpa_bwg_guardrails.ps1 -Observe` 复验。
 - Git 回滚不能代替远端恢复。
