@@ -80,7 +80,7 @@ AskUserQuestion 获确认"正常，继续 Aliyun"，插件一项获裁决"升级
 ## 证据边界
 
 - 受控探针全部遵守最小探测纪律（每模型 n=1、零重试）；两台各重建两次（CPA 换芯、Aliyun 另有插件事务），每次重建后插件对每个账号各发一次动态模型发现与 active ping。
-- **插件两项未验证**：死会话阻断与重登恢复只有隔离回归测试（与 12-08 相同，未人为构造真实吊销）；上游 v1.2.0 的冷却模型发布仅数小时，未经时间检验。
+- **插件死会话门**：换芯当时只有隔离回归测试；事后补做的镜像内模拟见文末「投影复核与镜像内模拟验收」，真实 12153 的检测与标记路径仍未触发。上游 v1.2.0 的冷却模型发布仅数小时，未经时间检验，也未在模拟中制造失败。
 - **握手嗅探首字节候选未实施**：chatgpt-oauth 车道零凭据，无法实测。
 - 合并树的隔离串行全量门是**换芯之后**才补跑的；上产依据是并行全量门的失败集比对（合并树独有失败为零）加隔离串行复跑。
 - 未验证项不得读作已验收：长期自然流量下的缓存命中与稳定性交自然流量。
@@ -104,3 +104,20 @@ AskUserQuestion 获确认"正常，继续 Aliyun"，插件一项获裁决"升级
 
 - 推送 `95a3dbee` 后：CI run `49132638488` conclusion=success（`Static gates`、`Tests ubuntu/py3.11`、`ubuntu/py3.13`、`windows/py3.13`、`windows/py3.11` 5/5 绿）；`Documentation checks` run `49132638516` success。
 - 本节与其上一节为纯文档追加，走 focused closeout（`git diff --check` + `scripts/check_docs.py`），推送后未再等第二轮 CI。
+
+## 投影复核与镜像内模拟验收（2026-12-13 16:23–16:52Z，只读）
+
+**投影**：本轮三次提交（`aa836aa5` / `95a3dbee` / `93dfe531`）没有触及任何投影目标，二进制台账由换芯脚本自写，所以没有执行 guardrails `-Apply`。`16:23Z` 以当时的 HEAD（`93dfe531`）重跑 Observe：BWG 17 项投影全 MATCH、`runtime_binary_hash=MATCH`、`admission-integrity=OK`、`semantic-policy=OK`、`credential_ban_signals_7d=0`，唯一红灯仍是预期内的 `lane-hold=FAIL`；Aliyun 5 项 MATCH、`ALIYUN_CPA_OBSERVE=OK`、`needs_relogin=0`。其后的 `6ef3bcca` 只改一份证据文档。同一时段另一会话在改 admission（`7f3629b5`）并自行投影，与本文的改动无关。
+
+**模拟方法**（Aliyun，四轮）：用生产镜像 `sha256:d073aba0…` 起临时容器，`--network none`，只挂暂存目录里的假凭据和已部署插件库的副本（sha `6e238fb4…`）。生产容器、配置与认证目录既未挂载也未写入；唯一的读是拷一份插件库。请求用 `nsenter` 进入容器网络命名空间后打回环地址。隔离配置里用插件 `models:` 覆盖列表提供一个假模型，否则无网络时动态发现必败、请求到不了插件。假凭据照生产的键结构构造，顶层 `session_dead` 固定为 `false`，死没死只能由摘要标记推导。每轮前后生产容器身份一致（`restarts=0`、同一 `started`），临时容器与暂存目录零残留，生产日志零次出现假模型名。
+
+**结果**
+
+1. **拦截成立**。摘要与当前 refresh token 一致的凭据，非流式与流式各自作为进程首发请求，都在约 5ms 内被拒：`500 upstream 401: session dead (12153); re-login required`，宿主日志 `upstream execution failed … duration=0s`，零上游调用。
+2. **摘要比对正确**。冷启动时“陈旧摘要 + 新 token”和“无摘要”都越过拦截、走到上游拨号（因无网络而失败）。重登后再写入与新 token 匹配的摘要，不用重启就重新拦截。
+3. **混合池**（一死一健康）。宿主先试死亡凭据（0s 被执行层拒绝），随即切到健康凭据继续。本配置下插件调度层没有先行排除死亡候选，拦截由执行层完成；原因未实测，按源码推断是 `scheduler_mode: session` 在没有面板选中账号时不接管。
+4. **宿主侧状态与恢复**。首次拦截后宿主把该账号记成 `status=error / unavailable=true`，`status_message` 就是上面那句文案，之后的请求在宿主选凭据阶段直接回 `503 auth_unavailable`。经宿主保存通道重登后，记录立即回到 `active`，请求在**距最后一次拦截约 60 秒**后自动恢复（两次夹测：+45s 拒、+60s 恢复；+55s 拒、+60s 恢复）。删除凭据、等宿主摘除后重新导入，或者重启容器，都是立即恢复。直接改凭据文件不算重登：25 秒内未恢复，宿主记录一直是 `status=error`；按宿主代码，这个终态只在它看得见的 token 字段变化时才清，而插件交给宿主的元数据不含 token。
+
+**仍未覆盖**：真实 12153 的检测与标记路径（`markSessionDead` 与内存登记）没有被触发，那需要上游真实回包。重登演练用的是插件 `POST /v0/management/plugins/workbuddy-provider/import`（经 `host.auth.save`）；OAuth 登录回调同属宿主的 `store.Save` 通道，但登录流程本身没有演练。叠层两项（daily-cap、握手期过载重试）仍只有单测，对应车道零凭据，无法实测。
+
+**教训**：第一轮只轮询了 16 秒，据此得出过“重登不恢复”的错误中间结论；残留退避约 60 秒，观察窗必须盖过它再下结论。脚本与日志在仓外 `HG03-work\cpa-v8124-swap-20261213\`（`aliyun-gate-sim*.sh`、`aliyun-gate-sim*.log`）。本节与 runbook 增量为纯文档，走 focused closeout（`git diff --check` + `scripts/check_docs.py`）。
