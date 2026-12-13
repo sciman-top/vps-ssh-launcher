@@ -71,6 +71,29 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
 - `cpa_fork_rollout.ps1` 的 `-ExpectedPluginPattern` 默认值自本代起为
   `1\.2\.0-hardened\.1`。
 
+## 2026-12-14 更新：同 tag 自修（握手扣帧时限）与叠层身份
+
+上游不变（仍 `v8.1.24` / `e465cf4f`），只改我方叠层：握手期过载重试的扣帧加 5s 墙钟
+上限（行为、取舍与实现见 [scripts/patches/README.md](../../scripts/patches/README.md)）。
+
+- **自修用新叠层身份，不走 `-SameTagRebuild`**：镜像 tag 与 build commit 串随叠层身份走
+  （`daily-cap+overload-retry+hold-bound` →
+  `cli-proxy-api-fork:v8.1.24-daily-cap-overload-retry-hold-bound`），旧镜像保留原 tag
+  作回滚锚点；`OVERLAY_IDENTITY_OK` 的子串匹配对新身份照常成立。
+- **补丁改法**：WSL 里以真实上游 tag 提交为基（`git init` + `git fetch --depth 1`），
+  先叠现役补丁并提交，`git diff <上游提交> fork` 必须逐字节等于仓内补丁（本次
+  `REPRO_IDENTICAL`），再在其上改并提交；导出用同一条 `git diff`，`index` 行自然正确。
+  用 GitHub tarball 初始化的仓库导不出可信的 `index` 行。
+- **扣帧只发生在 `sniff()`**：`codexHandshakeSniffingBody.Read` 有多少给多少，从不扣；
+  测试直接调 `Read` 会得到"第一帧立刻返回"的假象，必须照生产顺序先 `sniff()` 再读。
+- **构建门的测试名**：`cpa_fork_rebuild.ps1` 的 executor 测试是 `-run` 正则
+  （`TestCodexOverloadRetry|TestCodexHandshakeSniffingBody` 等），新测试的名称前缀必须
+  落在正则里，否则只被编译不被执行；该正则被 `tests/test_cpa_policy_runtime.py` 钉住。
+- **BWG 换芯的 `wait_readiness` 就是 `cpa-health.py readiness`**：目录门因未声明模型
+  fail-closed（exit 20）时换芯必回滚，先处置目录再换芯。
+- **WSL 脚本不要在带 `set -e` 的汇总段里用 `diff`/`grep` 管道**：文件不同即退出码 1，
+  脚本会静默中断在半途（本次的提交已落盘、后续校验没跑）。
+
 ## 2026-12-11 更新：v8.1.20 零冲突复跑与三项新沉淀
 
 六步链零脚本改动第三次复跑成功（回执

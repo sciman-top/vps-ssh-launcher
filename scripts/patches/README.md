@@ -2,9 +2,14 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.24-daily-cap-overload-retry.patch`（sha `cac1cc137c5f5ec27cfd21369dc1ab2300d781b2aa6f7904c8ae7a8917e18254`）
+`cpa-v8.1.24-daily-cap-overload-retry.patch`（sha `b6dc03ad8aaa0b412df6d98511fe65af26acec350ecbcdee442b98eac2467fdf`）
 基于上游 `v8.1.24` / `e465cf4fd982a9cedbe16ed7312f46dc16d1c530`，是这一代 fork
-二进制的**现役构建输入**（2026-12-13；13 个 diff 头与 v8.1.23 代逐一对应，
+二进制的**现役构建输入**（2026-12-13 首发，sha `cac1cc13…`；2026-12-14 同 tag 自修：
+握手扣帧加 5s 墙钟上限，叠层身份 `daily-cap+overload-retry+hold-bound`，见下文
+「握手扣帧时限」——与首发版的差异只有 `codex_overload_retry.go` 及其测试两个文件，
+其余 11 个 diff 头逐字节不变。生产在役的是哪一版以
+`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+首发版 13 个 diff 头与 v8.1.23 代逐一对应，
 去 index 行与 hunk 头后正文逐字节一致——唯一差异是 `config_v8.go` 一处 hunk
 上下文行随上游改名 `buildV8Paths`→`CredentialConfigPaths`；本代零归并裁决点，
 `git apply` 对纯净 v8.1.24 零冲突）。
@@ -111,14 +116,26 @@ blob 索引随基底移动。
   initial-delay）。2026-12-07 经用户授权开启：二进制先以关闭态换芯并过 doctor，再翻转
   此期望值并经护栏 `-Apply` 生效。调整预算须在同一提交里改策略、apply 写入值与对应测试。
 
-**下代重建候选（2026-12-12 深审挂账，未实施）**：握手期过载重试的扣帧体
+**握手扣帧时限（2026-12-14 实施，同 tag 自修）**：握手期过载重试的扣帧体
 `codexHandshakeSniffingBody` 会把握手帧一直扣到第一个非握手帧；对静默推理的请求，
-首个下游字节因此落到 CPA 的 `keepalive-seconds` 心跳上。线上实测（chatgpt-oauth
+首个下游字节因此落到 CPA 的 `keepalive-seconds` 心跳上。实施前线上实测（chatgpt-oauth
 车道，两天 62 发）`upstream_header_ms` 恒为 `15004–15026ms`（12-04..07 旧值约 1s），
 副作用是该车道的 header 时延遥测不再度量上游。这是首字节时间而非内容变慢
-（首帧早于 15s 到达的样本 header 即首帧时刻）。现未改动：车道凭据为零，补丁正文
-与二进制 pin 绑定。下次重建 fork 时的候选是给嗅探扣帧加时限（超时即放行握手帧），
-并在有真实凭据后重测；是否改动 fork 行为由用户裁决。
+（首帧早于 15s 到达的样本 header 即首帧时刻）。12-12 深审时车道凭据为零而未动；
+用户 12-13 提出处理并重挂 ChatGPT 账号后实施。
+
+- **行为**：扣帧另受墙钟上限 `codexOverloadSniffMaxHold = 5s`（约为 1s 握手/拒绝时延的
+  数倍、15s 心跳的三分之一），自本次尝试首次读取上游起算。上游静默时最迟 5s 放行
+  已扣的握手帧；时限内到达的 `server_is_overloaded` 仍照旧在 CPA 内重发；时限之后
+  到达的过载拒绝改为原样流内投递——与"非握手帧之后的拒绝"同一行为（12-07 实录里
+  已有 1 例这种不重试的拒绝），admission 的冷却镜像不变。改善的是首字节/响应头时间，
+  不是首 token 时间。
+- **实现**：上游读取移入独立 goroutine（给 body 设读超时会永久废掉该响应体，不可用；
+  上游自带的 `StreamBootstrapTimeout` 只在下一行到达时才检查，上游静默时不触发）。
+  上限是补丁常量而非配置键，调整须重建 fork。
+- **补丁导出手筋**：以真实上游提交为基、fork 提交为头做 `git diff`；改之前先确认能
+  逐字节复现上一版补丁（本次 `REPRO_IDENTICAL`），再在其上改，导出后与上一版按
+  diff 头逐节比对，只应多出预期的文件。
 
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
 

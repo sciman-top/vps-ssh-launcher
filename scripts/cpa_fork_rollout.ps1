@@ -27,7 +27,7 @@ param(
   [string]$UpstreamCommit = '',
 
   [ValidatePattern('^[a-z0-9]+(?:[+-][a-z0-9]+)*$')]
-  [string]$Overlays = 'daily-cap+overload-retry',
+  [string]$Overlays = 'daily-cap+overload-retry+hold-bound',
 
   [ValidatePattern('^[0-9a-f]{64}$')]
   [string]$BinarySha256 = '',

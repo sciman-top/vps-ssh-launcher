@@ -550,10 +550,10 @@ index a02a76d..c919717 100644
  		data, readErr := io.ReadAll(httpResp.Body)
 diff --git a/internal/runtime/executor/codex_overload_retry.go b/internal/runtime/executor/codex_overload_retry.go
 new file mode 100644
-index 0000000..4f0b771
+index 0000000..4c25f8b
 --- /dev/null
 +++ b/internal/runtime/executor/codex_overload_retry.go
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,308 @@
 +package executor
 +
 +import (
@@ -561,6 +561,8 @@ index 0000000..4f0b771
 +	"bytes"
 +	"errors"
 +	"io"
++	"sync"
++	"time"
 +
 +	"github.com/MoeForge/moego/ojson"
 +)
@@ -571,12 +573,14 @@ index 0000000..4f0b771
 +// decision on the upstream side, so a later attempt for the same request can be served even
 +// when the earlier one was refused.
 +//
-+// The handshake sniff holds only that preamble. It releases the stream on the first frame that
-+// is not a handshake frame, so a served turn reaches the client as soon as generation starts
-+// and a turn that has produced anything is never replayed. This is deliberately narrower than
-+// StreamBootstrapBuffering, which holds the stream until the first generated event; on a
-+// deployment with one Codex credential that hold cost 9-10s of dead air per turn and bought
-+// nothing, because there is no second credential to fail over to.
++// The handshake sniff holds that preamble while the upstream decides. It releases the stream
++// on the first frame that is not a handshake frame, so a served turn reaches the client as
++// soon as generation starts, and on the hold bound when the upstream stays silent, because a
++// reasoning turn sends nothing between its handshake and its first generated event. A turn
++// that has produced anything is never replayed. Unlike StreamBootstrapBuffering the sniff
++// replays nothing but an overload rejection and keeps the upstream's in-stream delivery for
++// every other failure; on a deployment with one Codex credential the wider, unbounded hold
++// cost a heartbeat interval of dead air per silent turn and bought nothing.
 +
 +const (
 +	// codexOverloadSniffMaxFrames bounds the preamble one sniff holds. A stream still inside
@@ -589,14 +593,33 @@ index 0000000..4f0b771
 +	codexOverloadSniffMaxLines = 64
 +)
 +
++// codexOverloadSniffMaxHold bounds a sniff in wall-clock time as well. A silent reasoning turn
++// sends nothing between its handshake and its first generated event, so a sniff that ended
++// only on the next frame kept the downstream response uncommitted until the handler's
++// keepalive heartbeat: 15s on the deployment that measured it, against about 1s for a
++// handshake and for the rejection that follows one. The bound starts with the first read of
++// an attempt. A rejection that arrives after it is delivered in-stream, as one that follows a
++// generated frame already is.
++var codexOverloadSniffMaxHold = 5 * time.Second
++
++// errCodexSniffBodyClosed is what Read returns once the body was closed under a reader that
++// was still waiting for the upstream.
++var errCodexSniffBodyClosed = errors.New("codex: handshake sniff body closed")
++
 +// codexHandshakeSniffingBody wraps an upstream SSE body for the handshake sniff.
 +//
-+// While sniffing it reads line by line and holds what it read. A frame that carries an
++// While sniffing it reads frame by frame and holds what it read. A frame that carries an
 +// overload rejection makes Read return a *codexOverloadSniffedError and nothing else. The
-+// first frame that is not a handshake frame ends the sniff; every held byte is then handed
-+// back unchanged before the body becomes a plain pass-through.
++// first frame that is not a handshake frame, or the hold bound, ends the sniff; every held
++// byte is then handed back unchanged before the body becomes a plain pass-through.
++//
++// The upstream is read by pump, in its own goroutine, because a hold that must also end on
++// time cannot leave the only reader blocked in the upstream: a read deadline would not do, as
++// it fails the body for good instead of letting the same response continue. Read is called
++// from one goroutine; Close may be called from another while it waits.
 +type codexHandshakeSniffingBody struct {
-+	body   io.ReadCloser
++	body io.ReadCloser
++	// reader belongs to pump once the body has been read from.
 +	reader *bufio.Reader
 +	frames int
 +	held   bytes.Buffer
@@ -604,10 +627,44 @@ index 0000000..4f0b771
 +	failure error
 +	// released is set once the sniff has ended and the stream continues unchanged.
 +	released bool
++	// ended is set once the upstream read reported a clean end.
++	ended bool
++	// maxHold is how long the sniff holds while the upstream stays silent; the deadline is
++	// taken when the upstream is first read from.
++	maxHold      time.Duration
++	holdDeadline time.Time
++
++	// pending carries one frame at a time from pump and is closed when the upstream read ends.
++	pending chan codexSniffedFrame
++	// endFrame and endErr are the tail of the last frame and the io.EOF or transport error
++	// that ended the upstream read. pump writes them before it closes pending.
++	endFrame []byte
++	endErr   error
++	// quit is closed by Close so that a pump whose reader has gone does not wait forever.
++	quit      chan struct{}
++	start     sync.Once
++	closeOnce sync.Once
++}
++
++// codexSniffedFrame is what one wait for the next upstream frame yields.
++type codexSniffedFrame struct {
++	frame []byte
++	// err is the io.EOF or transport error that ended the upstream read together with frame.
++	err error
++	// expired reports that the hold bound ran out before another frame arrived.
++	expired bool
++	// closed reports that the body was closed while waiting for the frame.
++	closed bool
 +}
 +
 +func newCodexHandshakeSniffingBody(body io.ReadCloser) *codexHandshakeSniffingBody {
-+	return &codexHandshakeSniffingBody{body: body, reader: bufio.NewReaderSize(body, 64*1024)}
++	return &codexHandshakeSniffingBody{
++		body:    body,
++		reader:  bufio.NewReaderSize(body, 64*1024),
++		maxHold: codexOverloadSniffMaxHold,
++		pending: make(chan codexSniffedFrame),
++		quit:    make(chan struct{}),
++	}
 +}
 +
 +// sniff reads the handshake to its end: until the stream is released, an overload is found or
@@ -631,8 +688,8 @@ index 0000000..4f0b771
 +	if b.failure != nil {
 +		return 0, b.failure
 +	}
-+	if b.released {
-+		return b.reader.Read(p)
++	if b.ended {
++		return 0, io.EOF
 +	}
 +	if err := b.sniffFrame(); err != nil {
 +		if errors.Is(err, io.EOF) {
@@ -649,25 +706,93 @@ index 0000000..4f0b771
 +	return b.Read(p)
 +}
 +
++// nextFrame returns the next upstream frame. While the sniff holds, the wait for it ends at
++// the hold bound (expired) instead of lasting until the upstream sends again.
++func (b *codexHandshakeSniffingBody) nextFrame(holding bool) codexSniffedFrame {
++	b.start.Do(func() {
++		b.holdDeadline = time.Now().Add(b.maxHold)
++		go b.pump()
++	})
++	if !holding {
++		select {
++		case frame, ok := <-b.pending:
++			return b.received(frame, ok)
++		case <-b.quit:
++			return codexSniffedFrame{closed: true}
++		}
++	}
++	timer := time.NewTimer(time.Until(b.holdDeadline))
++	defer timer.Stop()
++	select {
++	case <-timer.C:
++		return codexSniffedFrame{expired: true}
++	case frame, ok := <-b.pending:
++		return b.received(frame, ok)
++	case <-b.quit:
++		return codexSniffedFrame{closed: true}
++	}
++}
++
++// received reports a delivery from pump; a closed channel carries how the upstream read ended.
++func (b *codexHandshakeSniffingBody) received(frame codexSniffedFrame, ok bool) codexSniffedFrame {
++	if ok {
++		return frame
++	}
++	return codexSniffedFrame{frame: b.endFrame, err: b.endErr}
++}
++
++// pump reads the upstream body frame by frame and hands each frame to Read. It ends by
++// recording how the upstream read ended, or without recording when the body was closed under
++// a reader that has stopped reading.
++func (b *codexHandshakeSniffingBody) pump() {
++	for {
++		frame, err := b.readFrame()
++		if err != nil {
++			b.endFrame, b.endErr = frame, err
++			close(b.pending)
++			return
++		}
++		select {
++		case b.pending <- codexSniffedFrame{frame: frame}:
++		case <-b.quit:
++			return
++		}
++	}
++}
++
 +// sniffFrame reads one SSE frame and classifies it. An overload returns the
 +// *codexOverloadSniffedError; a transport error is returned as is; anything else ends in a
-+// state where the next Read hands back held bytes.
++// state where the next Read hands back held bytes. Once the sniff is released every frame is
++// held bytes only.
 +func (b *codexHandshakeSniffingBody) sniffFrame() error {
-+	frame, err := b.readFrame()
++	next := b.nextFrame(!b.released)
++	if next.closed {
++		return errCodexSniffBodyClosed
++	}
++	if next.expired {
++		// Only the hold bound ended the sniff. The upstream may still be deciding, and a
++		// rejection from here on is delivered in-stream like any later failure.
++		b.released = true
++		return nil
++	}
++	frame, err := next.frame, next.err
 +	b.frames++
-+	if overload := b.classify(frame); overload != nil {
-+		// Nothing reached the client; the held frames are dropped with this response.
-+		return overload
++	if !b.released {
++		if overload := b.classify(frame); overload != nil {
++			// Nothing reached the client; the held frames are dropped with this response.
++			return overload
++		}
 +	}
 +	b.held.Write(frame)
 +	if err == io.EOF {
 +		b.released = true
++		b.ended = true
 +		return nil
 +	}
 +	if err != nil {
 +		return err
 +	}
-+	if !codexFrameIsHandshake(frame) || b.frames >= codexOverloadSniffMaxFrames || b.held.Len() >= codexOverloadSniffMaxBytes {
++	if !b.released && (!codexFrameIsHandshake(frame) || b.frames >= codexOverloadSniffMaxFrames || b.held.Len() >= codexOverloadSniffMaxBytes) {
 +		b.released = true
 +	}
 +	return nil
@@ -703,7 +828,10 @@ index 0000000..4f0b771
 +	return &codexOverloadSniffedError{cause: newCodexBootstrapOverloadErrWithRetryAfter(body, streamErr.RetryAfter())}
 +}
 +
-+func (b *codexHandshakeSniffingBody) Close() error { return b.body.Close() }
++func (b *codexHandshakeSniffingBody) Close() error {
++	b.closeOnce.Do(func() { close(b.quit) })
++	return b.body.Close()
++}
 +
 +// codexFrameData joins the data lines of one SSE frame.
 +func codexFrameData(frame []byte) []byte {
@@ -872,10 +1000,10 @@ index 0000000..7945448
 +}
 diff --git a/internal/runtime/executor/codex_overload_retry_test.go b/internal/runtime/executor/codex_overload_retry_test.go
 new file mode 100644
-index 0000000..c8bc0f9
+index 0000000..6f406b7
 --- /dev/null
 +++ b/internal/runtime/executor/codex_overload_retry_test.go
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,503 @@
 +package executor
 +
 +import (
@@ -883,6 +1011,7 @@ index 0000000..c8bc0f9
 +	"errors"
 +	"io"
 +	"net/http"
++	"runtime"
 +	"strings"
 +	"sync"
 +	"testing"
@@ -1145,6 +1274,237 @@ index 0000000..c8bc0f9
 +	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader(stream.String())))
 +	if err := body.sniff(); err != nil {
 +		t.Fatalf("sniff = %v, want the overlong handshake released rather than failed over", err)
++	}
++}
++
++// codexSilentTransport serves every request from one caller-owned body, so a test decides
++// when the upstream speaks.
++type codexSilentTransport struct {
++	body io.ReadCloser
++}
++
++func (tr *codexSilentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	return &http.Response{
++		StatusCode: http.StatusOK,
++		Header:     http.Header{"Content-Type": {"text/event-stream"}},
++		Body:       tr.body,
++		Request:    req,
++	}, nil
++}
++
++func TestCodexHandshakeSniffingBodyHoldsForTheReviewedBound(t *testing.T) {
++	// A third of the deployment's 15s keepalive heartbeat, and several times the ~1s the
++	// upstream takes to deliver a handshake or the rejection that follows one. Changing it
++	// trades first-byte time against the rejections the retry still catches.
++	if codexOverloadSniffMaxHold != 5*time.Second {
++		t.Fatalf("hold bound = %s, want the reviewed 5s", codexOverloadSniffMaxHold)
++	}
++	body := newCodexHandshakeSniffingBody(io.NopCloser(strings.NewReader("")))
++	defer body.Close()
++	if body.maxHold != codexOverloadSniffMaxHold {
++		t.Fatalf("new body holds for %s, want the package bound %s", body.maxHold, codexOverloadSniffMaxHold)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyReleasesASilentHoldAtTheBound(t *testing.T) {
++	// A reasoning turn sends its handshake and then nothing until generation starts. The sniff
++	// must end on time, with the handshake intact and the stream still in order afterwards.
++	upstream, send := io.Pipe()
++	defer send.Close()
++	body := newCodexHandshakeSniffingBody(upstream)
++	body.maxHold = 40 * time.Millisecond
++	go func() { _, _ = io.WriteString(send, codexTestHandshake) }()
++
++	type outcome struct {
++		data []byte
++		err  error
++	}
++	started := time.Now()
++	sniffed := make(chan error, 1)
++	done := make(chan outcome, 1)
++	go func() {
++		sniffed <- body.sniff()
++		data, err := io.ReadAll(body)
++		done <- outcome{data: data, err: err}
++	}()
++	select {
++	case err := <-sniffed:
++		if err != nil {
++			t.Fatalf("sniff = %v, want the silent handshake released", err)
++		}
++		if waited := time.Since(started); waited < body.maxHold/2 || waited > 5*time.Second {
++			t.Fatalf("handshake was released after %s, want about the %s hold bound", waited, body.maxHold)
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatal("the handshake was held past its bound while the upstream stayed silent")
++	}
++	if !body.released {
++		t.Fatal("the bound should have released the sniff")
++	}
++	// Past the bound the sniff no longer decides: a rejection is delivered, not failed over,
++	// and the output that follows it still arrives unchanged and in order.
++	go func() {
++		_, _ = io.WriteString(send, codexTestOverload+codexTestOutput)
++		_ = send.Close()
++	}()
++	select {
++	case got := <-done:
++		if got.err != nil {
++			t.Fatal(got.err)
++		}
++		if string(got.data) != codexTestHandshake+codexTestOverload+codexTestOutput {
++			t.Fatalf("stream differs from the upstream\n got: %q\nwant: %q", got.data, codexTestHandshake+codexTestOverload+codexTestOutput)
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatal("the stream did not finish after the upstream ended it")
++	}
++}
++
++func TestCodexHandshakeSniffingBodySniffsARejectionInsideTheBound(t *testing.T) {
++	// Inside the bound the sniff keeps waiting for the upstream's verdict instead of
++	// releasing the handshake at the first frame.
++	upstream, send := io.Pipe()
++	defer send.Close()
++	body := newCodexHandshakeSniffingBody(upstream)
++	body.maxHold = 5 * time.Second
++	go func() {
++		_, _ = io.WriteString(send, codexTestHandshake)
++		time.Sleep(60 * time.Millisecond)
++		_, _ = io.WriteString(send, codexTestOverload)
++	}()
++	started := time.Now()
++	err := body.sniff()
++	var sniffed *codexOverloadSniffedError
++	if !errors.As(err, &sniffed) {
++		t.Fatalf("sniff = %v, want a *codexOverloadSniffedError", err)
++	}
++	if waited := time.Since(started); waited >= body.maxHold {
++		t.Fatalf("sniff waited %s: the bound, not the rejection, must not be what ended it", waited)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyCloseEndsASilentHold(t *testing.T) {
++	// A client that walks away while the upstream is silent must not leave a reader behind.
++	before := runtime.NumGoroutine()
++	upstream, send := io.Pipe()
++	body := newCodexHandshakeSniffingBody(upstream)
++	body.maxHold = time.Hour
++	sniffed := make(chan error, 1)
++	go func() { sniffed <- body.sniff() }()
++	// The write returns once the handshake has been read from the pipe, so the sniff holds it.
++	if _, err := io.WriteString(send, codexTestHandshake); err != nil {
++		t.Fatal(err)
++	}
++	if err := body.Close(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case err := <-sniffed:
++		if err == nil {
++			t.Fatal("expected the closed body to fail the sniff")
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("Close did not end the sniff that waited on a silent upstream")
++	}
++	_ = send.Close()
++	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > before && time.Now().Before(deadline); {
++		time.Sleep(10 * time.Millisecond)
++	}
++	if after := runtime.NumGoroutine(); after > before {
++		t.Fatalf("goroutines after the closed sniff = %d, want at most the %d from before it", after, before)
++	}
++}
++
++func TestCodexHandshakeSniffingBodyReportsHowTheUpstreamEnded(t *testing.T) {
++	// A stream that ends after its handshake is released, and the reader then sees the end
++	// itself; a stream that breaks after its handshake fails the attempt with the break.
++	t.Run("clean end", func(t *testing.T) {
++		upstream, send := io.Pipe()
++		go func() {
++			_, _ = io.WriteString(send, codexTestHandshake)
++			_ = send.Close()
++		}()
++		body := newCodexHandshakeSniffingBody(upstream)
++		if err := body.sniff(); err != nil {
++			t.Fatalf("sniff = %v, want the cleanly ended stream released", err)
++		}
++		got, err := io.ReadAll(body)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if string(got) != codexTestHandshake {
++			t.Fatalf("bytes = %q, want the handshake", got)
++		}
++		if !body.released || !body.ended {
++			t.Fatalf("released = %v, ended = %v; want the cleanly ended stream released", body.released, body.ended)
++		}
++	})
++	t.Run("transport error", func(t *testing.T) {
++		transportErr := errors.New("upstream connection reset")
++		upstream, send := io.Pipe()
++		go func() {
++			_, _ = io.WriteString(send, codexTestHandshake)
++			_ = send.CloseWithError(transportErr)
++		}()
++		body := newCodexHandshakeSniffingBody(upstream)
++		if err := body.sniff(); !errors.Is(err, transportErr) {
++			t.Fatalf("sniff = %v, want the upstream's %v", err, transportErr)
++		}
++	})
++}
++
++func TestCodexOverloadRetryHandsASilentHandshakeToTheClientAtTheHoldBound(t *testing.T) {
++	// End to end through ExecuteStream: the upstream sends its handshake and then stays
++	// silent, as a reasoning turn does. The stream must be handed to the client at the hold
++	// bound instead of waiting for the next frame, and the late output must still arrive.
++	upstream, send := io.Pipe()
++	defer send.Close()
++	go func() { _, _ = io.WriteString(send, codexTestHandshake) }()
++	executor := NewCodexExecutor(codexOverloadRetryTestConfig(true, 1, "1ms"))
++	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", &codexSilentTransport{body: upstream})
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test"}}
++	started := time.Now()
++	result, err := executor.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)},
++		cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if waited := time.Since(started); waited < codexOverloadSniffMaxHold-time.Second || waited > codexOverloadSniffMaxHold+3*time.Second {
++		t.Fatalf("ExecuteStream returned after %s, want about the %s hold bound", waited, codexOverloadSniffMaxHold)
++	}
++	var text strings.Builder
++	select {
++	case chunk, ok := <-result.Chunks:
++		if !ok {
++			t.Fatal("the stream closed before the handshake reached the client")
++		}
++		if chunk.Err != nil {
++			t.Fatal(chunk.Err)
++		}
++		text.Write(chunk.Payload)
++	case <-time.After(5 * time.Second):
++		t.Fatal("nothing reached the client while the upstream was silent")
++	}
++	if !strings.Contains(text.String(), "response.created") {
++		t.Fatalf("first chunk = %q, want the handshake", text.String())
++	}
++	go func() {
++		_, _ = io.WriteString(send, codexTestOutput)
++		_ = send.Close()
++	}()
++	for chunk := range result.Chunks {
++		if chunk.Err != nil {
++			t.Fatal(chunk.Err)
++		}
++		text.Write(chunk.Payload)
++	}
++	baselineTr := &codexScriptedTransport{script: []string{codexTestHandshake + codexTestOutput}}
++	baseline, err := codexCollectStream(t, &config.Config{}, baselineTr)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if text.String() != baseline {
++		t.Fatalf("stream differs from one whose handshake and output arrived together\n got: %q\nwant: %q", text.String(), baseline)
 +	}
 +}
 diff --git a/internal/runtime/executor/helps/thinking_test.go b/internal/runtime/executor/helps/thinking_test.go
