@@ -199,3 +199,9 @@ Windows/Ubuntu × Python 3.11/3.13，5/5 `success`）与 `Documentation checks` 
   并已在 Linux CI 用假 docker 覆盖。两机生产账本目录演练前后均为 0 文件，临时目录已删。
 - **投影**：同一脚本复核 `cpa-admission.py`、`cpa-admission.json`、`cpa_provider_routes.json`
   在双机的 sha256 均等于 HEAD；自 `d800947e` 起仓库只改过本文档，无需再投影。
+
+**欠账闭合**（`2026-12-13 16:22Z`，只读）：上文欠的 BWG `glm-5.3-flash` `200` 完成证据由自然流量
+补齐——自 `d800947e` 换代起，BWG admission journal 里 `zhipu-coding-plan` 车道该模型的
+`upstream_result` 共 2 发，均为 `200`，无 429。同次核对：双机在役 admission 已是
+`525468fe…`（2026-12-13 Trae CN 接入后的新一代，见同日两份留证），`traework-oauth` 车道
+接入以来双机 10 发全 `200`（均为验收探针，尚无自然流量）、零拒绝、零封号信号。
