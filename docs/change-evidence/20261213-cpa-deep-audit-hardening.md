@@ -38,6 +38,18 @@
 - **`cpa_bwg_guardrails.ps1` 严格 Doctor 复验**：
   - `admission-integrity=OK`、`admission-health=OK`、`oauth_lane=traework-oauth posture=OPEN hold_reason=none`、`traework-risk-state-permissions=OK`、`lane-hold-traework-oauth=OPEN`、`POLICY_OK`、`semantic-policy=OK`、`credential_ban_signals_7d=0`、全部语法检查 `OK`；唯一既有预期项仍为 `lane-hold=HELD antigravity-oauth:account_restricted`。
 
+## 模拟与受控实战验收（`11:40Z–11:41Z`，零重试）
+
+- **Aliyun（部署态进程内模拟 + `127.0.0.1:8318` 单发零重试，间隔 6s）**：
+  - 零出网加载 `/opt/cliproxyapi-cn/cpa-admission.py` 实测 `traework-oauth` `account_suspended -> account_restricted`、非 JSON 403 免疫，以及 `zhipu-coding-plan` 不同 `cch=` 计费头剥离后两轮前缀逐字节相等：`ALIYUN_INPROCESS_SIMULATION=PASS`。
+  - `glm-5.3-flash`（携带模拟 `claude-cli` UA、`x-anthropic-billing-header` 与 `You are OpenCode.`）：HTTP `200`、`served=glm-5.3-flash`、`finish=stop`、`'pong'`、`0.863s` — **`LIVE_ACCEPTED`**。
+  - `deepseek-v4.1-flash-trae`（携带模拟 `claude-cli` UA 与 `You are OpenCode.`）：HTTP `200`、`served=deepseek-v4.1-flash`、`finish=stop`、`'pong'`、`1.135s` — **`LIVE_ACCEPTED`**。
+  - `/var/lib/cpa-admission-cn/traework-risk.json` 实证写前持久化全周期：在途落盘 `unverified_request`，完成后自动清零为 `{"hold_reason": null, "not_before": 0, "version": 1}`。
+- **BWG（部署态进程内模拟 + `127.0.0.1:8318` 跨洋委派单发零重试）**：
+  - 零出网加载 `/opt/cliproxyapi/cpa-admission.py` 同项校验：`BWG_INPROCESS_SIMULATION=PASS`。
+  - `deepseek-v4.1-flash-trae`（经 BWG admission → `aliyun-cn-cpa` 委派至 Aliyun Trae CN）：HTTP `200`、`served=deepseek-v4.1-flash`、`finish=stop`、`'pong'`、`2.347s` — **`LIVE_ACCEPTED`**。
+  - `/var/lib/cpa-admission/traework-risk.json` 终态 clean：`BWG_TRAEWORK_RISK_CLEAN=OK`。
+
 ## 回滚入口
 
 - **Aliyun**：在维护锁下自 `/root/cpa-aliyun-guardrails-backup-20261213T113108.381296719Z` 恢复配置与脚本，重启 `cli-proxy-api-cn` 与 `cpa-admission-cn.service`。
