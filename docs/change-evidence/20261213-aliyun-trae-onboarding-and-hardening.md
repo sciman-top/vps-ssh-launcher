@@ -32,10 +32,16 @@
   - `plugin_contract undeclared_enabled=[]`
   - `credential_ban_signals_7d=0`、`workbuddy_failover_probe_401_7d=0`、`workbuddy_failover_probe_401_auths_7d=0`、`fail2ban_cpa_cn=OK`。
 
-### 2. BWG（因 SSH 传输瞬断暂缓，待复试）
+### 2. Aliyun Trae CN 三模型 `-trae` 别名开闸（提交 `9179ea00`，`09:11Z`）
 
-- 两次执行 `scripts/cpa_bwg_guardrails.ps1 -Apply` 均在 `go-re2` 本地校验通过后发送大脚本时遭遇 `Command failed: Socket is closed`（退出码 `5`）。
-- 期间运行只读 doctor 确认 BWG 服务运行正常且未被半途改写（`cli-proxy-api` 运行中，`8317`/`8318`/`8443` 监听正常，`POLICY_OK`），待网络链路稳定后补跑 BWG `-Apply` 与严格 doctor 复验。
+- **用户指令**：开放与 WorkBuddy 对应的 3 个模型并加后缀区分（`deepseek-v4.1-flash-trae`、`glm-5.3-flash-trae`、`mimo-v2.6-pro-trae`，非 fork alias 替换裸名防碰撞）；其余 19 个 Trae CN 独有模型继续保持排除。同步修复 `scripts/remote/cpa_policy.py` 中 `oauth_model_aliases` 跨插件扁平合并串味 bug，并同步 BWG `aliyun-cn-cpa` 委派槽。
+- **全量门禁**：`scripts/run_gates.ps1 -RunParallel` 退出码 `0`（`CATALOG_CHECK=PASS`、`2095 passed, 32 skipped, 966 subtests passed` in `86.56s`）。
+- **Aliyun Apply**（`09:11:17Z`）：备份 `/root/cpa-aliyun-guardrails-backup-20261213T091117.742808919Z`、5/5 `PROJECTION_HASH_VERIFIED`、`CN_CONFIG_HARDENING_APPLIED`、`ALIYUN_GUARDRAILS_APPLIED`。
+- **Aliyun Observe 复验**（`09:11:33Z`）：**`ALIYUN_CPA_OBSERVE=OK`**、`models_count=8 models=['deepseek-v4.1-flash', 'deepseek-v4.1-flash-trae', 'glm-5.3-flash', 'glm-5.3-flash-trae', 'glm-5.3-flash-wb', 'hy4flash', 'mimo-v2.6-pro', 'mimo-v2.6-pro-trae']`、`catalog_contract expected_count=8 undeclared=[] missing=[]`、`plugin_contract undeclared_enabled=[]`。
+
+### 3. BWG（因大脚本 SSH 传输 `Socket is closed` 暂缓）
+
+- `scripts/cpa_bwg_guardrails.ps1 -Apply` 在本地 `go-re2` 校验后发送大脚本时复现 `Command failed: Socket is closed`（退出码 `5`），而只读 doctor 小脚本稳定通过且确认 BWG 服务正常在线（`cli-proxy-api`、`8317`/`8318`/`8443`、`POLICY_OK`）。待排查大脚本 `StreamStdin` 传输或切换链路后补跑 BWG `-Apply` 与严格 doctor 复验。
 
 ## 回滚入口
 
