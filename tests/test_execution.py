@@ -594,6 +594,25 @@ class ExecutionTests(unittest.TestCase):
         ):
             self.assertEqual(ssh_tool.main(), 2)
 
+    def test_stdin_send_socket_closed_still_drains_remote_error(self) -> None:
+        channel = FakeChannel(
+            stdout_chunks=[b"REFUSE admission_pin_transition_pending\n"],
+            exit_status=1,
+        )
+
+        def fail_sendall(_chunk: Any) -> None:
+            raise OSError("Socket is closed")
+
+        channel.sendall = fail_sendall  # type: ignore[attr-defined]
+        code, out, err, _out_trunc, _err_trunc = execution.execute_remote_capture(
+            FakeClient(channel),
+            "bash",
+            stdin_data=b"payload" * 10000,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("REFUSE admission_pin_transition_pending", out)
+        self.assertEqual(err, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -336,19 +336,28 @@ def execute_remote_capture(
     channel = stdout.channel
     stdin_closed = False
     try:
+        stdin_send_error: BaseException | None = None
         if stdin_data is not None:
             if command_timeout > 0:
                 channel.settimeout(command_timeout)
             view = memoryview(stdin_data)
-            for offset in range(0, len(view), 32768):
-                channel.sendall(view[offset : offset + 32768])
-            shutdown_write = getattr(channel, "shutdown_write", None)
-            if callable(shutdown_write):
-                shutdown_write()
-        stdin.close()  # Prevent hangs on commands that read stdin
+            try:
+                for offset in range(0, len(view), 32768):
+                    channel.sendall(view[offset : offset + 32768])
+                shutdown_write = getattr(channel, "shutdown_write", None)
+                if callable(shutdown_write):
+                    shutdown_write()
+            except (OSError, EOFError) as exc:
+                # The remote command may have exited early and closed stdin;
+                # drain stdout/stderr so the real remote diagnostic surfaces
+                # instead of masking it behind "Socket is closed".
+                stdin_send_error = exc
+        with suppress(Exception):
+            stdin.close()  # Prevent hangs on commands that read stdin
         stdin_closed = True
         if command_timeout > 0:
-            channel.settimeout(command_timeout)
+            with suppress(Exception):
+                channel.settimeout(command_timeout)
 
         def output_eof() -> bool:
             eof_flag = getattr(channel, "eof_received", None)
@@ -372,7 +381,11 @@ def execute_remote_capture(
             eof_timeout=CHANNEL_POLL_INTERVAL * CHANNEL_READ_BURST,
         )
         if not EXIT_OK <= code <= MAX_REMOTE_EXIT_CODE:
+            if stdin_send_error is not None:
+                raise stdin_send_error
             raise RuntimeError(f"Remote command returned invalid exit status: {code}.")
+        if stdin_send_error is not None and code == EXIT_OK:
+            raise stdin_send_error
         return code, out, err, stdout_truncated, stderr_truncated
     finally:
         # Cleanup must neither replace a timeout nor discard a remote result.
