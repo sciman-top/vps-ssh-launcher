@@ -27,3 +27,12 @@
 - 严格 Doctor 退出码 1，不能记为全通过：除既有 Antigravity 锁外，`MODEL_IDS_UNKNOWN=gpt-6-luna,gpt-6.1-sol,gpt-6.1-terra,gpt-6.2-sol,gpt-6.3-astra`。投影清单本身 MATCH，目录差异来源未归因。期间共享仓出现独立提交 `f9dead9f`、`2a135e48`，涉及生产补丁/验收；本次未吸收其工作、未擅自增删模型或重写渠道配置。此目录项需独立协调处理。
 - Antigravity 既有 `account_restricted` 人工复核锁保持；现有 OAuth 和 API key 渠道均保留，未解锁、删除、轮换或新增渠道。
 - 本轮完成边界为双机文件投影、服务加载与部署态源码模拟。未执行真实生成探针，未证明新版本自然业务验收；严格 Doctor 的目录差异仍未闭环。
+
+## 后续受控实战：首条失败即停，不能判为验收完成
+
+- 用户追问投影、模拟与受控实战后，执行 `outputs/accept-user-preservation-20261214.ps1 -Profile aliyun`。预检确认候选 SHA 一致、目标车道无 hold/cooldown/在途请求，配置为单请求零重试及单凭据上限 1。
+- Aliyun `glm-5.3-flash` 单发原文复制任务：HTTP 200、`finish=length`、SSE `[DONE]` 已到，但未输出目标完整原文，结果 **FAIL**。request ID：`d531c16a8f9f4ac88f0ed0799950cce9`；约 2.632s；实际尝试 1、重试 0。
+- 只读关联 journal 确认 `lane=zhipu-coding-plan`、`usage_in=44`、`usage_out=128`、`protocol_result=completed`，说明输出达到探针设置的 128-token 上限。推理和可见回答共享预算可能导致本次截断，但未进一步读取响应内容确定归因，不能断言服务或模型降级。
+- 按失败即停纪律未运行计划中的后续 Trae / BWG 生成探针，未增加预算后自动重试，未改账号、渠道或冷却。后续如继续，应将扩大输出预算作为新的明确验收方案，保留本次失败，不以新结果覆盖它。
+- 目录只读比较确认 BWG core 8317 与 admission 8318 同时返回相同的 5 个额外 GPT 名称；`ai.input.im` API 渠道配置仅声明两款 GPT，因此目录异常位于 core 宣告层，具体凭据/注册来源仍待归因。admission 具有未声明模型请求拒绝分支，本轮未对这些名称发生成请求。
+- 当前状态：双机投影和部署态模拟完成；受控生成验收失败且停止；长期自然业务验收未完成；严格 Doctor 的风险锁与目录差异仍保留。
