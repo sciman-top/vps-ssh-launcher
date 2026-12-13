@@ -425,10 +425,17 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
         )
 
         if unlisted_alias is not None:
+            # The closed scenario 404s a listed OAuth alias: an optional route
+            # failing degrades the run to exit 10, it does not fail it. The
+            # target must stay inside matrix_targets (the unlisted alias is
+            # deliberately probed by nobody, so aiming it here would silently
+            # stop covering the path - the 2026-11-13 lesson). It used to be
+            # the literal "gpt-6-luna"; keep the first live alias.
+            closed_alias = OAUTH_ROUTE_ALIASES[0]
             closed_responses: list[object] = [full_catalog]
             closed_responses.extend(
                 urllib.error.HTTPError("", 404, "", Message(), None)
-                if model == unlisted_alias
+                if model == closed_alias
                 else cpa_test_generation_response({"model": model})
                 for model in matrix_targets
             )
@@ -455,7 +462,7 @@ class CpaHealthDoctorTests(ScriptValidationMixin, unittest.TestCase):
             )
             self.assertTrue(
                 any(
-                    line.startswith(f"GENERATION model={unlisted_alias} status=404 ")
+                    line.startswith(f"GENERATION model={closed_alias} status=404 ")
                     and "error_class=optional_route_unavailable" in line
                     for line in closed_lines
                 )

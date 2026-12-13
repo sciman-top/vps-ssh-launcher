@@ -3190,6 +3190,11 @@ if config.get("retry_after_max_seconds") != 86400:
     raise SystemExit(1)
 expected = {
     "chatgpt-oauth": [
+        "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
     ],
     "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [

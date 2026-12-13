@@ -89,7 +89,28 @@
       "shared_consumption": true,
       "workload_class": "subscription-oauth",
       "admission_lane": "chatgpt-oauth",
-      "models": []
+      "models": [
+        {
+          "name": "gpt-6-luna",
+          "alias": "gpt-6-luna"
+        },
+        {
+          "name": "gpt-6.1-sol",
+          "alias": "gpt-6.1-sol"
+        },
+        {
+          "name": "gpt-6.1-terra",
+          "alias": "gpt-6.1-terra"
+        },
+        {
+          "name": "gpt-6.2-sol",
+          "alias": "gpt-6.2-sol"
+        },
+        {
+          "name": "gpt-6.3-astra",
+          "alias": "gpt-6.3-astra"
+        }
+      ]
     },
     {
       "name": "antigravity-oauth",
@@ -112,7 +133,24 @@
     }
   },
   "oauth_settings": {
-    "codex": [],
+    "codex": [
+      {
+        "name": "gpt-6-luna",
+        "max-context-length": 272000
+      },
+      {
+        "name": "gpt-6.1-sol",
+        "max-context-length": 500000
+      },
+      {
+        "name": "gpt-6.1-terra",
+        "max-context-length": 272000
+      },
+      {
+        "name": "gpt-6.2-sol",
+        "max-context-length": 500000
+      }
+    ],
     "antigravity": [],
     "workbuddy-provider": [
       {

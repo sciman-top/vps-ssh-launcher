@@ -26,14 +26,15 @@ param(
   [int]$PollSeconds = 5,
   [ValidateRange(10, 120)]
   [int]$RemotePollSeconds = 30,
-  # Keep in step with cpa_recovery_workflow.ps1: the selectable set covers the
-  # surviving gateway probe targets (slot-1 channel aliases plus the
-  # scheduled-gate baseline) since the chatgpt-oauth lane went empty with the
-  # 2026-12-12 account removal; scripts/cpa_catalog_check.py fails the gate
-  # when either list drifts. The unattended default must stay a name the
-  # current upstream serves.
-  [ValidateSet("gpt-6.2-astra", "gpt-6-astra", "glm-5.3-flash")]
-  [string]$RecoveryModel = "glm-5.3-flash"
+  # Keep in step with cpa_recovery_workflow.ps1: the chatgpt-oauth lane serves
+  # again since the 2026-12-14 catalog restoration (user-directed; the
+  # credential was re-added 2026-12-13), and the surviving gateway probe
+  # targets stay selectable (slot-1 channel aliases plus the scheduled-gate
+  # baseline); scripts/cpa_catalog_check.py fails the gate when either list
+  # drifts. The unattended default must stay a name the current upstream
+  # serves.
+  [ValidateSet("gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "glm-5.3-flash")]
+  [string]$RecoveryModel = "gpt-6-luna"
 )
 
 $ErrorActionPreference = "Stop"

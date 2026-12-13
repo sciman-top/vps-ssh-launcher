@@ -20,13 +20,13 @@ param(
   [switch]$CooldownResetConfirmed,
   # Every live chatgpt-oauth alias must be selectable here; scripts/cpa_catalog_check.py
   # fails the gate when this list falls behind the manifest. The chatgpt-oauth
-  # lane is empty since the 2026-12-12 account removal (user-directed), so the
-  # selectable set covers the surviving gateway probe targets: the slot-1
-  # channel aliases plus the scheduled-gate baseline. The default stays a name
-  # that is live on the current gateway: a reset-event recovery dispatches a
-  # one-shot probe at it.
-  [ValidateSet("gpt-6.2-astra", "gpt-6-astra", "glm-5.3-flash")]
-  [string]$RecoveryModel = "glm-5.3-flash",
+  # lane serves again since the 2026-12-14 catalog restoration (user-directed;
+  # the credential was re-added 2026-12-13), and the surviving gateway probe
+  # targets stay selectable: the slot-1 channel aliases plus the
+  # scheduled-gate baseline. The default stays a name that is live on the
+  # current gateway: a reset-event recovery dispatches a one-shot probe at it.
+  [ValidateSet("gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "glm-5.3-flash")]
+  [string]$RecoveryModel = "gpt-6-luna",
   [ValidateRange(0.01, 720)]
   [double]$Hours = 4
 )

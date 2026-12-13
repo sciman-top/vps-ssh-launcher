@@ -1229,27 +1229,22 @@ def test_config_rejects_admission_model_route_drift(tmp_path: Path, drift: str) 
         )
     )
     manifest = json.loads(ROUTE_MANIFEST_PATH.read_text(encoding="utf-8"))
-    # The chatgpt-oauth lane emptied in the manifest on 2026-12-12 (user
-    # deleted the only ChatGPT OAuth account), so the manifest-side drift is
-    # produced by ADDING a historical name to the empty lane while the
-    # admission config stays behind, instead of removing from a populated one.
+    # The chatgpt-oauth lane serves again since the 2026-12-14 catalog
+    # restoration (user-directed; the credential was re-added 2026-12-13),
+    # so the config-side drift is produced by removing a declared name from
+    # the populated lane while the manifest stays behind.
     chatgpt = next(
         item for item in raw_config["lanes"] if item["name"] == "chatgpt-oauth"
     )
     zhipu = next(
         item for item in raw_config["lanes"] if item["name"] == "zhipu-coding-plan"
     )
-    chatgpt_route = next(
-        route
-        for route in manifest["oauth_routes"]
-        if route.get("admission_lane") == "chatgpt-oauth"
-    )
     if drift == "missing-model":
-        chatgpt_route["models"].append({"name": "gpt-6-luna", "alias": "gpt-6-luna"})
+        chatgpt["models"].remove("gpt-6-luna")
     elif drift == "extra-model":
         chatgpt["models"].append("unregistered-model")
     else:
-        chatgpt_route["models"].append({"name": "gpt-6-luna", "alias": "gpt-6-luna"})
+        chatgpt["models"].remove("gpt-6-luna")
         zhipu["models"].append("gpt-6-luna")
 
     config_path = tmp_path / "cpa-admission.json"

@@ -677,10 +677,11 @@ Gemini 客户端会在 upstream 首事件前经历无字节静默，而被误读
   **没有采用** CPA 原生 `logging-to-file`：上游 `ConfigureLogOutput` 是在文件与 stdout
   之间切换，开启后 `docker logs` 变空，现有所有读容器日志的检查都会失效。
 
-- 现役五条 lane 分别是 `chatgpt-oauth`（`models` 已于 2026-12-12 随用户删除唯一
-  ChatGPT OAuth 账号清空；`gpt-6-luna` / `gpt-6.1-sol` / `gpt-6.1-terra` /
-  `gpt-6.2-sol` / `gpt-6.3-astra` 全部转入排除清单墓碑，重挂账号按
-  [cpa-catalog-change-checklist.md](cpa-catalog-change-checklist.md) 重开；
+- 现役五条 lane 分别是 `chatgpt-oauth`（`gpt-6-luna` /
+  `gpt-6.1-sol` / `gpt-6.1-terra` /
+  `gpt-6.2-sol` / `gpt-6.3-astra`：2026-12-12 随用户删除唯一 ChatGPT OAuth 账号清空，
+  2026-12-14 用户裁决恢复——账号当日重挂（`16:28Z`），声明按
+  [cpa-catalog-change-checklist.md](cpa-catalog-change-checklist.md) 还原；
   当日早间曾按用户指令开名 `gpt-6.3-astra`）、`zhipu-coding-plan`（`glm-5.3` / `glm-5.3-flash`）、
   `antigravity-oauth`（`gemini-3.8-flash-high` / `gemini-4-hydrogen-xhigh` /
   `gemini-4-argon-high` / `gemini-4-neon-xhigh` / `claude-opus-5-5-high` /
