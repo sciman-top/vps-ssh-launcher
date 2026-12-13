@@ -43,3 +43,22 @@
 - **处置现状（实测）**：经 admission 请求 `gpt-6.3-astra` 与 `gpt-6-luna`，均 `404 model_undeclared`、`upstream_contacted=false`，12ms 内本地拒绝，journal 记 `lane_reject lane=undeclared reason=model_undeclared`。这枚新挂的凭据不会经这些名字被消耗；其余 3 个名字未逐个发请求。
 - **待裁决**：这 5 个名字对客户端可见但不可用。要用，须按开名事务逐个裁决（清单 `models`、车道映射、admission 车道声明）；不想看到，则在 core 侧排除。本次未增删任何模型，BWG 严格 Doctor 在裁决前会继续因 `client-model-catalog-contract=FAIL` 退出码 1。
 - 换代后健康（只读）：Aliyun 自 `16:50:51Z` 起经 admission 2 发全 `200`；BWG 在跨过 `17:16:39Z` 重启的 30 分钟窗口内 journal 31 发全 `200`、零拒绝（窗口含换代前的请求，未按重启时刻切分）。两台 admission 服务 `NRestarts=0`。以上都是自然流量，两台均未为此补记发真实生成请求。
+
+## 用户继续授权后的验收补记
+
+- 保留原 128-token 失败。用户指示继续后，以独立方案 `outputs/accept-user-preservation-budget2048-20261214.ps1` 将输出上限调整为 2048，其余原文复制判据不变；不是自动重试循环。
+- Aliyun GLM 新请求 HTTP 200、`finish=stop`、SSE `[DONE]`、journal 关联均成立，耗时约 5.597s；但 `exact_user_material=false`，业务判据仍 **FAIL**。request ID：`6fd4ccf7f7c14a11b1125a7aa9c0ff73`。尝试 1、重试 0；后续 Trae/BWG 生成探测没有执行。未保存具体响应文字，无法判断差异是附加说明、格式、拒绝还是品牌词变化，不作归因。
+- 两次结果表明不能把首条失败仅归因于预算。模型逐字复制是端到端行为判据，不能独立定位 admission 是否修改了请求，也不能以完整 SSE 终止替代该业务判据。
+- 为区分网关改写与模型输出，执行 `outputs/simulate-user-forwarding-20261214.ps1`，分别加载两台主机已部署源码与配置，启动临时 loopback admission 和假上游，不调用生产 CPA core 或外部服务，不读取凭据、不写持久风险状态。GLM、WorkBuddy DeepSeek、Trae DeepSeek 三条路径各一次：双机共六项 `ISOLATED_FORWARDING=PASS`，每项 `fake_upstream_calls=1`、`user_material_exact=true`、`production_upstream_calls=0`。两个源码 SHA 均匹配 `07bbf611…`。
+- 此证据证明部署源码在实际 HTTP handler 转发路径保留用户素材；它不是正在运行的生产进程抓包，也不证明 CPA core/plugin 和真实模型输出逐字等价。
+- 按项目 A.7，两次业务验收冲突后停止生成探测并澄清最终标准。账号、渠道、模型路由、风险锁均未改动；目录模型的开通或隐藏也尚未获得具体选择。
+
+## 分离判据后的普通生成验收（2026-12-14）
+
+- 用户授权按建议继续，将“部署源码转发用户素材保真”与“真实模型普通生成及流式协议完成”分开验收；此前两次逐字复制失败仍保留，未改记为通过。
+- 执行本地事务 `outputs/accept-normal-generation-20261214.ps1`，先 Aliyun、后 BWG。各车道预检无 hold/cooldown/在途请求，并确认 `request-retry=0`、`max-retry-credentials=1`、`bootstrap-retries=0`。每个模型单发一次，输出上限 2048，失败即停；未修改生产配置、凭据或风险状态。
+- Aliyun `glm-5.3-flash`：HTTP 200、`finish=stop`、SSE `[DONE]`、非空正文、journal 关联均成立，**PASS**；耗时约 1.557s；request ID `b18d5933def244928e50770ee77111db`。
+- Aliyun `deepseek-v4.1-flash-trae`：上述判据均成立，**PASS**；上游响应模型 `deepseek-v4.1-flash`，耗时约 0.966s；request ID `03c3efa90970420e866d3ec39db3d3c0`。
+- BWG `deepseek-v4.1-flash`（WorkBuddy）：上述判据均成立，**PASS**；耗时约 2.148s；request ID `34d91865c51a4afa8191b73868123c2f`。两台脚本执行退出码均为 0，部署源码 SHA 均为 `07bbf6119d80d8deb39de03c17d06b481f1ae114eca423fae77edbd4f81b9143`。
+- 验收只检查正文非空，未验证算术答案正确性，因此只能证明基本生成与流式协议可用；上述耗时为单次验收脚本观测值，不能视为稳定 E2E、TTFT 或 TPS 基准。未新增 OpenAI、Antigravity、其他 API key 渠道的实战探测；未消除严格 Doctor 目录差异，也未证明长期自然业务安全、模型质量或不封号。
+- 本次用户原文保真修复已完成仓库验证、双机投影、宿主加载、六项隔离转发模拟和三项普通生成验收。全部账号与渠道保留。目录裁决及 Antigravity 人工复核锁按原有边界继续保留，不以本次 PASS 覆盖。
