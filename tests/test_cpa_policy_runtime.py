@@ -552,6 +552,9 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             "glm-5.3-flash-wb",
             "hy4flash",
             "mimo-v2.6-pro",
+            "deepseek-v4.1-flash-trae",
+            "glm-5.3-flash-trae",
+            "mimo-v2.6-pro-trae",
         ]
         # Read the slot's model list by evaluating the projector's own literal for it,
         # so the test checks what the projector writes rather than a copy of it.

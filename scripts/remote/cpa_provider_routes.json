@@ -139,6 +139,20 @@
         "name": "glm-5.3-flash",
         "alias": "glm-5.3-flash-wb"
       }
+    ],
+    "traework-provider": [
+      {
+        "name": "deepseek-v4.1-flash",
+        "alias": "deepseek-v4.1-flash-trae"
+      },
+      {
+        "name": "glm-5.3-flash",
+        "alias": "glm-5.3-flash-trae"
+      },
+      {
+        "name": "mimo-v2.6-pro",
+        "alias": "mimo-v2.6-pro-trae"
+      }
     ]
   },
   "plugin_exclusions_note": "A plugin channel registers whatever its upstream catalog serves at load time, so its pin holds only as an exclusion list. plugin_exclusions carries the names the deployed oauth.excluded-models lists had on 2026-11-25, so -Apply reproduces them. A model the upstream adds later is not listed: it surfaces as MODEL_IDS_UNKNOWN in the doctor client-model-catalog contract, and is then either recorded here or declared as a pin. glm-5.3-flash and glm-5.4 are opened as CN pins aliased to -wb by user directive on 2026-11-26, so they are not exclusions. 2026-11-28 (user directive, same-day follow-up): the pin moved from hy4flash-free (x0.00 promo, trial window ends 2026-11-30; the user chose to stop two days early) to its paid sibling hy4flash (x0.03, identical \"Hy4 flash\" display name and published limits per the CN product config), so hy4flash left this list and hy4flash-free returned to it as a tombstone — -Apply re-appends the tombstone on its own, the stale host-side hy4flash entry is dropped by the reviewed config surgery of the same transaction. Entries are appended, never removed, so a retirement recorded on the host survives a projection. 2026-12-04: minimax-m4 was recorded here after surfacing as MODEL_IDS_UNKNOWN and left the list the same day when a user directive opened it as a bare CN plugin pin; the stale host-side exclusion row is dropped by the reviewed config surgery of that transaction, so no projector removal is implied.",
@@ -166,16 +180,13 @@
       "Doubao-Seed-2.1-Turbo",
       "Doubao-Seed-Code",
       "Doubao-Seed-Evolving",
-      "deepseek-v4.1-flash",
       "glm-5.3",
-      "glm-5.3-flash",
       "glm-5.3-flashx",
       "glm-5.4",
       "kimi-k3",
       "kimi-k3.1-pro",
       "kimi-k3.1-pro-highspeed",
       "mimo-v2.6-flash",
-      "mimo-v2.6-pro",
       "minimax-m3",
       "minimax-m3.1-flash",
       "minimax-m4",
@@ -352,8 +363,12 @@
     {
       "provider": "traework-provider",
       "realm": "cn",
-      "models": [],
-      "note": "2026-12-13 Trae CN onboarding: declared with dedicated traework-oauth admission lane and full exclusion snapshot (blocking collision with zhipu-plan glm-5.3-flash and workbuddy-provider deepseek-v4.1-flash/mimo-v2.6-pro until user explicitly pins desired Trae CN models).",
+      "models": [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "mimo-v2.6-pro"
+      ],
+      "note": "2026-12-13 (user directive): open the 3 WorkBuddy-equivalent models on Trae CN with non-fork -trae aliases (deepseek-v4.1-flash-trae, glm-5.3-flash-trae, mimo-v2.6-pro-trae) so bare names stay exclusive to zhipu-plan and workbuddy-provider; remaining 19 upstream models stay excluded.",
       "shared_consumption": true,
       "admission_lane": "traework-oauth"
     }

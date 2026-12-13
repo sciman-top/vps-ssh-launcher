@@ -2621,6 +2621,14 @@ except Exception as exc:
                 "workbuddy-provider": [
                     {"name": "glm-5.3-flash", "alias": "glm-5.3-flash-wb"},
                 ],
+                "traework-provider": [
+                    {
+                        "name": "deepseek-v4.1-flash",
+                        "alias": "deepseek-v4.1-flash-trae",
+                    },
+                    {"name": "glm-5.3-flash", "alias": "glm-5.3-flash-trae"},
+                    {"name": "mimo-v2.6-pro", "alias": "mimo-v2.6-pro-trae"},
+                ],
             },
         )
         slot1_route = next(

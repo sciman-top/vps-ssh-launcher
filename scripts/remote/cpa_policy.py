@@ -1583,7 +1583,7 @@ def _expected_admission_lanes(manifest: Any) -> dict[str, set[str]]:
     # scripts/cpa_catalog_check.py plugin_lane_aliases — every alias entry
     # contributes its client name, and the bare upstream id stays expected
     # only under fork=true (fork omitted REPLACES the id with the alias).
-    plugin_aliases: dict[str, list[tuple[str, bool]]] = {}
+    plugin_aliases: dict[tuple[str, str], list[tuple[str, bool]]] = {}
     raw_aliases = manifest.get("oauth_model_aliases")
     if isinstance(raw_aliases, dict):
         for provider, entries in raw_aliases.items():
@@ -1596,19 +1596,20 @@ def _expected_admission_lanes(manifest: Any) -> dict[str, set[str]]:
                     and isinstance(entry.get("alias"), str)
                 ):
                     name_key = entry["name"].strip()
-                    plugin_aliases.setdefault(name_key, []).append(
+                    plugin_aliases.setdefault((provider, name_key), []).append(
                         (entry["alias"].strip(), bool(entry.get("fork")))
                     )
     for route in manifest.get("plugin_routes", []):
         if isinstance(route, dict) and route.get("shared_consumption") is True:
             lane = route.get("admission_lane")
+            provider_name = str(route.get("provider") or "")
             models = route.get("models")
             if isinstance(lane, str) and isinstance(models, list):
                 expanded: list[str] = []
                 for model in models:
                     if not isinstance(model, str) or not model:
                         continue
-                    pin_entries = plugin_aliases.get(model, [])
+                    pin_entries = plugin_aliases.get((provider_name, model), [])
                     if not pin_entries:
                         expanded.append(model)
                         continue
@@ -2815,10 +2816,13 @@ def validate_config(
         aliyun_cn_hosts = {"qq.sciman.top", "num01ren.top", "cpa.num01ren.top"}
         aliyun_cn_models = {
             "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-trae",
             "glm-5.3-flash",
+            "glm-5.3-flash-trae",
             "glm-5.3-flash-wb",
             "hy4flash",
             "mimo-v2.6-pro",
+            "mimo-v2.6-pro-trae",
         }
         has_aliyun_cn = False
         by_host: dict[str, list[dict[str, Any]]] = {}

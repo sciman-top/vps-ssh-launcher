@@ -245,8 +245,19 @@ if isinstance(trae_cfg, dict) and trae_cfg.get("enabled") is True:
         issues.append("traework-provider")
 trae_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("traework-provider", []))
 want_trae_excl = set(routes_manifest.get("plugin_exclusions", {}).get("traework-provider", []))
-if want_trae_excl and not want_trae_excl.issubset(trae_excl):
+trae_pins = {
+    m
+    for r in routes_manifest.get("plugin_routes", [])
+    if isinstance(r, dict) and r.get("provider") == "traework-provider"
+    for m in (r.get("models") or [])
+    if isinstance(m, str)
+}
+if (want_trae_excl and not want_trae_excl.issubset(trae_excl)) or (trae_pins & trae_excl):
     issues.append("traework-provider.excluded-models")
+trae_alias = cfg.get("oauth", {}).get("model-alias", {}).get("traework-provider", [])
+want_trae_alias = routes_manifest.get("oauth_model_aliases", {}).get("traework-provider", [])
+if trae_alias != want_trae_alias:
+    issues.append("traework-provider.model-alias")
 wb_alias = cfg.get("oauth", {}).get("model-alias", {}).get("workbuddy-provider", [])
 want_wb_alias = routes_manifest.get("oauth_model_aliases", {}).get("workbuddy-provider", [])
 if wb_alias != want_wb_alias:
@@ -617,7 +628,16 @@ for item in routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider
     if item not in wb_excl:
         wb_excl.append(item)
 excl_cfg["workbuddy-provider"] = wb_excl
-trae_excl = list(excl_cfg.get("traework-provider", []))
+trae_pins = {
+    m
+    for r in routes_manifest.get("plugin_routes", [])
+    if isinstance(r, dict) and r.get("provider") == "traework-provider"
+    for m in (r.get("models") or [])
+    if isinstance(m, str)
+}
+trae_excl = [
+    item for item in excl_cfg.get("traework-provider", []) if item not in trae_pins
+]
 for item in routes_manifest.get("plugin_exclusions", {}).get("traework-provider", []):
     if item not in trae_excl:
         trae_excl.append(item)
@@ -626,6 +646,9 @@ excl_cfg["traework-provider"] = trae_excl
 alias_cfg = oauth_cfg.setdefault("model-alias", {})
 alias_cfg["workbuddy-provider"] = list(
     routes_manifest.get("oauth_model_aliases", {}).get("workbuddy-provider", [])
+)
+alias_cfg["traework-provider"] = list(
+    routes_manifest.get("oauth_model_aliases", {}).get("traework-provider", [])
 )
 
 settings_cfg = oauth_cfg.setdefault("settings", {})

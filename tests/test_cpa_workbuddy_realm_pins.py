@@ -55,7 +55,11 @@ def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     ]
     assert wb["admission_lane"] == "workbuddy-oauth"
     trae = cn_by_provider["traework-provider"]
-    assert trae["models"] == []
+    assert trae["models"] == [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "mimo-v2.6-pro",
+    ]
     assert trae["admission_lane"] == "traework-oauth"
 
 

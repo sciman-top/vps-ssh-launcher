@@ -588,6 +588,9 @@ expected = {
         "mimo-v2.6-pro",
     ],
     "traework-oauth": [
+        "deepseek-v4.1-flash-trae",
+        "glm-5.3-flash-trae",
+        "mimo-v2.6-pro-trae",
     ],
 }
 

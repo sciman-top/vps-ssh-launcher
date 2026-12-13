@@ -1620,6 +1620,18 @@ if aliyun_cn_env_path.is_file():
                     "alias": "mimo-v2.6-pro",
                     "max-context-length": 1000000,
                 },
+                {
+                    "name": "deepseek-v4.1-flash-trae",
+                    "alias": "deepseek-v4.1-flash-trae",
+                },
+                {
+                    "name": "glm-5.3-flash-trae",
+                    "alias": "glm-5.3-flash-trae",
+                },
+                {
+                    "name": "mimo-v2.6-pro-trae",
+                    "alias": "mimo-v2.6-pro-trae",
+                },
             ],
         }
     )
@@ -3174,6 +3186,9 @@ expected = {
         "mimo-v2.6-pro",
     ],
     "traework-oauth": [
+        "deepseek-v4.1-flash-trae",
+        "glm-5.3-flash-trae",
+        "mimo-v2.6-pro-trae",
     ],
 }
 expected_max_inflight = {

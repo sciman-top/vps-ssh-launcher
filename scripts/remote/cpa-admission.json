@@ -179,7 +179,11 @@
     },
     {
       "name": "traework-oauth",
-      "models": [],
+      "models": [
+        "deepseek-v4.1-flash-trae",
+        "glm-5.3-flash-trae",
+        "mimo-v2.6-pro-trae"
+      ],
       "max_inflight": 1,
       "max_pending": 4,
       "queue_timeout_seconds": 120,

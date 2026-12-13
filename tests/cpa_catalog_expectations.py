@@ -118,7 +118,11 @@ ADMISSION_LANE_MODELS = {
     "zhipu-coding-plan": ["glm-5.3-flash"],
     "zcode-start-plan": [],
     "antigravity-oauth": list(ANTIGRAVITY_OAUTH_ROUTE_ALIASES),
-    "traework-oauth": [],
+    "traework-oauth": [
+        "deepseek-v4.1-flash-trae",
+        "glm-5.3-flash-trae",
+        "mimo-v2.6-pro-trae",
+    ],
 }
 
 # WorkBuddy plugin pins are realm-specific. Keep this independent from the

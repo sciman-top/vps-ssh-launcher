@@ -45,9 +45,13 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
         "hy4flash",
         "mimo-v2.6-pro",
     ]
-    assert (
-        cpa_catalog_check.plugin_lane_models(manifest, "traework-provider", "cn") == []
-    )
+    assert cpa_catalog_check.plugin_lane_models(
+        manifest, "traework-provider", "cn"
+    ) == [
+        "deepseek-v4.1-flash",
+        "glm-5.3-flash",
+        "mimo-v2.6-pro",
+    ]
     assert (
         cpa_catalog_check.plugin_lane_models(manifest, "workbuddy-ai-provider", "intl")
         is None
