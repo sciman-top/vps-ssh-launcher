@@ -1107,6 +1107,13 @@ def simulate_and_audit_request(
                     )
 
     for loc, text in _extract_auditable_text_blocks(out_payload_1):
+        # User-supplied examples are task data, not client identity metadata.
+        # Keep the existing handoff carrier in scope, independently of the
+        # production sanitizer's implementation.
+        if "(user)" in loc and not text.lstrip().lower().startswith(
+            "another language model started to solve this problem"
+        ):
+            continue
         normalized_full = _normalize_audit_text(text)
         prose_segments: list[str] | None = None
         for rule_name, pattern in _LEAK_CHECKS_BY_LANE.get(lane, ()):

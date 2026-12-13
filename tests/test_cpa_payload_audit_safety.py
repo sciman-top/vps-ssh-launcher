@@ -25,12 +25,18 @@ from scripts.cpa_client_payload_audit import (
 
 @pytest.mark.parametrize("lane", ["workbuddy-oauth", "workbuddy-intl-oauth"])
 @pytest.mark.parametrize("string_input", [True, False])
-def test_leak_audit_covers_international_lane_and_string_input(
+def test_leak_audit_preserves_user_examples_on_international_lane_and_string_input(
     lane: str, string_input: bool
 ) -> None:
     text = "prefix x-anthropic-billing-header: cc_version=2.1.400; cch=abcdef;"
     payload = {"input": text if string_input else [{"role": "user", "content": text}]}
     report = simulate_and_audit_request("/v1/responses", {}, payload, lane)
+    assert report["leak_count"] == 0
+    assert report["output_payload"] == payload
+    # The same unremoved metadata in a developer instruction remains auditable.
+    report = simulate_and_audit_request(
+        "/v1/responses", {}, {"instructions": text}, lane
+    )
     assert report["leak_count"] == 1
     assert report["leaks"][0]["rule"] == "claude_billing_header"
 

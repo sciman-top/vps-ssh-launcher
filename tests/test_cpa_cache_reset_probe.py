@@ -5,6 +5,7 @@ Tests cover cache usage accounting and what correlated journal rows support.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import pathlib
 import sys
@@ -325,8 +326,51 @@ def test_cli_ssh_profile_stages_remote_probe(
     assert "--profile bwg" in joined
     assert "--strict-host-key-checking" in joined
     assert "24 hours ago" in joined
+    assert "journalctl -u cpa-admission --since" in joined
     assert "--file -" in joined
     assert '"restarts": 0' in capsys.readouterr().out
+
+
+def test_cli_ssh_profile_uses_explicit_cn_journal_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as sp
+
+    commands: list[str] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> sp.CompletedProcess[str]:
+        commands.append(argv[argv.index("--command") + 1])
+        return sp.CompletedProcess(argv, 0, stdout="{}\n", stderr="")
+
+    monkeypatch.setattr(probe.subprocess, "run", fake_run)
+    assert (
+        probe.main(
+            [
+                "--ssh-profile",
+                "aliyun",
+                "--journal-unit",
+                "cpa-admission-cn",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert "journalctl -u cpa-admission-cn --since" in commands[0]
+
+
+@pytest.mark.parametrize(
+    "unit", ["", "-x", "foo;id", "foo bar", "foo$(id)", "foo*", "foo\nbar"]
+)
+def test_remote_journal_unit_rejects_shell_and_pattern_syntax(
+    unit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+    monkeypatch.setattr(probe.subprocess, "run", lambda *a, **kw: calls.append(a))
+    with pytest.raises(SystemExit):
+        probe.main(["--ssh-profile", "aliyun", "--journal-unit", unit])
+    with pytest.raises(argparse.ArgumentTypeError):
+        probe._run_remote_probe("aliyun", 24, 20000, True, unit)
+    assert not calls
 
 
 def test_cli_reads_a_file_and_emits_json(tmp_path: Path) -> None:

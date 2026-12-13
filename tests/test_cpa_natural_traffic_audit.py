@@ -8,6 +8,7 @@ non-SSE completion, and a missing start line.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -967,6 +968,54 @@ class NaturalTrafficAuditTests(unittest.TestCase):
         self.assertIn('rm -f -- "$tmp"', command)
         self.assertIn("journalctl -u cpa-admission", command)
         self.assertIn("--remote", command)
+
+    def test_remote_transfer_uses_explicit_cn_journal_unit(self) -> None:
+        remote = cast(Any, MODULE["_analyse_remotely"])
+        commands: list[str] = []
+
+        def capture(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            commands.append(args[args.index("--command") + 1])
+            kwargs["stdout"].write('{"records": 0}\n')
+            return subprocess.CompletedProcess(args, 0, None, "")
+
+        with mock.patch("subprocess.run", side_effect=capture):
+            self.assertEqual(remote("aliyun", 24, "cpa-admission-cn")[0], 0)
+        self.assertIn("journalctl -u cpa-admission-cn --since", commands[0])
+
+    def test_cli_passes_explicit_journal_unit_to_remote(self) -> None:
+        main = cast(Any, MODULE["main"])
+        with mock.patch.dict(
+            main.__globals__,
+            {"_analyse_remotely": mock.Mock(return_value=(0, '{"records": 0}', ""))},
+        ):
+            remote = main.__globals__["_analyse_remotely"]
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(
+                    main(
+                        [
+                            "--ssh-profile",
+                            "aliyun",
+                            "--journal-unit",
+                            "cpa-admission-cn",
+                            "--json",
+                        ]
+                    ),
+                    0,
+                )
+            remote.assert_called_once_with("aliyun", 24.0, "cpa-admission-cn")
+
+    def test_remote_journal_unit_rejects_shell_and_pattern_syntax(self) -> None:
+        remote = cast(Any, MODULE["_analyse_remotely"])
+        parser = cast(Any, MODULE["build_parser"])()
+        for unit in ("", "-x", "foo;id", "foo bar", "foo$(id)", "foo*", "foo\nbar"):
+            with self.subTest(unit=unit):
+                with mock.patch("subprocess.run") as run:
+                    with self.assertRaises(argparse.ArgumentTypeError):
+                        remote("aliyun", 24, unit)
+                    run.assert_not_called()
+                with mock.patch("sys.stderr", new=io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        parser.parse_args(["--journal-unit", unit])
 
     def test_remote_transfer_preserves_a_failing_router_process(self) -> None:
         remote = cast(Any, MODULE["_analyse_remotely"])

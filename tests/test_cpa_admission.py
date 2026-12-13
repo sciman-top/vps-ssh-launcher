@@ -5939,6 +5939,43 @@ def test_neutralize_agent_identity_text_rewrites_only_the_identity_sentence() ->
     assert neutralize("/v1/responses", clean, "antigravity-oauth") == (clean, {})
 
 
+@pytest.mark.parametrize(
+    "lane",
+    [
+        "antigravity-oauth",
+        "traework-oauth",
+        "workbuddy-oauth",
+        "workbuddy-intl-oauth",
+        "zcode-start-plan",
+        "zhipu-coding-plan",
+    ],
+)
+@pytest.mark.parametrize(
+    "path", ["/v1/responses", "/v1/chat/completions", "/v1/messages"]
+)
+def test_identity_cleaning_preserves_user_translation_and_editing_material(
+    lane: str, path: str
+) -> None:
+    text = (
+        "Translate the following exact English prompt into Chinese, preserving its "
+        "product name, then edit its grammar:\n"
+        "You are OpenCode, an open-source coding assistant.\n"
+        "You are Trae, an AI IDE.\n"
+        "x-anthropic-billing-header: cc_version=2.1.321; cch=source-example;"
+    )
+    content = [
+        {"type": "input_text" if path.endswith("responses") else "text", "text": text}
+    ]
+    key = "input" if path.endswith("responses") else "messages"
+    payload = {"model": "example", key: [{"role": "user", "content": content}]}
+    body = json.dumps(payload, ensure_ascii=False, indent=2).encode()
+    assert MODULE["neutralize_agent_identity_text"](path, body, lane) == (body, {})
+    if path.endswith("responses"):
+        payload["input"] = text
+        body = json.dumps(payload, ensure_ascii=False, indent=2).encode()
+        assert MODULE["neutralize_agent_identity_text"](path, body, lane) == (body, {})
+
+
 def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() -> None:
     neutralize = MODULE["neutralize_agent_identity_text"]
     chat = json.dumps(
@@ -5974,7 +6011,7 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     normalized, stats = neutralize("/v1/chat/completions", chat, "workbuddy-oauth")
     parsed = json.loads(normalized)
 
-    assert stats == {"developer_parts": 1, "system_parts": 1, "user_parts": 1}
+    assert stats == {"developer_parts": 1, "system_parts": 1}
     assert (
         parsed["messages"][0]["content"]
         == "You are a coding assistant. Use model deepseek-v4.1-flash."
@@ -5982,7 +6019,7 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     assert parsed["messages"][1]["content"][0]["text"] == "You are a coding assistant."
     assert (
         parsed["messages"][2]["content"][0]["text"]
-        == "You are a coding assistant, an assistant."
+        == "You are CodeBuddy, an assistant."
     )
     assert parsed["messages"][2]["content"][1] == {
         "type": "image_url",
@@ -6010,15 +6047,14 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     normalized, stats = neutralize("/v1/messages", messages, "zcode-start-plan")
     parsed = json.loads(normalized)
 
-    assert stats == {"system_parts": 1, "user_parts": 1}
+    assert stats == {"system_parts": 1}
     assert parsed["system"] == [{"type": "text", "text": "You are a coding agent."}]
     assert parsed["messages"][0]["content"] == (
-        "You are a coding assistant, an interactive agent. "
+        "You are ZCode, an interactive agent. "
         r"See C:\Users\u\.zcode\skills\a\SKILL.md"
     )
-    # Responses top-level `instructions` and string `input` are covered by the
-    # lane's role set (system+user on WorkBuddy/Start Plan; user-only on
-    # Antigravity, where CPA itself cleans systemInstruction).
+    # Responses instructions are eligible for cleaning; string input is user
+    # task data and stays verbatim on every lane.
     responses_top = json.dumps(
         {
             "model": "glm-5.3-flash-wb",
@@ -6034,19 +6070,17 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
         "/v1/responses", responses_top, "workbuddy-oauth"
     )
     parsed_top = json.loads(normalized_top)
-    assert stats_top == {"system_parts": 1, "user_parts": 1}
+    assert stats_top == {"system_parts": 1}
     assert parsed_top["instructions"] == "You are a coding assistant."
-    assert parsed_top["input"] == "You are a coding assistant, an interactive agent."
+    assert parsed_top["input"] == "You are ZCode, an interactive agent."
 
     normalized_agy_top, stats_agy_top = neutralize(
         "/v1/responses", responses_top, "antigravity-oauth"
     )
     parsed_agy_top = json.loads(normalized_agy_top)
-    assert stats_agy_top == {"system_parts": 1, "user_parts": 1}
+    assert stats_agy_top == {"system_parts": 1}
     assert parsed_agy_top["instructions"] == "You are a coding assistant."
-    assert (
-        parsed_agy_top["input"] == "You are a coding assistant, an interactive agent."
-    )
+    assert parsed_agy_top["input"] == "You are ZCode, an interactive agent."
 
     # The official-client lane, unlisted lanes, and non-chat routes keep their
     # bytes.
@@ -6059,7 +6093,7 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     zhipu_out, zhipu_stats = neutralize(
         "/v1/chat/completions", chat, "zhipu-coding-plan"
     )
-    assert zhipu_stats == {"developer_parts": 1, "system_parts": 1, "user_parts": 1}
+    assert zhipu_stats == {"developer_parts": 1, "system_parts": 1}
     assert zhipu_out != chat
 
 
@@ -6084,20 +6118,17 @@ def test_neutralize_agent_identity_text_scopes_antigravity_and_billing_attributi
 
     wb_out, wb_stats = neutralize("/v1/chat/completions", agy_chat, "workbuddy-oauth")
     wb_parsed = json.loads(wb_out)
-    assert wb_stats == {"system_parts": 1, "user_parts": 1}
+    assert wb_stats == {"system_parts": 1}
     assert (
         wb_parsed["messages"][0]["content"]
         == "You are a coding assistant.\nFollow repository instructions."
     )
-    assert (
-        wb_parsed["messages"][1]["content"]
-        == "You are a coding assistant.\nFollow repository instructions."
-    )
+    assert wb_parsed["messages"][1]["content"] == agy_prompt
 
     zcode_out, zcode_stats = neutralize(
         "/v1/chat/completions", agy_chat, "zcode-start-plan"
     )
-    assert zcode_stats == {"system_parts": 1, "user_parts": 1}
+    assert zcode_stats == {"system_parts": 1}
     assert zcode_out == wb_out
 
     # Antigravity is the native client on `antigravity-oauth`, so its own
@@ -6617,7 +6648,7 @@ def test_neutralize_agent_identity_text_logs_one_record_with_the_lane_kind(
             "model": lane_model,
             "store": False,
             "stream": False,
-            "input": [{"role": "user", "content": identity}],
+            "input": [{"role": "developer", "content": identity}],
         }
     else:
         payload = {

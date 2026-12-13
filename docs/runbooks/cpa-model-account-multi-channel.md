@@ -1,5 +1,46 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-14 双机复审：当前结论与未来接入
+
+本节优先于下文历史基线。取证时间为北京时间 2026-12-14 凌晨，远端只读，未发生成探针、未解锁账号、未部署本轮修复。
+
+- Aliyun Observe 通过：5 项投影哈希一致、8 个模型与目录契约一致，WorkBuddy / Trae 均为并发 1、10 RPM、最小间隔 4 秒，Trae 风险状态持久化。
+- BWG 二进制哈希一致，`request-retry=0`、`max-retry-credentials=1`、会话亲和 6h、`rebind-on=quota` 可见；严格 Doctor **失败**，原因是既有 Antigravity `account_restricted` 锁。零新增封号日志不能推翻该锁，也不能证明账号安全。
+- OpenAI 当前观测在 `passthrough`，不能用空 `chatgpt-oauth.models` 的限额推断它已获得该 lane 的账号预算保护。未来重新接入 OAuth 必须核对实际执行器、模型清单与 lane 覆盖，不能仅登录后依赖目录自动发现。
+- 本轮修复两个 P2：普通 user 翻译/编辑素材被身份清洗静默改写；两个审计工具固定读取 BWG unit，漏读 Aliyun。前者保留普通 user 原文及既有 handoff 兼容路径，并同步独立审计器；后者新增显式 `--journal-unit cpa-admission-cn`。handoff 文本前缀仍不是经过认证的来源证明。
+
+### 官方政策与渠道选择
+
+本次直接读取官方页面；这些政策不能由本地限速、UA 或提示词改写消除。
+
+| 渠道 | 官方依据与判断 | 建议 |
+|---|---|---|
+| Antigravity OAuth | [Terms](https://antigravity.google/terms) 明确禁止把其 OAuth 凭据用于官方运行时之外的第三方软件，及将 harness 改作外部模型代理；支持接口运行未修改 harness 的情形另有区别 | 保持当前人工复核锁；新工作流优先官方运行时或正式 Gemini API，不能把消费订阅当通用推理后端 |
+| OpenAI | [Terms of Use](https://openai.com/policies/terms-of-use/) 禁止共享凭据、规避限制；API 与 Codex 登录的授权范围分别核对 | 自动化服务优先正式 API / 官方支持集成；每项目 key 和支出预算，订阅 OAuth 不外推为 API 权益 |
+| WorkBuddy / CodeBuddy CN | [协议 §8.2(6)](https://www.codebuddy.cn/agreement) 禁止未经腾讯云授权的第三方软件登录或使用 | 保留现有渠道与护栏，但第三方插件不代表获得服务方授权；不扩池来跨越额度 |
+| Trae CN | [2026-12-11 用户协议](https://www.trae.cn/terms-of-service) 涵盖 IDE / SDK / API，禁止未经授权访问、绕过限制；广义 API 定义不证明现有 OAuth 插件获准 | 核对具体套餐与受支持 API；保持独立 `-trae` 别名和账号状态，不混同 WorkBuddy 配额 |
+| OpenCode Go | [Go 文档](https://opencode.ai/docs/go/) 正式说明 workspace API keys、套餐/成员额度、客户端兼容与隐私区域设置 | 用正式 key 和文档端点，核对工作区支出、超额策略、区域及模型数据保留；多个 key 不等于多个独立额度 |
+
+### 账号、缓存和性能的操作顺序
+
+1. 同一 OAuth 凭据只由一个运行实例负责刷新与调度；BWG 委派 Aliyun 的 CN 账号，不在两台机复制同号各自刷新。未来新增账户先核对归属、套餐、刷新所有者和模型白名单，再开放流量。
+2. 保持服务端及客户端单请求零自动重放，遵守 Retry-After；插件自身重试也须关闭。`invalid_grant`、停用、TOS、11140 等进入凭据隔离/人工复核；429/503、WAF 403 与传输错误分别归因，不扫池试号。
+3. RPM 只是一个维度；未来扩容同时核对每账号/组织 TPM、输入/输出 token、日/月支出与在途请求。现有 lane 总限额和本地 daily cap 都不是供应商许可额度。没有可归属的用量数据时先观察，不直接提高预算。
+4. 保持 system、工具定义、顺序与会话锚点稳定，动态任务数据放在后部；按账号、模型、客户端和上下文长度比较缓存。普通 user、工具输出及代码素材保持原文；不靠删除品牌词、伪造客户端、插入随机噪声或更换出口规避风控。已有 system/developer 兼容清洗也应作为行为变更审查，不能宣称降低封号概率。
+5. [OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching) 当前区分模型最小长度、`prompt_cache_options`、写入和读取费用；[Gemini 缓存文档](https://ai.google.dev/gemini-api/docs/caching) 指出隐式缓存无保证保留窗口。正式 API 字段与计费不能直接套到 OAuth/plugin。缺失 cached usage 必须报未知，不能记为零。
+6. TTFT 用首个非空文本事件，排除心跳/响应头；工具调用与纯推理轮另列。E2E 说明是 admission 请求生命周期；TPS 是有 usage 的流窗口估计，字节/秒另列。服务端指标不能当桌面端完整网络体验或供应商基准。
+7. 当前自然日志样本支持保持限额：BWG `passthrough/gpt-6-astra` 103 条，94 完成、5 upstream_error（其余另有分类），缓存 token 比约 73.9%，可见文本 TTFT p90 25.6s（23 样本），E2E p90 26.3s，排队 p90 0ms。Aliyun WorkBuddy 11 条，排队 p90 3.427s、可见文本 TTFT p90 3.978s（5 样本）；Trae DeepSeek 6 条且无可用缓存/TPS样本。不能据少量短请求证明缓存故障、模型降级或长期稳定；日志未标探针的历史受控请求仍可能进入自然集合。
+8. 客户端在国内且访问 CN 服务时，优先合法、已授权的 Aliyun 直连路径，可避免 BWG 中转；两组历史请求并非配对实验，不能用它们相减宣称固定跨海开销。需要降低长推理等待时，在客户端明确选择 reasoning budget，质量评估与速度一起看，不静默换模型。
+
+Aliyun 只读指标入口（修复后）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/cpa_natural_traffic_audit.py --ssh-profile aliyun --journal-unit cpa-admission-cn --hours 24 --json
+.\.venv\Scripts\python.exe scripts/cpa_cache_reset_probe.py --ssh-profile aliyun --journal-unit cpa-admission-cn --hours 48 --json
+```
+
+本次 fetched 上游 `origin/main=e465cf4f`，只读参考工作树未切换。新增 WebSocket 转换为 opt-in，不能据此自动升级生产或声称解决当前 TTFT；生产仍须携带 daily-cap/overload-retry 补丁、完整二进制来源和回滚验证。
+
 适用问题：**把若干订阅账号（ChatGPT/Codex、Antigravity、WorkBuddy CN/INTL、Claude）与若干
 API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自己限死、不让模型偷偷降级、
 不让用户等字等到放弃。**

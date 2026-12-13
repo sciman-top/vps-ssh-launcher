@@ -106,6 +106,14 @@ _CACHE_HEALTH_WARN_RATIO = 0.5
 _MIN_STREAM_RATE_DURATION_MS = 50
 
 
+def _journal_unit(value: str) -> str:
+    """Accept one explicit service unit, never shell syntax or journal patterns."""
+
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,254}", value):
+        raise argparse.ArgumentTypeError("journal unit must be one plain service name")
+    return value
+
+
 def _parse_timestamp(token: str) -> datetime | None:
     """Parse the leading journal timestamp without assuming a timezone suffix."""
 
@@ -1264,7 +1272,10 @@ def staged_remote_bootstrap_check(script_path: pathlib.Path) -> str:
     return "STAGED_BOOTSTRAP_PARSE_OK"
 
 
-def _analyse_remotely(profile: str, hours: float) -> tuple[int, str, str]:
+def _analyse_remotely(
+    profile: str, hours: float, journal_unit: str = "cpa-admission"
+) -> tuple[int, str, str]:
+    journal_unit = _journal_unit(journal_unit)
     source = staged_remote_source(pathlib.Path(__file__))
     # The target-config probe used to restate the %APPDATA% layout, so a host
     # that keeps its config elsewhere silently fell back to the default profile
@@ -1282,7 +1293,7 @@ def _analyse_remotely(profile: str, hours: float) -> tuple[int, str, str]:
                 "trap 'rm -f -- \"$tmp\"' EXIT; "
                 + upload
                 + " && "
-                + f"journalctl -u cpa-admission --since '{hours:g} hours ago' "
+                + f"journalctl -u {journal_unit} --since '{hours:g} hours ago' "
                 + "-o short-iso-precise --no-pager | "
                 + f'python3 "$tmp" --remote --hours {hours:g} --json'
             )
@@ -1374,6 +1385,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--ssh-profile",
         help="read the live journal through ssh_tool.py and print aggregates",
     )
+    parser.add_argument(
+        "--journal-unit",
+        type=_journal_unit,
+        default="cpa-admission",
+        help="remote service unit (use cpa-admission-cn for Aliyun)",
+    )
     parser.add_argument("--hours", type=float, default=24.0)
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
@@ -1417,7 +1434,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     if args.ssh_profile and not args.remote:
         try:
             returncode, output, remote_stderr = _analyse_remotely(
-                args.ssh_profile, args.hours
+                args.ssh_profile, args.hours, args.journal_unit
             )
         except ValueError as exc:
             # The staged payload can exceed the one-argv transport budget. That

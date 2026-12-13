@@ -66,6 +66,14 @@ _PROVIDER_MODEL_ALIASES = (
 _VALUE_ABSENT = "-"
 
 
+def _journal_unit(value: str) -> str:
+    """Accept one explicit service unit, never shell syntax or journal patterns."""
+
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,254}", value):
+        raise argparse.ArgumentTypeError("journal unit must be one plain service name")
+    return value
+
+
 def normalise_model(name: str) -> str:
     """Fold a provider-echoed variant onto the name the route asked for."""
 
@@ -393,7 +401,9 @@ def _run_remote_probe(
     hours: float,
     min_prefix_tokens: int,
     as_json: bool,
+    journal_unit: str = "cpa-admission",
 ) -> tuple[int, str, str]:
+    journal_unit = _journal_unit(journal_unit)
     try:
         from scripts import launcher_transport
         from vps_ssh_launcher import config as target_config
@@ -413,7 +423,7 @@ def _run_remote_probe(
     payload = launcher_transport.encode_source_payload(Path(__file__).read_bytes())
     json_flag = " --json" if as_json else ""
     action = (
-        f"journalctl -u cpa-admission --since '{hours:g} hours ago' "
+        f"journalctl -u {journal_unit} --since '{hours:g} hours ago' "
         f'--no-pager -o cat | python3 "$tmp" --file - '
         f"--min-prefix-tokens {int(min_prefix_tokens)}{json_flag}"
     )
@@ -456,6 +466,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the live admission journal on the named ssh_tool.py profile",
     )
     parser.add_argument(
+        "--journal-unit",
+        type=_journal_unit,
+        default="cpa-admission",
+        help="remote service unit (use cpa-admission-cn for Aliyun)",
+    )
+    parser.add_argument(
         "--hours",
         type=float,
         default=None,
@@ -489,6 +505,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 window_hours,
                 args.min_prefix_tokens,
                 args.json,
+                args.journal_unit,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print("input-error: {0}".format(error), file=sys.stderr)

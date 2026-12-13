@@ -4200,8 +4200,10 @@ def neutralize_agent_identity_text(
 
     Responses `input`, chat-completions `messages`, and Anthropic `system` /
     `messages` are walked. Only text in the lane's roles changes, and only the
-    identity sentence inside it; tool output, assistant turns, and every other
-    lane keep their bytes. A part that does not change is not counted.
+    identity sentence inside it. Ordinary user text is task data and keeps its
+    bytes; only the existing Codex handoff carrier is eligible on that role.
+    Tool output, assistant turns, and every other lane keep their bytes.
+    A part that does not change is not counted.
     """
     lane = lane_name or ""
     roles = _AGENT_IDENTITY_TEXT_ROLES.get(lane)
@@ -4213,11 +4215,13 @@ def neutralize_agent_identity_text(
     stats: dict[str, int] = {}
 
     def swap(text: str, role: str) -> str:
+        handoff = role == "user" and text.lstrip().lower().startswith(
+            _ANTIGRAVITY_HANDOFF_PREAMBLE
+        )
+        if role == "user" and not handoff:
+            return text
         replaced = _neutralize_lane_identity_sentences(text, lane)
         if replaced != text:
-            handoff = role == "user" and text.lstrip().lower().startswith(
-                _ANTIGRAVITY_HANDOFF_PREAMBLE
-            )
             key = "handoff_parts" if handoff else f"{role}_parts"
             stats[key] = stats.get(key, 0) + 1
         return replaced
