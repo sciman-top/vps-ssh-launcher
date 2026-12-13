@@ -64,7 +64,20 @@ CPA_TRACE_HEADERS = {"x-cpa-request-id", "x-cpa-admission-reason"}
 # sends Accept-Encoding by default, failed every streaming protocol with
 # "Stream ended without finish_reason"/"missing_terminal" while curl and codex
 # passed). Strip it before CPA instead of forwarding it.
-STRIPPED_REQUEST_HEADERS = {"accept-encoding"}
+# Also strip reverse-proxy chain headers injected by Nginx/Caddy before
+# forwarding to loopback CPA so client IPs and proxy-hop markers never leak to
+# upstream providers (admission's own /admin/recover-after-reset guard inspects
+# the raw request headers before calling filter_upstream_request_headers).
+STRIPPED_REQUEST_HEADERS = {
+    "accept-encoding",
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-port",
+    "x-forwarded-proto",
+    "x-real-ip",
+}
 _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
     "anthropic-",
     "x-anthropic-",
@@ -92,6 +105,12 @@ _WORKBUDDY_STRIPPED_AGENT_PREFIXES = (
     "x-trae-",
     "x-zcode-",
 )
+_TRAEWORK_STRIPPED_AGENT_PREFIXES = (
+    "x-codebuddy-",
+    "x-opencode-",
+    "x-workbuddy-",
+    "x-zcode-",
+)
 _NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version"})
 _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS = frozenset(
     {
@@ -116,7 +135,16 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "codebuddy",
     "curl/",
     "python-httpx",
+    "python-requests",
     "undici",
+    "go-http-client",
+    "axios/",
+    "cursor",
+    "windsurf",
+    "cline",
+    "roo-code",
+    "kilo-code",
+    "aider",
 )
 
 
@@ -135,6 +163,10 @@ def _is_official_zcode_header_value(value: str) -> bool:
 def _is_official_workbuddy_header_value(value: str) -> bool:
     lowered = value.lower()
     return "workbuddy" in lowered or "codebuddy" in lowered
+
+
+def _is_official_traework_header_value(value: str) -> bool:
+    return "trae" in value.lower()
 
 
 def _is_foreign_agent_header_value(value: str) -> bool:
@@ -235,6 +267,34 @@ def filter_upstream_request_headers(
                 and not _is_official_zcode_header_value(value)
                 and _is_foreign_agent_header_value(value)
             ):
+                continue
+        elif lane_name == "zhipu-coding-plan":
+            if (
+                lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or _is_non_claude_anthropic_fingerprint_header(lower)
+                or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_WORKBUDDY_AGENT_PREFIXES)
+                or lower.startswith("x-zcode-")
+            ):
+                continue
+            if lower in {"user-agent", "originator"} and _is_foreign_agent_header_value(
+                value
+            ):
+                continue
+        elif lane_name == "traework-oauth":
+            if (
+                lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or _is_non_claude_anthropic_fingerprint_header(lower)
+                or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_TRAEWORK_STRIPPED_AGENT_PREFIXES)
+            ):
+                continue
+            if lower in {
+                "user-agent",
+                "originator",
+            } and not _is_official_traework_header_value(value):
                 continue
         headers[key] = value
     return headers
@@ -588,6 +648,9 @@ ADMISSION_MAX_INFLIGHT_BY_LANE = {
     # behavior. A separate state bucket isolates failures; it does not justify
     # two concurrent requests against one credential.
     "workbuddy-intl-oauth": 1,
+    # Trae CN is plugin-scheduled and enforces strict single-account cadence;
+    # serialize requests per lane turn just like WorkBuddy.
+    "traework-oauth": 1,
 }
 ADMISSION_MAX_PENDING = 4
 ADMISSION_QUEUE_TIMEOUT_SECONDS = 120
@@ -681,7 +744,13 @@ ADMISSION_RPM_WINDOW_SECONDS = 60.0
 ADMISSION_RPM_MAX_CEILING = 600
 WORKBUDDY_LANES = frozenset({"workbuddy-oauth", "workbuddy-intl-oauth"})
 STRICT_OAUTH_LANES = frozenset(
-    {"antigravity-oauth", "claude-oauth", "workbuddy-oauth", "workbuddy-intl-oauth"}
+    {
+        "antigravity-oauth",
+        "claude-oauth",
+        "traework-oauth",
+        "workbuddy-oauth",
+        "workbuddy-intl-oauth",
+    }
 )
 # ZCode Start Plan is a single-account trial entitlement. A structured 405/3012
 # response means the entitlement was suspended for misuse, so its hold must
@@ -3859,7 +3928,7 @@ AGENT_IDENTITY_SENTENCES = (
 # `workbuddy-provider` nor `zcode-proxy` matches "designed by the Google
 # Deepmind team").
 _NON_ANTIGRAVITY_CODING_PLAN_LANES = frozenset(
-    {"workbuddy-oauth", "workbuddy-intl-oauth", "zcode-start-plan"}
+    {"traework-oauth", "workbuddy-oauth", "workbuddy-intl-oauth", "zcode-start-plan"}
 )
 _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
     (
@@ -3905,6 +3974,7 @@ _ANTIGRAVITY_HANDOFF_PREAMBLE = "another language model started to solve this pr
 # Lane -> message roles whose text gets the identity sentence rewritten.
 _AGENT_IDENTITY_TEXT_ROLES = {
     "antigravity-oauth": frozenset({"system", "developer", "user"}),
+    "traework-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-intl-oauth": frozenset({"system", "developer", "user"}),
     "zcode-start-plan": frozenset({"system", "developer", "user"}),

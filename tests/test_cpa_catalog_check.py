@@ -46,12 +46,15 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
         "mimo-v2.6-pro",
     ]
     assert (
+        cpa_catalog_check.plugin_lane_models(manifest, "traework-provider", "cn") == []
+    )
+    assert (
         cpa_catalog_check.plugin_lane_models(manifest, "workbuddy-ai-provider", "intl")
-        == []
+        is None
     )
     assert (
         cpa_catalog_check.plugin_lane_models(manifest, "workbuddy-provider", "missing")
-        == []
+        is None
     )
     errors: list[str] = []
     derived = cpa_catalog_check.derive_lanes(manifest, errors)

@@ -49,6 +49,11 @@ function Get-RepoFileInfo {
 }
 
 $admPy = Get-RepoFileInfo "scripts/remote/cpa-admission.py"
+$admPin = Get-RepoFileInfo "scripts/remote/cpa-admission-integrity-pin.txt"
+$admPinValue = ([IO.File]::ReadAllText($admPin.Path)).Trim().ToLowerInvariant()
+if ($admPinValue -ne $admPy.Sha256) {
+  throw "CPA admission integrity pin $admPinValue does not match scripts/remote/cpa-admission.py $($admPy.Sha256)."
+}
 $admJson = Get-RepoFileInfo "scripts/remote/cpa-admission.json"
 $routesJson = Get-RepoFileInfo "scripts/remote/cpa_provider_routes.json"
 $keepalivePy = Get-RepoFileInfo "scripts/remote/cpa_workbuddy_keepalive.py"
@@ -96,6 +101,7 @@ check_sha() {
 }
 DRIFT_FAIL=0
 check_sha /opt/cliproxyapi-cn/cpa-admission.py "__ADM_PY_SHA__" "cpa-admission.py" || DRIFT_FAIL=1
+check_sha /etc/vps-ssh-launcher/cpa-admission.sha256 "__ADM_PIN_SHA__" "cpa-admission-integrity-pin.txt" || DRIFT_FAIL=1
 check_sha /opt/cliproxyapi-cn/cpa-admission.json "__ADM_JSON_SHA__" "cpa-admission.json" || DRIFT_FAIL=1
 check_sha /opt/cliproxyapi-cn/cpa_provider_routes.json "__ROUTES_SHA__" "cpa_provider_routes.json" || DRIFT_FAIL=1
 check_sha /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py "__KEEPALIVE_SHA__" "cpa-workbuddy-keepalive.py" || DRIFT_FAIL=1
@@ -230,6 +236,17 @@ wb_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("workbuddy-pro
 want_wb_excl = set(routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider", []))
 if not want_wb_excl.issubset(wb_excl):
     issues.append("workbuddy-provider.excluded-models")
+trae_cfg = cfg.get("plugins", {}).get("configs", {}).get("traework-provider", {})
+if isinstance(trae_cfg, dict) and trae_cfg.get("enabled") is True:
+    if (
+        trae_cfg.get("scheduler_mode") != "session"
+        or trae_cfg.get("retry_on_4xx") != 0
+    ):
+        issues.append("traework-provider")
+trae_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("traework-provider", []))
+want_trae_excl = set(routes_manifest.get("plugin_exclusions", {}).get("traework-provider", []))
+if want_trae_excl and not want_trae_excl.issubset(trae_excl):
+    issues.append("traework-provider.excluded-models")
 wb_alias = cfg.get("oauth", {}).get("model-alias", {}).get("workbuddy-provider", [])
 want_wb_alias = routes_manifest.get("oauth_model_aliases", {}).get("workbuddy-provider", [])
 if wb_alias != want_wb_alias:
@@ -259,6 +276,13 @@ print("admission_wb=" + json.dumps({
     "min_interval_seconds": wb_lane.get("state", {}).get("min_interval_seconds"),
     "hold_reason": wb_lane.get("state", {}).get("hold_reason"),
 }))
+trae_lane = h["lanes"].get("traework-oauth")
+if isinstance(trae_lane, dict):
+    print("admission_trae=" + json.dumps({
+        "rpm": trae_lane.get("requests_per_minute"),
+        "min_interval_seconds": trae_lane.get("state", {}).get("min_interval_seconds"),
+        "hold_reason": trae_lane.get("state", {}).get("hold_reason"),
+    }))
 
 # Check models
 info = json.loads(Path("/opt/cliproxyapi-cn/public-route.json").read_text(encoding="utf-8"))
@@ -380,6 +404,20 @@ cpa_ban_evidence_168h() {
 CPA_BAN_SIGNALS_7D="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -E 'auth_file=' | grep -icE "$CPA_BAN_SIGNAL_PATTERN" || true)"
 echo "credential_ban_signals_7d=${CPA_BAN_SIGNALS_7D:-0}"
 echo "credential_ban_ledger_files=$(find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -type f -name '*.log' 2>/dev/null | wc -l)"
+WB_PROBE_401_LINES="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -iE "$CPA_WB_PROBE_401_PATTERN" || true)"
+if [ -n "$WB_PROBE_401_LINES" ]; then
+  WB_PROBE_401_7D="$(printf '%s\n' "$WB_PROBE_401_LINES" | wc -l | tr -d '[:space:]')"
+  WB_PROBE_401_AUTHS="$(printf '%s\n' "$WB_PROBE_401_LINES" | awk '{
+    for (i = 1; i <= NF; i++) {
+      if ($i ~ /^auth=/) { print substr($i, 6) }
+    }
+  }' | sort -u | wc -l | tr -d '[:space:]')"
+else
+  WB_PROBE_401_7D=0
+  WB_PROBE_401_AUTHS=0
+fi
+echo "workbuddy_failover_probe_401_7d=${WB_PROBE_401_7D}"
+echo "workbuddy_failover_probe_401_auths_7d=${WB_PROBE_401_AUTHS}"
 
 echo "==fail2ban=="
 if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
@@ -397,6 +435,8 @@ fi
 echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"
 '@
   $observeScript = $observeScript.Replace("__ADM_PY_SHA__", $admPy.Sha256).Replace(
+    "__ADM_PIN_SHA__", $admPin.Sha256
+  ).Replace(
     "__ADM_JSON_SHA__", $admJson.Sha256
   ).Replace("__ROUTES_SHA__", $routesJson.Sha256).Replace(
     "__KEEPALIVE_SHA__", $keepalivePy.Sha256
@@ -464,6 +504,8 @@ if os.environ.get("KEEPALIVE_ONLY") == "1":
     raise SystemExit(0)
 
 write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.py"), "__ADM_PY_B64__", "__ADM_PY_SHA__", 0o644)
+Path("/etc/vps-ssh-launcher").mkdir(parents=True, exist_ok=True)
+write_verified(Path("/etc/vps-ssh-launcher/cpa-admission.sha256"), "__ADM_PIN_B64__", "__ADM_PIN_SHA__", 0o644)
 write_verified(Path("/opt/cliproxyapi-cn/cpa-admission.json"), "__ADM_JSON_B64__", "__ADM_JSON_SHA__", 0o644)
 write_verified(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json"), "__ROUTES_B64__", "__ROUTES_SHA__", 0o644)
 
@@ -516,6 +558,14 @@ wb.update({
     "token_keepalive": False,
     "rotation_enabled": False,
 })
+trae = cfg.setdefault("plugins", {}).setdefault("configs", {}).setdefault("traework-provider", {})
+trae.update({
+    "enabled": True,
+    "scheduler_mode": "session",
+    "retry_on_4xx": 0,
+    "checkin_auto": True,
+    "token_keepalive": True,
+})
 
 routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
 api_keys = cfg.setdefault("api-keys", {})
@@ -567,6 +617,11 @@ for item in routes_manifest.get("plugin_exclusions", {}).get("workbuddy-provider
     if item not in wb_excl:
         wb_excl.append(item)
 excl_cfg["workbuddy-provider"] = wb_excl
+trae_excl = list(excl_cfg.get("traework-provider", []))
+for item in routes_manifest.get("plugin_exclusions", {}).get("traework-provider", []):
+    if item not in trae_excl:
+        trae_excl.append(item)
+excl_cfg["traework-provider"] = trae_excl
 
 alias_cfg = oauth_cfg.setdefault("model-alias", {})
 alias_cfg["workbuddy-provider"] = list(
@@ -738,6 +793,8 @@ $keepaliveOnlyValue = if ($KeepaliveOnly) { "1" } else { "0" }
 $applyScript = $applyScript.Replace("__KEEPALIVE_ONLY__", $keepaliveOnlyValue).
   Replace("__ADM_PY_B64__", $admPy.Base64).Replace(
   "__ADM_PY_SHA__", $admPy.Sha256
+).Replace("__ADM_PIN_B64__", $admPin.Base64).Replace(
+  "__ADM_PIN_SHA__", $admPin.Sha256
 ).Replace("__ADM_JSON_B64__", $admJson.Base64).Replace(
   "__ADM_JSON_SHA__", $admJson.Sha256
 ).Replace("__ROUTES_B64__", $routesJson.Base64).Replace(

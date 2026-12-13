@@ -52,6 +52,7 @@ LANE_SOURCES: dict[str, tuple[str, ...]] = {
     "zhipu-coding-plan": ("provider", "zhipu-plan"),
     "zcode-start-plan": ("provider", "zcode-start-plan"),
     "workbuddy-oauth": ("plugin", "workbuddy-provider", "cn"),
+    "traework-oauth": ("plugin", "traework-provider", "cn"),
 }
 
 TOMBSTONE_KEYS = (
@@ -181,9 +182,11 @@ def _by_name(entries: Any) -> dict[str, dict[str, Any]]:
 
 def plugin_lane_models(
     manifest: dict[str, Any], provider: str, realm: str
-) -> list[str]:
+) -> list[str] | None:
     """Plugin pin list for one provider realm, in manifest order.
 
+    Returns ``None`` when the provider/realm pair is missing or duplicated;
+    returns ``[]`` when the route is declared with no open pins yet.
     These are the upstream IDs the plugin scheduler sees. Forked CPA client
     aliases live in each computed lane's ``client_aliases`` instead.
     """
@@ -198,7 +201,7 @@ def plugin_lane_models(
         matches.append(
             [name for name in route.get("models", []) or [] if isinstance(name, str)]
         )
-    return matches[0] if len(matches) == 1 else []
+    return matches[0] if len(matches) == 1 else None
 
 
 def plugin_lane_aliases(
@@ -275,7 +278,7 @@ def derive_lanes(manifest: dict[str, Any], errors: list[str]) -> dict[str, list[
                 )
                 continue
             models = plugin_lane_models(manifest, source, source_spec[2])
-            if not models:
+            if models is None:
                 errors.append(
                     f"LANE_SOURCES maps {lane!r} to missing or duplicate plugin "
                     f"realm {source!r}/{source_spec[2]!r}"

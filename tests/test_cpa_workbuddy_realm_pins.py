@@ -44,22 +44,19 @@ def test_pin_scripts_reference_the_bridge_not_dead_plugin_keys() -> None:
 
 def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     routes = _manifest()["plugin_routes"]
-    cn = [r for r in routes if r["realm"] == "cn"]
-    assert len(cn) == 1
-    assert cn[0]["provider"] == "workbuddy-provider"
-    # The paid primary, glm-5.4 opened as a second pin on the same lane and
-    # credential pool (2026-11-26, user directive), the PAID hy4 flash tier
-    # (2026-11-28, user directive; the promo pin hy4flash-free lasted most
-    # of one day before the user moved it to the paid sibling), and the bare
-    # minimax-m4 pin (2026-12-04, user directive) and the bare mimo-v2.6-pro
-    # pin (2026-12-05, user directive).
-    assert cn[0]["models"] == [
+    cn_by_provider = {r["provider"]: r for r in routes if r["realm"] == "cn"}
+    assert set(cn_by_provider) == {"workbuddy-provider", "traework-provider"}
+    wb = cn_by_provider["workbuddy-provider"]
+    assert wb["models"] == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
         "hy4flash",
         "mimo-v2.6-pro",
     ]
-    assert cn[0]["admission_lane"] == "workbuddy-oauth"
+    assert wb["admission_lane"] == "workbuddy-oauth"
+    trae = cn_by_provider["traework-provider"]
+    assert trae["models"] == []
+    assert trae["admission_lane"] == "traework-oauth"
 
 
 def test_minimax_m4_is_excluded_and_not_in_cn_pins() -> None:
@@ -155,6 +152,7 @@ def test_legacy_workbuddy_provider_route_is_gone() -> None:
     routes = _manifest()["plugin_routes"]
     assert [r["provider"] for r in routes] == [
         "workbuddy-provider",
+        "traework-provider",
     ]
     assert not re.search(
         r'"provider":\s*"workbuddy"', MANIFEST.read_text(encoding="utf-8")

@@ -571,6 +571,8 @@ EXPECTED_ADMISSION_MAX_INFLIGHT = {
     # keeps the same credential-safety bound as CN because the plugin picker
     # does not observe an in-flight credential before choosing its candidate.
     "workbuddy-intl-oauth": 1,
+    # Trae CN plugin-scheduled OAuth lane; serialized to match WorkBuddy safety.
+    "traework-oauth": 1,
 }
 
 # Which capacity markers name a *model* rather than the shared credential.
@@ -1293,7 +1295,11 @@ def _route_manifest_issues(manifest: Any) -> list[str]:
     if not isinstance(plugin_exclusions, dict):
         issues.append("route manifest plugin_exclusions must be a mapping")
     else:
-        plugin_channels = {channel for channel, _ in plugin_pin_sources}
+        plugin_channels = {
+            str(route.get("provider"))
+            for route in manifest.get("plugin_routes", [])
+            if isinstance(route, dict) and isinstance(route.get("provider"), str)
+        }
         for channel, entries in plugin_exclusions.items():
             label = f"route manifest plugin_exclusions[{channel!r}]"
             if not isinstance(channel, str) or channel not in plugin_channels:

@@ -534,8 +534,17 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         # the single source of the advertised window.
         policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
         manifest = policy["ROUTE_MANIFEST"]
+        wb_aliases = {
+            entry["name"]: entry["alias"]
+            for entry in manifest.get("oauth_model_aliases", {}).get(
+                "workbuddy-provider", []
+            )
+            if isinstance(entry, dict) and entry.get("name") and entry.get("alias")
+        }
         pinned = {
-            entry.get("alias") or entry.get("name"): entry.get("max-context-length")
+            wb_aliases.get(entry["name"], entry["name"]): entry.get(
+                "max-context-length"
+            )
             for entry in manifest["oauth_settings"]["workbuddy-provider"]
         }
         delegated = [

@@ -1452,6 +1452,7 @@ def test_config_freezes_shared_official_account_lanes() -> None:
         "zcode-start-plan",
         "antigravity-oauth",
         "workbuddy-oauth",
+        "traework-oauth",
     ]
     expected_max_inflight = {
         "chatgpt-oauth": 2,
@@ -1459,6 +1460,7 @@ def test_config_freezes_shared_official_account_lanes() -> None:
         "zcode-start-plan": 1,
         "antigravity-oauth": 2,
         "workbuddy-oauth": 1,
+        "traework-oauth": 1,
     }
     for loaded_lane in loaded["lanes"]:
         # The OAuth lane is one shared subscription account, so its bound is
@@ -6241,6 +6243,86 @@ def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers
         "x-openai-internal-codex-responses-lite": "true",
     }
     assert filter_headers(explicit_lite_raw, "chatgpt-oauth") == explicit_lite_raw
+
+    # Reverse-proxy chain headers injected by Nginx/Caddy are always stripped
+    # before forwarding to loopback CPA across all lanes.
+    proxy_chain_raw = {
+        "Authorization": "Bearer local-cpa-key",
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.10",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "cpa.example.com",
+        "X-Forwarded-Port": "443",
+        "X-Real-IP": "203.0.113.10",
+        "Forwarded": "for=203.0.113.10;proto=https",
+        "Via": "1.1 nginx",
+    }
+    for lane in (
+        "chatgpt-oauth",
+        "antigravity-oauth",
+        "workbuddy-oauth",
+        "zhipu-coding-plan",
+        "claude-oauth",
+        None,
+    ):
+        assert filter_headers(proxy_chain_raw, lane) == {
+            "Authorization": "Bearer local-cpa-key",
+            "Content-Type": "application/json",
+        }
+
+    # zhipu-coding-plan strips cross-ecosystem SDK/agent headers and foreign UAs
+    # while keeping protocol headers.
+    zhipu_foreign = {
+        **foreign_raw,
+        "User-Agent": "Cursor/0.50.0",
+        "Originator": "cline",
+        "x-codex-window-id": "win-1",
+    }
+    filtered_zhipu = filter_headers(zhipu_foreign, "zhipu-coding-plan")
+    assert filtered_zhipu == {
+        "Authorization": "Bearer local-cpa-key",
+        "x-api-key": "local-cpa-key",
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+    }
+
+    # WorkBuddy lane also strips extended non-official IDE / HTTP client UAs.
+    for foreign_ua in (
+        "Cursor/0.50.0",
+        "Windsurf/1.4.0",
+        "Go-http-client/1.1",
+        "axios/1.7.9",
+        "python-requests/2.32.3",
+    ):
+        filtered_wb_ua = filter_headers(
+            {"User-Agent": foreign_ua, "Content-Type": "application/json"},
+            "workbuddy-oauth",
+        )
+        assert filtered_wb_ua == {"Content-Type": "application/json"}
+
+    # Trae CN lane keeps native Trae headers and anthropic-version while
+    # stripping cross-ecosystem headers and all non-Trae User-Agent/Originator.
+    filtered_trae = filter_headers(
+        {
+            **foreign_raw,
+            "x-codex-window-id": "win-1",
+            "User-Agent": "Cursor/0.50.0",
+        },
+        "traework-oauth",
+    )
+    assert filtered_trae == {
+        "Authorization": "Bearer local-cpa-key",
+        "x-api-key": "local-cpa-key",
+        "anthropic-version": "2023-06-01",
+        "x-trae-trace": "tr-1",
+        "Content-Type": "application/json",
+    }
+    trae_native = {
+        "User-Agent": "Trae/0.1.61",
+        "Originator": "trae-solo",
+        "x-trae-trace": "tr-1",
+    }
+    assert filter_headers(trae_native, "traework-oauth") == trae_native
 
     captured_headers: list[dict[str, str]] = []
 

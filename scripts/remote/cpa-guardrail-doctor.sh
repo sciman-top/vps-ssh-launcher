@@ -587,6 +587,8 @@ expected = {
         "hy4flash",
         "mimo-v2.6-pro",
     ],
+    "traework-oauth": [
+    ],
 }
 
 expected_max_inflight = {
@@ -595,6 +597,7 @@ expected_max_inflight = {
     "zcode-start-plan": 1,
     "antigravity-oauth": 2,
     "workbuddy-oauth": 1,
+    "traework-oauth": 1,
 }
 expected_rpm = {
     "chatgpt-oauth": 24,
@@ -602,6 +605,7 @@ expected_rpm = {
     "zcode-start-plan": 20,
     "antigravity-oauth": 12,
     "workbuddy-oauth": 10,
+    "traework-oauth": 10,
 }
 if set(lanes) != set(expected):
     raise SystemExit(1)

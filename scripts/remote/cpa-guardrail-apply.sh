@@ -1605,7 +1605,11 @@ if aliyun_cn_env_path.is_file():
                     "alias": "deepseek-v4.1-flash",
                     "max-context-length": 1000000,
                 },
-                {"name": "glm-5.3-flash-wb", "alias": "glm-5.3-flash-wb"},
+                {
+                    "name": "glm-5.3-flash-wb",
+                    "alias": "glm-5.3-flash-wb",
+                    "max-context-length": 1000000,
+                },
                 {
                     "name": "hy4flash",
                     "alias": "hy4flash",
@@ -3169,6 +3173,8 @@ expected = {
         "hy4flash",
         "mimo-v2.6-pro",
     ],
+    "traework-oauth": [
+    ],
 }
 expected_max_inflight = {
     "chatgpt-oauth": 2,
@@ -3176,6 +3182,7 @@ expected_max_inflight = {
     "zcode-start-plan": 1,
     "antigravity-oauth": 2,
     "workbuddy-oauth": 1,
+    "traework-oauth": 1,
 }
 lanes = config.get("lanes")
 if not isinstance(lanes, list) or len(lanes) != len(expected):
@@ -3199,10 +3206,10 @@ for lane in lanes:
     if lane.get("cooldown_cap_seconds") > config["retry_after_max_seconds"]:
         raise SystemExit(1)
     expected_rpm = {"chatgpt-oauth": 24, "zhipu-coding-plan": 30, "zcode-start-plan": 20,
-                    "antigravity-oauth": 12, "workbuddy-oauth": 10}
+                    "antigravity-oauth": 12, "workbuddy-oauth": 10, "traework-oauth": 10}
     if lane.get("requests_per_minute") != expected_rpm.get(lane.get("name")):
         raise SystemExit(1)
-    if lane.get("name") == "workbuddy-oauth" and lane.get("min_interval_seconds") != 4:
+    if lane.get("name") in {"workbuddy-oauth", "traework-oauth"} and lane.get("min_interval_seconds") != 4:
         raise SystemExit(1)
     if not ({429, 503} <= set(lane.get("capacity_statuses", []))):
         raise SystemExit(1)
