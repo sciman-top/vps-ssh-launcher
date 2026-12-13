@@ -74,7 +74,7 @@ param(
   [int]$MinModels = 5,
 
   [ValidatePattern('^[A-Za-z0-9_.:=+\\ -]+$')]
-  [string]$ExpectedPluginPattern = 'plugin registered plugin_id=workbuddy-provider .*version=1\.0\.2',
+  [string]$ExpectedPluginPattern = 'plugin registered plugin_id=workbuddy-provider .*version=1\.2\.0-hardened\.1',
 
   [switch]$Apply
 )

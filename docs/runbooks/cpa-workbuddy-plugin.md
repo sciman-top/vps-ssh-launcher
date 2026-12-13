@@ -520,3 +520,26 @@ h3 仍不修改人工 `disabled`，但已确认死亡的确切 token 会被调�
 ### 上游 `workbuddy-provider-v1.0.3` 裁决：维持 `1.0.2-hardened.3`（2026-12-09）
 
 上游当日 `13:46Z` 发布 `workbuddy-provider-v1.0.3`（40 commits/52 文件），**已收编我方两枚 PR**：#4（聚合模型发现负缓存，`d843e4a3`）与 #5（12-07 fork 提交的刷新单飞/设备头/计费头/429 分类加固，`c756c8dd`）——上节"待上游合并 #5 后切回官方"的条件**部分达成但被 12-08 加固面重新拉开**：1.0.3 的 12153 语义仍是 keepalive 检测到即 **flag disabled + `[SESSION-DEAD]` note，停量至手工 re-login**（workbuddy 增量文件集 billing/keepalive/main/models/oauth 及测试不含 authfile/scheduler/lifecycle/session_dead，`session_dead_refresh_sha256` digest 登记 + relogin generation 自愈不在其中）；而 hardened.3 已把死亡绑定到确切 refresh token 的 SHA-256 并在同 UID 重登换 token 后自然恢复，不占人工 `disabled` 通道。在 upstream 合入同等 digest+generation 修复前，Aliyun 现役维持 `1.0.2-hardened.3`（12-09 换芯启动日志 `plugin_pattern_matched=true`、developer 流式差分零 11128 复验），评估证据见 [12-09 CPA 换芯台账](../change-evidence/20261209-bwg-aliyun-cpa-v8119-swap.md)。
+
+### 上游 `workbuddy-provider-v1.2.0`：移植 hardened 层为 `1.2.0-hardened.1`（2026-12-13）
+
+上游 2026-12-13 `13:03Z` 发布 `workbuddy-provider-v1.2.0`（自 v1.1.1 起 `workbuddy/` 23 文件），把账号失败处置从「写盘禁用 + 禁用探活」整体换成纯内存阶梯冷却：
+
+- 失败不再写 `disabled:true` 与 `failover_disable` 三键，只写内存冷却（账号级 / 账号×模型级，10 分钟基数、60 分钟封顶）；冷却到期自动回路由，不依赖后台循环或人工动作。
+- 退役禁用探活循环（上游自述该循环 2026-12-12 热重载后未重建，5 个账号卡禁用 1–2 天）；`failover_disable_enabled` / `failover_disable_min_count` 静默忽略。
+- 账号键统一为归一化 UID（`account_key.go`）：旧版失败记账用 AccessToken 当键，与路由判据对不上（冷却形同虚设），且令牌明文会落进 sidecar 与日志。
+- 流式路径 `pumpUpstreamStream` 补前置冷却判定；永久封禁（11140）改由内存集合 + sidecar 承担，新增 `POST {base}/permanent/clear`。
+
+**它不含 hardened 层**：v1.2.0 对 12153 的语义是“不停用、撞一次冷一段、到期再试”，与 1.0.3 的 flag-disabled 一样不满足 12-08 定下的“已确认死亡的会话零推理流量、重登自愈”。所以不切官方件，而是把 hardened 补丁移植到 v1.2.0：
+
+- **合并基取 PR#5 头 `d535d5c`**（v1.0.2 + #5），我方 = 基 + hardened 补丁，另一方 = v1.2.0 树（`92eee11`）。零冲突，移植增量与原补丁归一化后逐字节一致；直接拿 v1.2.0 当另一方会把 squash 合入的 #5 算两次，在 `keepalive.go` 出假冲突。补丁 `scripts/patches/workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c297…`）。
+- **语义核对**：执行入口第一步判 `sessionIsDead`，换号候选跳过死会话；v1.2.0 的前置冷却在其后，两层互补。保活管理端点（`POST /keepalive`、`GET /keepalive/status`）与 `credits sweep done` 日志格式未变，本仓保活脚本与 doctor 的解析继续适用。
+- **测试与构建**：WSL Ubuntu-24.04、Go 1.26.10，`go vet ./...` 与 `go test -race -timeout 6m -count=1 ./...` 通过（165.9s）；`CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -ldflags "-s -w -X main.version=1.2.0-hardened.1"`；产物 sha `6e238fb4a6979990ae23ef0ec4799cacc928f40c629a31b6c9188d329f7bd65d`。
+- **隔离加载**：v8.1.24 fork 镜像、`--network none`、空凭据、只读挂载；BWG 单插件与 Aliyun 生产插件集（traework `1.0.6` + 候选件）两种组合都注册成功、零故障行。隔离配置须带 `plugins.configs.<id>.enabled: true` 且 `dir` 用默认相对路径，否则宿主不加载也不报错。
+- **部署**（Aliyun，CPA 换芯之后的独立事务）：`outputs/workbuddy-plugin-v120-hardened-deploy-20261213.ps1`（默认预演，`-Apply` 写入）。维护锁与 admission 排空锁内确认各车道空闲，备份后原子替换并重建单个容器，任一检查失败自动恢复旧件。备份 `/opt/cliproxyapi-cn/backups/20261213T154413.359848962Z-plugin-120-hardened1`（旧件 sha `68a862cf…`）；镜像与配置未变；新容器注册 `version=1.2.0-hardened.1`，traework `1.0.6` 仍在。
+- **验收**：`-Observe` 输出 `ALIYUN_CPA_OBSERVE=OK`（5 项 MATCH、8 模型、保活扫描到 4 个账号、`needs_relogin=0`）；经 admission 的受控单发（n=1、零重试）`deepseek-v4.1-flash` 200 `PONG` 0.52s、`glm-5.3-flash` 1.04s、`deepseek-v4.1-flash-trae` 0.96s，developer 角色流式与普通流式均完整收尾（零 11128）；启动后 4 账号动态模型发现成功、active ping 4/4、零错误行、无 sidecar 文件。台账见 [12-13 换芯记录](../change-evidence/20261213-bwg-aliyun-cpa-v8124-swap.md)。
+- **未验证项**：死会话阻断与重登恢复只有隔离回归测试（与 12-08 相同，未人为构造真实吊销）；上游新冷却模型发布仅数小时，未经时间检验。出现异常先看容器日志的 `[workbuddy]` 行。
+
+回滚：在维护锁与排空锁内从上述备份原子恢复 `/opt/cliproxyapi-cn/plugins/workbuddy-provider.so`（核对 sha `68a862cf6ccb2651aed146a07d585ca368a1990cbbc689441e060278192d6231`），执行 `docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never`，核对注册版本 `1.0.2-hardened.3` 与就绪。只回退插件，不动认证目录与配置。
+
+两点行为提示：每次容器重建后插件会对每个账号各发一次动态模型发现与 active ping（本次 4 账号共 8 次上游调用），把变更并进同一次重建；`context_char_budget` 自上游 1.0.4 起默认 0（全量透传；1.0.2 基底默认 1177600 字符静默裁剪），本部署未显式配置，超过约 51 万 token 的请求不再被裁剪。

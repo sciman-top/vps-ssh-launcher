@@ -122,14 +122,31 @@ blob 索引随基底移动。
 
 构建入口与回滚见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
 
+## WorkBuddy 插件现役补丁
+
+`workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`）
+基于上游 `luode0320/cpa-workbuddy-plugin` 的 `workbuddy-provider-v1.2.0`（`92eee11`），
+是 Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.1`，sha `6e238fb4…`）的
+**现役构建输入**（2026-12-13；8 个 diff 头，对纯净 v1.2.0 `git apply --check` 零冲突）。
+内容是 12-08 的会话代际加固原样移植：已确认死亡（12153）的会话按 refresh token 的
+SHA-256 登记，scheduler、换号、执行入口与刷新单飞一并拦截，同 UID 重登换 token 后
+自然恢复。归一化后（去 index 行与 hunk 头）与
+`workbuddy-v1.0.2-hardened-session-generation.patch` 逐字节一致。合并基须取 PR#5 头
+`d535d5c`：上游是 squash 合入，直接拿 v1.2.0 当另一方会把 #5 的改动算两次，在
+`keepalive.go` 出假冲突。v1.2.0 把上游的失败处置换成纯内存阶梯冷却（账号键统一为
+UID、流式路径补前置冷却、令牌不再入键），与本补丁互补——冷却管其它失败，代际层管
+已死会话。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
+
+`workbuddy-v1.0.2-hardened-session-generation.patch`（**已被上一项取代，留作溯源对照**）
+基于 `d535d5c`（v1.0.2 + PR#5），对应上一代生产件 `1.0.2-hardened.3`（sha `68a862cf…`）。
+
 ## WorkBuddy 插件历史补丁归档索引
 
-> **当前生产姿态（2026-12-05 核验）**：BWG 当前生产已切换至
-> `luode0320/cpa-workbuddy-plugin` 发行版 `workbuddy-provider:1.0.2`（release
-> zip sha == GitHub 资产 digest == `checksums.txt`，且二进制内嵌 VCS 戳指向已评审
-> 的公开提交；零本地源码补丁；INTL 保持卸载/closed-dark），最新状态以
-> `docs/runbooks/cpa-workbuddy-plugin.md` 与 `docs/change-evidence/` 为准。
-> 本目录下全部 15 个 `workbuddy-*.patch` 补丁均为旧上游 `github.com/mmqz/cpa-multi-plugins`（MIT）
+> **当前生产姿态**：Aliyun 生产为 `luode0320/cpa-workbuddy-plugin` 加上一节现役补丁的
+> 自建件（源码 revision、补丁与产物 SHA-256 钉在 change-evidence）；BWG 不承载该插件
+> （委派/禁用）。最新状态以 `docs/runbooks/cpa-workbuddy-plugin.md` 与
+> `docs/change-evidence/` 为准。
+> 本目录下全部 15 个 `workbuddy-v0.*.patch` 补丁均为旧上游 `github.com/mmqz/cpa-multi-plugins`（MIT）
 > 时期的**历史/已退役/验收专用**归档素材，禁止直接用于当前生产。
 
 - `workbuddy-v0.8.93-intl-shared-window.patch` 基于已被跨出口、跨 CDN 边缘和

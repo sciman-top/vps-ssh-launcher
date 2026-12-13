@@ -35,6 +35,42 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
   pin 再跑 guardrails Observe，否则 `runtime_binary_hash=MISMATCH`（12-08、
   12-09 两代同序复证）。
 
+## 2026-12-13 更新：v8.1.24——发布不足一小时的新鲜 tag 先过全量门
+
+六步链第五次零脚本改动复跑（回执
+[20261213-bwg-aliyun-cpa-v8124-swap.md](../change-evidence/20261213-bwg-aliyun-cpa-v8124-swap.md)）。
+本代上游 tag 发布仅约 30 分钟、40 提交 / 222 文件（`sdk/cliproxy` 与
+`internal/runtime/executor` 的大重构），所以在标准构建门之外先跑全量 Go 测试门。
+**此后发布不足 24 小时的 tag 都照此办理。**
+
+- **全量门的做法**：纯净新 tag 与合并树各跑 `go test ./internal/... ./sdk/... ./cmd/...`，
+  比较失败集合——只在合并树失败的才是我方回归。本代合并树独有失败为零
+  （合并树 37,656 通过 / 43 失败，纯净树 38,106 / 45）。
+- **两棵树并行会制造假失败**：`sdk/cliproxy` 的服务生命周期测试在
+  `listen tcp 127.0.0.1:0` 上报 `address already in use`（42 例），
+  `internal/discovery` 的 mDNS 广播名被另一棵树的同名测试抢占。失败的包必须
+  **隔离串行**重跑，并带上一代纯净树做对照；本代三棵树隔离复跑全绿。
+- **合并仓的 `git add -A` 会漏掉上游自己 ignore 的跟踪文件**（`AGENTS.md`、
+  `CLAUDE.md`、`docs/sdk-*.md`、`auths/.gitkeep`）：与 GitHub tarball 做内容级比对时
+  显示 “Only in tarball”，不是源码差异。结论看 Go 源码与 `go.mod` / `go.sum` 是否
+  逐字节一致。
+- **测试树里不要跑 `go mod download all`**：它会把 `go.sum` 从 312 行补到 365 行。
+  判等价就拿合并仓里的提交 blob 比。
+- **`CredentialConfigPaths()`**：上游把 OAuth/上游前缀表从 `buildV8Paths()` 里导出成
+  独立函数，`buildV8Paths()` 仍消费它。overload-retry 的四个叶子登记随 hunk 落在
+  新函数里，`TestCodexOverloadRetryYAMLRoundTrip` 继续钉住；换芯后管理面读回
+  `overload-retry={enabled:true,max-attempts:1,initial-delay:4s}` 复证。
+- **插件隔离加载**：v8 插件宿主要求 `plugins.configs.<id>.enabled: true` 且 `dir` 用
+  默认相对路径 `plugins`。写成绝对路径或漏掉逐插件声明时，宿主不加载也不报错
+  （没有 `plugin registered` 行，启动日志里没有任何插件行）。插件的联合更新与
+  hardened 层移植见 [cpa-workbuddy-plugin.md](cpa-workbuddy-plugin.md)。
+- `SwapAliyun` 的就绪检查是内联的 `/v1/models ≥ -MinModels`，不是
+  `cpa-health.py readiness`；后者只部署在 BWG，在 Aliyun 上调用返回 2 属探针错误。
+- 本机 WSL 的全量门脚本：`set -e` 下任何可能无匹配的 `grep`/`head` 管道都会提前
+  终止脚本（SIGPIPE 或退出码 1），汇总类脚本不要开 `set -e`。
+- `cpa_fork_rollout.ps1` 的 `-ExpectedPluginPattern` 默认值自本代起为
+  `1\.2\.0-hardened\.1`。
+
 ## 2026-12-11 更新：v8.1.20 零冲突复跑与三项新沉淀
 
 六步链零脚本改动第三次复跑成功（回执
