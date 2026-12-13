@@ -93,3 +93,14 @@ AskUserQuestion 获确认"正常，继续 Aliyun"，插件一项获裁决"升级
 - 回填本段之前的文档增量仅此一处，另跑 `git diff --check` 与 `scripts/check_docs.py` 复核。
 - **提交**：pin `aa836aa5`（补丁 + 说明 + 二进制台账，须先于 Observe）；收尾提交含换芯脚本默认插件模式与测试标记、插件补丁、部署脚本、两份 runbook 与本文。
 - 推送后的 CI 结果记在文末「CI」。
+
+## 换芯后稳定性复查（16:15Z，只读）
+
+- **BWG**（换芯后 50 分钟）：`running restarts=0 oom=false`，启动以来 40 行日志、零故障行、零 error 级行；10 发请求，客户端状态 `200×14 / 401×2 / 400×1`（400 是本轮误走 8317 的探针；401 为换芯前 24h 即有的背景量，当时 10 个）；磁盘余 26G，`MemAvailable` 1.46G。
+- **Aliyun**（插件部署后 31 分钟）：`running restarts=0 oom=false`，56 行日志、零故障行、零 error 级行；5 发请求全部 200；磁盘余 23G，`MemAvailable` 881M。
+- 两台各车道 `inflight=0 pending=0`，冷却全关；唯一 hold 仍是 BWG antigravity `account_restricted`。
+
+## CI
+
+- 推送 `95a3dbee` 后：CI run `49132638488` conclusion=success（`Static gates`、`Tests ubuntu/py3.11`、`ubuntu/py3.13`、`windows/py3.13`、`windows/py3.11` 5/5 绿）；`Documentation checks` run `49132638516` success。
+- 本节与其上一节为纯文档追加，走 focused closeout（`git diff --check` + `scripts/check_docs.py`），推送后未再等第二轮 CI。
