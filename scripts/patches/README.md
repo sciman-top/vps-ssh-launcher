@@ -2,9 +2,28 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.24-daily-cap-overload-retry.patch`（sha `cac1cc137c5f5ec27cfd21369dc1ab2300d781b2aa6f7904c8ae7a8917e18254`）
+基于上游 `v8.1.24` / `e465cf4fd982a9cedbe16ed7312f46dc16d1c530`，是这一代 fork
+二进制的**现役构建输入**（2026-12-13；13 个 diff 头与 v8.1.23 代逐一对应，
+去 index 行与 hunk 头后正文逐字节一致——唯一差异是 `config_v8.go` 一处 hunk
+上下文行随上游改名 `buildV8Paths`→`CredentialConfigPaths`；本代零归并裁决点，
+`git apply` 对纯净 v8.1.24 零冲突）。
+上游 v8.1.24 无我方叠层吸收面（daily-cap 与握手期过载重试均仍为 fork 独有）；
+与补丁交集的三个文件里上游只动了非叠层区域：`CredentialConfigPaths()` 导出后仍由
+`buildV8Paths()` 消费（overload-retry 四个叶子登记留在有效路径表内）、
+`CodexKey.HTTPToWebsockets`、输入音频归一化与 `normalizeCodexHTTPOptionsDoc`。
+正向吸收：纯 403 VALIDATION_REQUIRED 仅在显式配置 continue 规则时放行，
+TOS_VIOLATION / AI_POLICY_REQUIRED / UNSUPPORTED_CLIENT / ACCOUNT_SUSPENDED
+保持终态（本部署无 continue 规则）；凭据 `model_aliases` 严格校验（仅上传与
+字段补丁路径）；凭据冷却按账号×模型双层并保留配额重置；Codex 刷新在落盘后确认；
+可选的 HTTP→WebSocket 传输转换（默认关）。标签发布约 30 分钟即换芯，所以本代
+先过全量 `./internal/... ./sdk/... ./cmd/...` 测试门：合并树独有失败为零；并行
+全量门里 `sdk/cliproxy` 与 `internal/discovery` 的失败系两棵树并行时临时端口
+绑定抖动与 mDNS 名称互抢，隔离串行复跑（含 v8.1.23 对照树）全绿。
+
 `cpa-v8.1.23-daily-cap-overload-retry.patch`（sha `d5f5fb452d0f2ccd5fa59231e97e23e1499b4e219c913d3aad09f382aba67c79`）
-基于上游 `v8.1.23` / `60c4f9a7395c20c140d244740a766158137efbae`，是这一代 fork
-二进制的**现役构建输入**（2026-12-12；13 个 diff 头与 v8.1.20 代逐一对应，
+基于上游 `v8.1.23` / `60c4f9a7395c20c140d244740a766158137efbae`（**已被 v8.1.24
+版取代，留作溯源对照**；2026-12-12；13 个 diff 头与 v8.1.20 代逐一对应，
 去 index 行 diff 仅 `config_types.go` 两处 hunk 头行号顺移（`-353→-357` /
 `-446→-473`，上游 Antigravity/Codex 配置段插入所致）——hunk 正文逐字节一致，
 本代零归并裁决点，`git apply` 对纯净 v8.1.23 零冲突）。
