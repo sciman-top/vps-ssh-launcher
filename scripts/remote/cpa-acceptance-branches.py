@@ -27,7 +27,14 @@ from pathlib import Path
 ADMISSION = Path("/opt/cliproxyapi/cpa-admission.py")
 CONFIG = Path("/opt/cliproxyapi/cpa-admission.json")
 ROUTES = Path("/opt/cliproxyapi/cpa_provider_routes.json")
-LANES = ("antigravity", "chatgpt", "claude", "workbuddy", "workbuddy-intl")
+LANES = (
+    "antigravity",
+    "chatgpt",
+    "claude",
+    "workbuddy",
+    "workbuddy-intl",
+    "traework",
+)
 
 
 def free_port():
@@ -84,6 +91,7 @@ def start_shadow(config_path, port, workdir):
         ("--claude-state-file", "claude"),
         ("--workbuddy-state-file", "workbuddy"),
         ("--workbuddy-intl-state-file", "workbuddy-intl"),
+        ("--traework-state-file", "traework"),
     ):
         command += [flag, str(workdir / ("%s-risk.json" % lane))]
     log = open(workdir / "shadow.log", "wb")

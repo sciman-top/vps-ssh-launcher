@@ -692,6 +692,7 @@ for name in (
     'chatgpt-risk.json',
     'workbuddy-risk.json',
     'workbuddy-intl-risk.json',
+    'traework-risk.json',
     'antigravity-risk.json',
 ):
     try:

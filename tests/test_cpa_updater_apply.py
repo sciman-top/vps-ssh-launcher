@@ -1594,6 +1594,7 @@ class CpaUpdaterApplyTests(ScriptValidationMixin, unittest.TestCase):
             state = {
                 "chatgpt-risk.json": '{"version":1,"not_before":0,"hold_reason":null}',
                 "workbuddy-risk.json": '{"version":1,"not_before":900,"hold_reason":null}',
+                "traework-risk.json": '{"version":1,"not_before":0,"hold_reason":null}',
                 "zcode-start-plan-risk.json": '{"version":1,"not_before":0,"hold_reason":null}',
                 "antigravity-risk.json": '{"version":1,"not_before":0,"hold_reason":null}',
                 # Inert tombstone: must be invisible to the check.
@@ -1728,6 +1729,7 @@ class CpaUpdaterApplyTests(ScriptValidationMixin, unittest.TestCase):
             for name in (
                 "chatgpt-risk.json",
                 "workbuddy-risk.json",
+                "traework-risk.json",
                 "zcode-start-plan-risk.json",
                 "antigravity-risk.json",
             ):

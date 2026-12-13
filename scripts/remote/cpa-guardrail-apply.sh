@@ -267,6 +267,17 @@ if [ -e "$RISK_STATE_DIR/zcode-start-plan-risk.json" ]; then
 else
   : > "$BK/zcode-start-plan-risk.json.missing"
 fi
+if [ -e "$RISK_STATE_DIR/traework-risk.json" ]; then
+  if [ -L "$RISK_STATE_DIR/traework-risk.json" ] ||
+     [ ! -f "$RISK_STATE_DIR/traework-risk.json" ]; then
+    echo "REFUSE traework-risk-state is not a regular file"
+    discard_empty_backup
+    exit 1
+  fi
+  cp -a "$RISK_STATE_DIR/traework-risk.json" "$BK/traework-risk.json"
+else
+  : > "$BK/traework-risk.json.missing"
+fi
 if [ -f "$DIR/plugins/workbuddy-ai-provider.so" ]; then
   cp -a "$DIR/plugins/workbuddy-ai-provider.so" "$BK/workbuddy-ai-provider.so"
 else
@@ -490,6 +501,12 @@ restore_all() {
     cp -a "$BK/zcode-start-plan-risk.json" "$RISK_STATE_DIR/zcode-start-plan-risk.json" || mark_rollback_failed
   elif [ -f "$BK/zcode-start-plan-risk.json.missing" ]; then
     rm -f "$RISK_STATE_DIR/zcode-start-plan-risk.json" || mark_rollback_failed
+  fi
+  if [ -f "$BK/traework-risk.json" ]; then
+    mkdir -p "$RISK_STATE_DIR" || mark_rollback_failed
+    cp -a "$BK/traework-risk.json" "$RISK_STATE_DIR/traework-risk.json" || mark_rollback_failed
+  elif [ -f "$BK/traework-risk.json.missing" ]; then
+    rm -f "$RISK_STATE_DIR/traework-risk.json" || mark_rollback_failed
   fi
   if [ -f "$BK/workbuddy-ai-provider.so" ]; then
     cp -a "$BK/workbuddy-ai-provider.so" "$DIR/plugins/workbuddy-ai-provider.so" || mark_rollback_failed
@@ -3246,6 +3263,14 @@ if [ ! -f "$RISK_STATE_DIR/zcode-start-plan-risk.json" ]; then
   chmod 600 "$RISK_STATE_DIR/zcode-start-plan-risk.json.new"
   mv -f "$RISK_STATE_DIR/zcode-start-plan-risk.json.new" "$RISK_STATE_DIR/zcode-start-plan-risk.json"
   echo "ZCODE_START_PLAN_RISK_STATE_INITIALIZED path=$RISK_STATE_DIR/zcode-start-plan-risk.json"
+fi
+if [ ! -f "$RISK_STATE_DIR/traework-risk.json" ]; then
+  install -d -m 700 -o nobody -g nogroup "$RISK_STATE_DIR"
+  printf '{"version":1,"not_before":0,"hold_reason":null}\n' >"$RISK_STATE_DIR/traework-risk.json.new"
+  chown nobody:nogroup "$RISK_STATE_DIR/traework-risk.json.new"
+  chmod 600 "$RISK_STATE_DIR/traework-risk.json.new"
+  mv -f "$RISK_STATE_DIR/traework-risk.json.new" "$RISK_STATE_DIR/traework-risk.json"
+  echo "TRAEWORK_RISK_STATE_INITIALIZED path=$RISK_STATE_DIR/traework-risk.json"
 fi
 if ! grep -Fq 'ExecStart=/opt/cliproxyapi/cpa-admission-launch.sh' "$ADMISSION_UNIT" ||
    ! grep -Fq 'VPS_SSH_LAUNCHER_ADMISSION_TARGET=/opt/cliproxyapi/cpa-admission.py' "$ADMISSION_LAUNCHER" ||

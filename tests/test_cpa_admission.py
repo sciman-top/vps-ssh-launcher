@@ -6051,9 +6051,16 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     # The official-client lane, unlisted lanes, and non-chat routes keep their
     # bytes.
     assert neutralize("/v1/responses", chat, "chatgpt-oauth") == (chat, {})
-    assert neutralize("/v1/responses", chat, "zhipu-coding-plan") == (chat, {})
     assert neutralize("/v1/responses", chat, None) == (chat, {})
     assert neutralize("/v1/models", chat, "workbuddy-oauth") == (chat, {})
+
+    # zhipu-coding-plan is an openai-compatibility coding-plan lane and scrubs
+    # foreign agent identity sentences alongside billing attribution headers.
+    zhipu_out, zhipu_stats = neutralize(
+        "/v1/chat/completions", chat, "zhipu-coding-plan"
+    )
+    assert zhipu_stats == {"developer_parts": 1, "system_parts": 1, "user_parts": 1}
+    assert zhipu_out != chat
 
 
 def test_neutralize_agent_identity_text_scopes_antigravity_and_billing_attribution() -> (
@@ -6149,6 +6156,86 @@ def test_neutralize_agent_identity_text_scopes_antigravity_and_billing_attributi
         parsed_turn["messages"][0]["content"]
         == "Explain x-anthropic-billing-header behavior."
     )
+
+    # zhipu-coding-plan also strips per-turn cch= billing headers so Claude Code
+    # turns preserve prompt-cache prefix stability on BigModel.
+    zhipu_t1, zhipu_t1_stats = neutralize(
+        "/v1/messages", make_claude_messages("3333cccc"), "zhipu-coding-plan"
+    )
+    zhipu_t2, zhipu_t2_stats = neutralize(
+        "/v1/messages", make_claude_messages("4444dddd"), "zhipu-coding-plan"
+    )
+    assert zhipu_t1_stats == {"system_parts": 2}
+    assert zhipu_t2_stats == {"system_parts": 2}
+    assert zhipu_t1 == zhipu_t2 == turn1_out
+
+    # OpenCode identity lines are neutralized across non-native lanes while
+    # Trae self-intro is preserved on traework-oauth and scrubbed elsewhere.
+    trae_oc_payload = json.dumps(
+        {
+            "model": "glm-5.3-flash-trae",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are Trae, an AI IDE.\nYou are OpenCode.",
+                },
+                {
+                    "role": "user",
+                    "content": "Keep `You are Trae` and ~/.opencode/config intact.",
+                },
+            ],
+        },
+        ensure_ascii=False,
+    ).encode()
+    trae_native_out, trae_native_stats = neutralize(
+        "/v1/chat/completions", trae_oc_payload, "traework-oauth"
+    )
+    trae_native_parsed = json.loads(trae_native_out)
+    assert trae_native_stats == {"system_parts": 1}
+    assert (
+        trae_native_parsed["messages"][0]["content"]
+        == "You are Trae, an AI IDE.\nYou are a coding assistant."
+    )
+    assert (
+        trae_native_parsed["messages"][1]["content"]
+        == "Keep `You are Trae` and ~/.opencode/config intact."
+    )
+
+    wb_from_trae_out, wb_from_trae_stats = neutralize(
+        "/v1/chat/completions", trae_oc_payload, "workbuddy-oauth"
+    )
+    wb_from_trae_parsed = json.loads(wb_from_trae_out)
+    assert wb_from_trae_stats == {"system_parts": 1}
+    assert (
+        wb_from_trae_parsed["messages"][0]["content"]
+        == "You are a coding assistant, an AI IDE.\nYou are a coding assistant."
+    )
+
+
+def test_traework_oauth_risk_signal_latches_account_restriction_and_ignores_edge_403() -> (
+    None
+):
+    risk_signal = MODULE["oauth_risk_signal"]
+    suspended = json.dumps(
+        {
+            "error": {
+                "code": "account_suspended",
+                "message": "Account has been suspended",
+            }
+        }
+    ).encode()
+    assert risk_signal("traework-oauth", 403, suspended) == ("account_restricted", None)
+
+    auth_err = json.dumps(
+        {"error": {"type": "authentication_error", "message": "Token revoked"}}
+    ).encode()
+    assert risk_signal("traework-oauth", 401, auth_err) == (
+        "authentication_required",
+        None,
+    )
+
+    edge_html = b"<html><title>Access denied</title><body>Cloudflare 403</body></html>"
+    assert risk_signal("traework-oauth", 403, edge_html) == (None, None)
 
 
 def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers() -> (

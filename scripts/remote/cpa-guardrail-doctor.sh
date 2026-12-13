@@ -634,7 +634,7 @@ for name, models in expected.items():
         or not isinstance(snapshot.get("model_cooldowns"), dict)
     ):
         raise SystemExit(1)
-    if name in {"antigravity-oauth", "workbuddy-oauth"} and (
+    if name in {"antigravity-oauth", "workbuddy-oauth", "traework-oauth"} and (
         snapshot.get("strict_backoff") is not True
         or snapshot.get("state_persisted") is not True
         or snapshot.get("state_write_failed") is not False
@@ -648,6 +648,7 @@ for name, models in expected.items():
     if name in {
         "antigravity-oauth",
         "workbuddy-oauth",
+        "traework-oauth",
         "chatgpt-oauth",
         "zcode-start-plan",
     }:
@@ -747,6 +748,20 @@ then
   echo zcode-start-plan-risk-state-permissions=OK
 else
   mark_fail zcode-start-plan-risk-state-permissions
+fi
+if python3 - <<'PY'
+import grp, pathlib, pwd
+p = pathlib.Path('/var/lib/cpa-admission/traework-risk.json')
+uid = pwd.getpwnam('nobody').pw_uid
+gid = grp.getgrnam('nogroup').gr_gid
+assert not p.is_symlink() and p.is_file()
+assert p.stat().st_uid == uid and p.stat().st_gid == gid and p.stat().st_mode & 0o777 == 0o600
+assert p.parent.stat().st_uid == uid and p.parent.stat().st_gid == gid and p.parent.stat().st_mode & 0o777 == 0o700
+PY
+then
+  echo traework-risk-state-permissions=OK
+else
+  mark_fail traework-risk-state-permissions
 fi
 if [ -e /var/lib/cpa-admission/workbuddy-intl-risk.json ] || [ -L /var/lib/cpa-admission/workbuddy-intl-risk.json ]; then
   mark_fail workbuddy-intl-risk-state-retired
@@ -3243,6 +3258,7 @@ from pathlib import Path
 STATE_FILES = {
     "chatgpt-oauth": "chatgpt-risk.json",
     "workbuddy-oauth": "workbuddy-risk.json",
+    "traework-oauth": "traework-risk.json",
     "antigravity-oauth": "antigravity-risk.json",
     "zcode-start-plan": "zcode-start-plan-risk.json",
     "claude-oauth": "claude-risk.json",

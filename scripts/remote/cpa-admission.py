@@ -1686,7 +1686,7 @@ def oauth_risk_signal(
             ):
                 return "account_restricted", None
         return None, None
-    if lane_name in {"chatgpt-oauth", *WORKBUDDY_LANES}:
+    if lane_name in {"chatgpt-oauth", "traework-oauth", *WORKBUDDY_LANES}:
         errors = protocol_errors(body, lane_name)
         if status == 403 and not errors and edge_denial_body(body):
             # A blocked edge hop is transient: cool through the normal ladder
@@ -3893,7 +3893,7 @@ AGENT_IDENTITY_SENTENCES = (
     ),
     (
         re.compile(
-            r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+            r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy|opencode)\b",
             re.IGNORECASE,
         ),
         "You are a coding assistant",
@@ -3928,7 +3928,13 @@ AGENT_IDENTITY_SENTENCES = (
 # `workbuddy-provider` nor `zcode-proxy` matches "designed by the Google
 # Deepmind team").
 _NON_ANTIGRAVITY_CODING_PLAN_LANES = frozenset(
-    {"traework-oauth", "workbuddy-oauth", "workbuddy-intl-oauth", "zcode-start-plan"}
+    {
+        "traework-oauth",
+        "workbuddy-oauth",
+        "workbuddy-intl-oauth",
+        "zcode-start-plan",
+        "zhipu-coding-plan",
+    }
 )
 _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
     (
@@ -3937,6 +3943,14 @@ _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
             r" designed by the google deepmind team\b[^.\r\n]*",
             re.IGNORECASE,
         ),
+        "You are a coding assistant",
+    ),
+)
+# Trae is the native client on `traework-oauth`, so its self-intro is rewritten
+# only when routed onto other lanes.
+_TRAE_SELF_INTRO_SENTENCES = (
+    (
+        re.compile(r"(?m)^[ \t]*you are (?:an? )?trae\b", re.IGNORECASE),
         "You are a coding assistant",
     ),
 )
@@ -3978,6 +3992,7 @@ _AGENT_IDENTITY_TEXT_ROLES = {
     "workbuddy-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-intl-oauth": frozenset({"system", "developer", "user"}),
     "zcode-start-plan": frozenset({"system", "developer", "user"}),
+    "zhipu-coding-plan": frozenset({"system", "developer", "user"}),
 }
 
 
@@ -4100,6 +4115,8 @@ def _neutralize_plain_identity_text(text: str, lane_name: str) -> str:
     text = _strip_empty_metadata_tag_shells(text)
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
+    if lane_name != "traework-oauth":
+        text = _replace_normalized_matches(text, _TRAE_SELF_INTRO_SENTENCES)
     if lane_name == "antigravity-oauth":
         text = _replace_normalized_matches(
             text, _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES
@@ -5818,6 +5835,7 @@ class AdmissionProxy:
         chatgpt_state_path: Path | None = None,
         workbuddy_state_path: Path | None = None,
         workbuddy_intl_state_path: Path | None = None,
+        traework_state_path: Path | None = None,
         zcode_start_plan_state_path: Path | None = None,
         traffic_lock_path: Path | None = None,
     ) -> None:
@@ -5851,6 +5869,7 @@ class AdmissionProxy:
                     "chatgpt-oauth": chatgpt_state_path,
                     "workbuddy-oauth": workbuddy_state_path,
                     "workbuddy-intl-oauth": workbuddy_intl_state_path,
+                    "traework-oauth": traework_state_path,
                     "zcode-start-plan": zcode_start_plan_state_path,
                 }.get(lane["name"]),
             )
@@ -8043,6 +8062,7 @@ def main(
     parser.add_argument("--chatgpt-state-file", type=Path)
     parser.add_argument("--workbuddy-state-file", type=Path)
     parser.add_argument("--workbuddy-intl-state-file", type=Path)
+    parser.add_argument("--traework-state-file", type=Path)
     parser.add_argument("--zcode-start-plan-state-file", type=Path)
     args = parser.parse_args()
     if args.config is None:
@@ -8054,6 +8074,7 @@ def main(
         "chatgpt-oauth": args.chatgpt_state_file,
         "workbuddy-oauth": args.workbuddy_state_file,
         "workbuddy-intl-oauth": args.workbuddy_intl_state_file,
+        "traework-oauth": args.traework_state_file,
         "zcode-start-plan": args.zcode_start_plan_state_file,
     }
     for lane, path in state_files.items():
@@ -8073,6 +8094,7 @@ def main(
         chatgpt_state_path=args.chatgpt_state_file,
         workbuddy_state_path=args.workbuddy_state_file,
         workbuddy_intl_state_path=args.workbuddy_intl_state_file,
+        traework_state_path=args.traework_state_file,
         zcode_start_plan_state_path=args.zcode_start_plan_state_file,
         traffic_lock_path=Path("/run/cpa-admission/requests.lock"),
     )

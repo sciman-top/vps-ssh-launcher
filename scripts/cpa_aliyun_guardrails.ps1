@@ -289,11 +289,15 @@ print("admission_wb=" + json.dumps({
 }))
 trae_lane = h["lanes"].get("traework-oauth")
 if isinstance(trae_lane, dict):
+    trae_state = trae_lane.get("state", {})
     print("admission_trae=" + json.dumps({
         "rpm": trae_lane.get("requests_per_minute"),
-        "min_interval_seconds": trae_lane.get("state", {}).get("min_interval_seconds"),
-        "hold_reason": trae_lane.get("state", {}).get("hold_reason"),
+        "min_interval_seconds": trae_state.get("min_interval_seconds"),
+        "hold_reason": trae_state.get("hold_reason"),
+        "state_persisted": trae_state.get("state_persisted"),
     }))
+    if trae_state.get("state_persisted") is not True or trae_state.get("state_write_failed") is not False:
+        issues.append("traework-oauth.state_persisted")
 
 # Check models
 info = json.loads(Path("/opt/cliproxyapi-cn/public-route.json").read_text(encoding="utf-8"))
@@ -794,6 +798,37 @@ harvest_credential_ban_signals() {
   find "$CPA_BAN_LEDGER_DIR" -maxdepth 1 -name '*.log' -mtime +8 -delete 2>/dev/null || true
 }
 harvest_credential_ban_signals cli-proxy-api-cn
+
+# Ensure traework-risk.json exists (0600 nobody:nogroup) and cpa-admission-cn.service wires it
+if [ ! -f /var/lib/cpa-admission-cn/traework-risk.json ]; then
+  install -d -m 700 -o nobody -g nogroup /var/lib/cpa-admission-cn
+  printf '{"version":1,"not_before":0,"hold_reason":null}\n' >/var/lib/cpa-admission-cn/traework-risk.json.new
+  chown nobody:nogroup /var/lib/cpa-admission-cn/traework-risk.json.new
+  chmod 600 /var/lib/cpa-admission-cn/traework-risk.json.new
+  mv -f /var/lib/cpa-admission-cn/traework-risk.json.new /var/lib/cpa-admission-cn/traework-risk.json
+  echo "TRAEWORK_RISK_STATE_INITIALIZED path=/var/lib/cpa-admission-cn/traework-risk.json"
+fi
+UNIT_CN="/etc/systemd/system/cpa-admission-cn.service"
+if [ -f "$UNIT_CN" ] && ! grep -Fq -- '--traework-state-file' "$UNIT_CN"; then
+  python3 - "$UNIT_CN" <<'PYUNIT'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+lines = []
+updated = False
+for line in txt.splitlines(True):
+    if line.startswith("ExecStart=") and "--traework-state-file" not in line:
+        line = line.rstrip("\r\n") + " --traework-state-file /var/lib/cpa-admission-cn/traework-risk.json\n"
+        updated = True
+    lines.append(line)
+if not updated:
+    raise SystemExit("ExecStart not found in cpa-admission-cn.service")
+p.write_text("".join(lines), encoding="utf-8")
+PYUNIT
+  systemctl daemon-reload
+  echo "ADMISSION_CN_UNIT_UPDATED traework_state_file=wired"
+fi
 
 # Restart CPA container & admission to pick up hardened config
 docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never
