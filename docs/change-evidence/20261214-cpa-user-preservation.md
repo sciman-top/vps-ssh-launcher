@@ -36,3 +36,10 @@
 - 按失败即停纪律未运行计划中的后续 Trae / BWG 生成探针，未增加预算后自动重试，未改账号、渠道或冷却。后续如继续，应将扩大输出预算作为新的明确验收方案，保留本次失败，不以新结果覆盖它。
 - 目录只读比较确认 BWG core 8317 与 admission 8318 同时返回相同的 5 个额外 GPT 名称；`ai.input.im` API 渠道配置仅声明两款 GPT，因此目录异常位于 core 宣告层，具体凭据/注册来源仍待归因。admission 具有未声明模型请求拒绝分支，本轮未对这些名称发生成请求。
 - 当前状态：双机投影和部署态模拟完成；受控生成验收失败且停止；长期自然业务验收未完成；严格 Doctor 的风险锁与目录差异仍保留。
+
+## 目录差异归因补记（2026-12-13 17:20–17:25Z，另一会话只读核实）
+
+- **来源**：BWG 认证目录在 `16:28:32Z` 新写入 1 枚 `codex` 类型凭据（用户重挂 ChatGPT 账号）。`16:23Z` 的 Observe 还是 `MODEL_IDS_UNKNOWN=none`，凭据写入后才出现这 5 个名字；目录里没有其他新增类型的凭据，`ai.input.im` 渠道只声明两款 GPT。据此归因为 core 随这枚凭据注册并公布的名字，不是清单或 admission 声明的结果；没有直接跟到 core 的注册路径。`oauth.settings.codex` 仍是摘名后的空列表，`chatgpt-oauth` 车道的 `models` 也为空。
+- **处置现状（实测）**：经 admission 请求 `gpt-6.3-astra` 与 `gpt-6-luna`，均 `404 model_undeclared`、`upstream_contacted=false`，12ms 内本地拒绝，journal 记 `lane_reject lane=undeclared reason=model_undeclared`。这枚新挂的凭据不会经这些名字被消耗；其余 3 个名字未逐个发请求。
+- **待裁决**：这 5 个名字对客户端可见但不可用。要用，须按开名事务逐个裁决（清单 `models`、车道映射、admission 车道声明）；不想看到，则在 core 侧排除。本次未增删任何模型，BWG 严格 Doctor 在裁决前会继续因 `client-model-catalog-contract=FAIL` 退出码 1。
+- 换代后健康（只读）：Aliyun 自 `16:50:51Z` 起经 admission 2 发全 `200`；BWG 在跨过 `17:16:39Z` 重启的 30 分钟窗口内 journal 31 发全 `200`、零拒绝（窗口含换代前的请求，未按重启时刻切分）。两台 admission 服务 `NRestarts=0`。以上都是自然流量，两台均未为此补记发真实生成请求。
