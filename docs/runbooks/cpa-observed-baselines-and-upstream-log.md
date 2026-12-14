@@ -656,7 +656,8 @@ bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 Git
 - **加号后的即时暴露**：新 Trae 账号经插件动态模型发现多发布了未声明模型 `minimax-m4-highspeed`
   （归属 `traework-provider`）。准入按设计返回 404，`-Observe` 自此为 `DRIFT`，唯一漂移项
   `catalog_contract undeclared=['minimax-m4-highspeed']`。12-12 加的目录绊线在“登录凭据”这一步
-  就报出了名字。开名或摘名待用户裁决。
+  就报出了名字。**2026-12-15 用户裁决摘名**：名字进 `plugin_exclusions.traework-provider` 墓碑并经
+  护栏 `-Apply` 投影，Observe 恢复 `OK`，见 [摘名台账](../change-evidence/20261215-aliyun-trae-minimax-exclusion.md)。
 - **Trae 竞态门的口径**：上游 Trae 模块带 `-race` 的既有失败 6 个对应 4 个竞态点
   （`host_bridge.go` 与两个超时测试的 Cleanup），候选与纯净基线的竞态点集合相同；告警条数随
   时序在 7–8 之间浮动，不能拿条数当判据。
