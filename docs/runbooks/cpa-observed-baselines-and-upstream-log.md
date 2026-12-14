@@ -605,3 +605,29 @@ bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 Git
 - **#8814（未修）亲和哈希与传输作用域缺口**：涉及 `v1internal` 信封的首消息哈希
   回退与 proxy-pool 的凭据分池。托管策略不含 proxy-pool；首消息哈希回退对本环境
   的影响未评估。
+
+### 2026-12-14 上游扫描：v8.1.25 与 `/v0/management` 退役公告
+
+多账号风控复审时实拉上游（只读 `gh api`），零升级、零远端写入。
+
+- **v8.1.25（2026-12-13 18:11Z，生产 v8.1.24 fork 之后一个 tag）**：三项变更=Claude
+  上游请求体 opt-in gzip、文件型凭据加载保留显式 `auth_kind`、README 公告。无风控 /
+  缓存 / 多账号调度相关变更，无升级压力；下次换代照常先过全量 Go 门。
+- **`/v0/management` 退役**：上游 README 公告内置管理端点 `/v0/management` 计划于
+  **2027-01-01 00:00 UTC** 退役，调用方须迁到 `/v8/management`；插件自定义端点与插件
+  资源路径不受影响。本仓对**内置** v0 端点的依赖只有 2 处，都是凭据清单
+  `GET /v0/management/auth-files`：`scripts/remote/cpa_workbuddy_keepalive.py`（双机每日
+  保活 cron）与 `scripts/cpa_status.py`。v8.1.24 已有等价路由
+  `GET /v8/management/credentials`（同一 `ListAuthFiles` 处理器），响应形状未对照实测。
+  **处置**：现役 fork 未移除 v0，不提前迁移；下一次把基底换到含移除提交的 tag 之前，
+  先在回环对照两个端点的响应形状再改这 2 处，并同批更新
+  `tests/test_cpa_workbuddy_keepalive.py`。
+- **社区**：#8884（2026-12-06，“被狂封号”）正文为空、维护者以信息不足关闭，不能
+  当作封号波次的证据。Antigravity 条款第 6 条与 OpenAI 使用条款当次重读，口径同
+  [多账号手册](cpa-model-account-multi-channel.md) 的政策表。
+- **48h 自然流量基线（14:34Z，样本薄，只作姿态参考）**：BWG 中继 `gpt-6-astra`
+  220 发全 200、缓存 token 比 0.754、响应头 p50 11.3s / p90 15.0s（上游侧，排队 0）；
+  `chatgpt-oauth` 6 发（terra 3 成 2 容量、luna 1 成，响应头 p50 1.5–5.7s）。Aliyun
+  WorkBuddy CN 15 发全 200、响应头 p50 0.5s、排队 p90 3.4s（4s 节拍）；zhipu 13 发
+  （12×200、1×429）；Trae 9 发全 200。双机当前容器（约 16h，v8.1.24 换芯后）日志里
+  模型替换类行为 0。

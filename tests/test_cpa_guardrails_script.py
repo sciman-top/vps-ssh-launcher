@@ -6012,6 +6012,89 @@ class CpaAdmissionContractParityTests(unittest.TestCase):
         )
 
 
+def _aliyun_observe_heredoc() -> str:
+    """Return the Python body of the Aliyun guardrails `-Observe` heredoc."""
+    raw = (Path(__file__).parents[1] / "scripts/cpa_aliyun_guardrails.ps1").read_bytes()
+    script = raw.decode("utf-8").replace("\r\n", "\n")
+    return script.split("if ! python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+
+
+def _foreign_oauth_credentials_counter() -> Callable[..., Any]:
+    """Load `foreign_oauth_credentials` out of the Aliyun `-Observe` heredoc."""
+    heredoc = _aliyun_observe_heredoc()
+    block = (
+        "FOREIGN_OAUTH_TYPE_PREFIXES = ("
+        + heredoc.split("FOREIGN_OAUTH_TYPE_PREFIXES = (", 1)[1].split(
+            "\n\n\ncfg = yaml.safe_load", 1
+        )[0]
+    )
+    namespace: dict[str, Any] = {"json": json, "Path": Path}
+    exec(block, namespace)
+    return cast(Callable[..., Any], namespace["foreign_oauth_credentials"])
+
+
+class CpaAliyunCredentialPlacementTests(unittest.TestCase):
+    """The CN host must surface OAuth credentials that belong on the BWG host.
+
+    Admission owns the chatgpt-oauth and antigravity-oauth lanes on Aliyun as
+    well, so a Codex / Antigravity credential imported there by mistake would be
+    admitted and spent over the mainland-China egress. `-Observe` counts such
+    files by provider `type` only (observe before enforce): no file name,
+    account id or token is read.
+    """
+
+    def setUp(self) -> None:
+        self.count_foreign = _foreign_oauth_credentials_counter()
+        self.heredoc = _aliyun_observe_heredoc()
+
+    def test_only_enabled_region_gated_types_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            auth_dir = Path(directory)
+
+            def write(name: str, document: Any) -> None:
+                (auth_dir / name).write_text(json.dumps(document), encoding="utf-8")
+
+            write(
+                "wb-cn.json",
+                {
+                    "type": "workbuddy-provider",
+                    "email": "account@example.com",
+                    "access_token": "secret",
+                },
+            )
+            write("trae-cn.json", {"type": "traework-provider"})
+            write("codex-off.json", {"type": "codex", "disabled": True})
+            write("session.kv", "not json")
+            write("broken.json", "{not json")
+            write("no-type.json", {"provider": "codex"})
+            write("list.json", [{"type": "antigravity"}])
+            (auth_dir / "logs").mkdir()
+            (auth_dir / "logs" / "nested.json").write_text(
+                json.dumps({"type": "gemini"}), encoding="utf-8"
+            )
+            # A disabled foreign credential is inert: reported, not flagged.
+            self.assertEqual(self.count_foreign(auth_dir), ({}, 1))
+            write("agy.json", {"type": " Antigravity ", "name": "account@example.com"})
+            write("gpt.json", {"type": "codex", "disabled": False})
+            write("claude.json", {"type": "claude"})
+            self.assertEqual(
+                self.count_foreign(auth_dir),
+                ({"antigravity": 1, "claude": 1, "codex": 1}, 1),
+            )
+        # An absent directory is an empty inventory, not an error.
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.count_foreign(Path(directory) / "absent"), ({}, 0))
+
+    def test_observe_reports_and_flags_before_the_exit_gate(self) -> None:
+        heredoc = self.heredoc
+        report = 'foreign_oauth_credentials("/opt/cliproxyapi-cn/auth")'
+        flag = 'issues.append("foreign_oauth_credentials:"'
+        gate = "if issues:\n    raise SystemExit(1)"
+        self.assertLess(heredoc.index(report), heredoc.index(flag))
+        self.assertLess(heredoc.index(flag), heredoc.index(gate))
+        self.assertIn("credential_placement foreign_enabled=", heredoc)
+
+
 def _ban_ledger_text(relative: str) -> str:
     """Read a script with its own line ending normalised to LF."""
     raw = (Path(__file__).parents[1] / relative).read_bytes().decode("utf-8")

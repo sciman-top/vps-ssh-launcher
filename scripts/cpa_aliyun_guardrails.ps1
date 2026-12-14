@@ -141,6 +141,44 @@ def catalog_contract(routes_manifest, host_providers, published):
     return expected, sorted(published - expected), sorted(expected - published)
 
 
+# The CN host egresses from mainland China, where the OpenAI and Google OAuth
+# upstreams are region-gated, yet admission still owns the chatgpt-oauth and
+# antigravity-oauth lanes here: a credential imported by mistake is one request
+# away from being spent over the wrong egress. Observation only (observe before
+# enforce). Only the `type` and `disabled` leaf keys are read; file names,
+# account ids and tokens are not.
+FOREIGN_OAUTH_TYPE_PREFIXES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "gemini",
+    "google",
+    "vertex",
+)
+
+
+def foreign_oauth_credentials(auth_dir):
+    """Count enabled credential files of region-gated overseas providers."""
+    counts = {}
+    disabled = 0
+    for path in sorted(Path(auth_dir).glob("*.json")):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        kind = doc.get("type") if isinstance(doc, dict) else None
+        if not isinstance(kind, str):
+            continue
+        kind = kind.strip().lower()
+        if not kind.startswith(FOREIGN_OAUTH_TYPE_PREFIXES):
+            continue
+        if doc.get("disabled") is True:
+            disabled += 1
+            continue
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts, disabled
+
+
 cfg = yaml.safe_load(Path("/opt/cliproxyapi-cn/config.yaml").read_text(encoding="utf-8"))
 issues = []
 kv = cfg.get("server", {}).get("kv-store", {})
@@ -326,6 +364,14 @@ undeclared_plugins = sorted(
     if isinstance(plugin, dict) and plugin.get("enabled") is True and name not in declared_plugins
 )
 print(f"plugin_contract undeclared_enabled={undeclared_plugins}")
+foreign, foreign_disabled = foreign_oauth_credentials("/opt/cliproxyapi-cn/auth")
+print(
+    "credential_placement foreign_enabled="
+    + (",".join(f"{name}:{count}" for name, count in sorted(foreign.items())) or "none")
+    + f" foreign_disabled={foreign_disabled}"
+)
+if foreign:
+    issues.append("foreign_oauth_credentials:" + ",".join(sorted(foreign)))
 if issues:
     raise SystemExit(1)
 PY

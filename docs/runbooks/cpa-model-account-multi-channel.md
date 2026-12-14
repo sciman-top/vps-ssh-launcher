@@ -41,6 +41,18 @@ Aliyun 只读指标入口（修复后）：
 
 本次 fetched 上游 `origin/main=e465cf4f`，只读参考工作树未切换。新增 WebSocket 转换为 opt-in，不能据此自动升级生产或声称解决当前 TTFT；生产仍须携带 daily-cap/overload-retry 补丁、完整二进制来源和回滚验证。
 
+### 多账号接入前的核对清单
+
+2026-12-14 午后复审（双机只读快照 14:34Z；凭据=BWG codex×1，Aliyun WorkBuddy CN×4 + Trae×1，Antigravity 0）。以下是该快照下的新增事实与未闭合项，接入第 2 个同类账号前逐条核对。
+
+1. **凭据落在哪台主机**：OpenAI / Google 的 OAuth 凭据只放 BWG，WorkBuddy CN / Trae CN 只放 Aliyun。Aliyun 的准入同样挂着 `chatgpt-oauth` 与 `antigravity-oauth` 车道，但该机没有 `upstream.codex` 与 `oauth.providers.antigravity` 加固段——凭据登错主机不会报错。Aliyun `-Observe` 现输出 `credential_placement foreign_enabled=…`，非 `none` 记入 `DRIFT`（只观察，未强制）。
+2. **Antigravity 先解锁再登录**：BWG 的 `antigravity-risk.json` 仍是 `account_restricted` 持久锁，新凭据登录后的请求会被准入直接拒绝；释放走 [事故 runbook](cpa-ban-throttle-incident-response.md) 的人工复核流程。`per-credential-daily-cap=150` 是进程内计数，容器重建即清零。
+3. **车道帽不随账号数放大**：RPM、最小间隔、并发都是车道级（保护的是出口 IP），加号只增加可用性，不增加吞吐。`max-retry-credentials=1` 保持：冗余靠“下一发换号”，不靠“同一发跨号重放”。
+4. **准入停车没有凭据维度**：停车只按车道或模型名键控。`chatgpt-oauth` 的配额文案判车道级，且上游带 Retry-After 时立即服从、封顶 24h——多账号下一个号撞 5h / 周限额，会把其余号一起停到重置。WorkBuddy、Trae、Antigravity 是严格车道，首次拒绝即停。接入第 2 个 ChatGPT 账号前需先裁决多凭据车道的停车语义（未实施）。
+5. **插件车道的会话粘性与核心不一致**：WorkBuddy / Trae 插件 `scheduler_mode: session` 的粘性窗口自首次分配起固定 1h、命中不续期；核心 `routing.session-affinity-ttl: 6h` 是滑动窗口。池内 2 个及以上账号时，会话每小时被重新分配，下一轮缓存全冷。WorkBuddy 候选件 `1.2.0-hardened.2`（滑动 6h）已过本地 vet / race 测试，**未部署**；Trae 插件 `1.0.6` 未打补丁，多账号前须同样处理。
+6. **Codex 会话态头是透传的**：`X-Codex-Turn-State` 等由客户端带入。会话因配额换绑到另一个账号后的第一发，会带着前一个账号的回合状态；只在 `rebind-on: quota` 触发时出现，列为观察项。
+7. **[OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)（GPT-5.6 及以后）**：最小 1024 token；默认保留 30 分钟、读取即续期；GPT-6.2 及以后的顶层 `instructions` 不进缓存、每次按未缓存输入计费，可复用指令应放 developer 消息；`reasoning.effort`、工具定义或顺序、`parallel_tool_calls` 任一变化即破前缀；缓存 token 仍计入 TPM。正式 API 的字段与计费不能直接套到 OAuth / 插件车道。
+
 适用问题：**把若干订阅账号（ChatGPT/Codex、Antigravity、WorkBuddy CN/INTL、Claude）与若干
 API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自己限死、不让模型偷偷降级、
 不让用户等字等到放弃。**
