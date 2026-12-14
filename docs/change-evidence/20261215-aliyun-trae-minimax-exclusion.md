@@ -72,6 +72,12 @@ sha 均为 `8bf89183…`（Trae）与 `5594365b…`（WB，未动）；WB/Trae �
 - doctor 终验（清单第 5 步）= `platform_na`：CN 主机没有 BWG 式的 doctor 脚本（`find /opt/cliproxyapi-cn
   /usr/local/bin -name '*doctor*'` 无结果）；`-Observe` 的 config-hardening / catalog / projection
   各段覆盖同一门面，替代验证即上两项。
+- 定向单发实测（清单第 6 步，`17:53:02Z`，n=1、零重试、经 `127.0.0.1:8318`）：WB
+  `deepseek-v4.1-flash` 与 Trae `deepseek-v4.1-flash-trae` 各一发，admission 均
+  `status=200 successful=true protocol_result=completed`（waited 4ms / 3ms）；Trae 探针
+  `http=200 dt=0.92s finish=stop content=PONG echo_model=deepseek-v4.1-flash`（回显模型名正确）。
+  重建后容器 `restarts=0`、两插件注册行 `1.2.0-hardened.2` / `1.0.6-hardened.1`、启动期动态发现与
+  active ping 正常、`MODEL_IDS_UNKNOWN` 零行、6 车道无 hold/冷却。**摘名事务 LIVE_ACCEPTED。**
 - BWG：不涉及。traework 插件与该排除表只在 Aliyun（CN 车道），BWG 的 guardrails 不含
   traework-provider 通道。
 - CI：提交 `4eb59a4c` 首跑 `Tests (windows-latest, Python 3.11)` 红——
