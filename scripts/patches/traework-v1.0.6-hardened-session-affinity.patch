@@ -1,0 +1,127 @@
+diff --git a/traework/session_auth.go b/traework/session_auth.go
+index 466cc31..38d0758 100644
+--- a/traework/session_auth.go
++++ b/traework/session_auth.go
+@@ -2,8 +2,9 @@
+ //
+ // scheduler_mode=session spreads conversations across the available traework
+ // accounts: the SAME conversation is pinned to the SAME account for a bounded
+-// window (sessionStickinessTTL, default 1h), while DIFFERENT conversations are
+-// assigned to different accounts (unbound-account first, then round-robin).
++// window (sessionStickinessTTL, counted from that conversation's last pick),
++// while DIFFERENT conversations are assigned to different accounts
++// (unbound-account first, then round-robin).
+ //
+ // Session identity comes from the scheduler pick request Options, which the
+ // host fills before every pick (see sdk/cliproxy/session.Enrich in
+@@ -34,10 +35,18 @@ const (
+ 	derivedSessionIDMetadataKey   = "derived_session_id"
+ )
+ 
+-// sessionStickinessTTL bounds how long one conversation keeps its account.
+-// After expiry the binding is released and the next pick re-assigns (variable
+-// so tests can shrink it; default 1h per product requirement).
+-var sessionStickinessTTL = time.Hour
++// sessionStickinessTTL bounds how long one conversation keeps its account
++// after its last pick. After expiry the binding is released and the next pick
++// re-assigns (variable so tests can shrink it).
++//
++// hardened overlay: the upstream default was a fixed 1h window counted from
++// the first assignment, so a conversation active for over an hour was
++// re-assigned mid-session and its next turn started on a cold prompt cache on
++// another account. This build aligns with the gateway's
++// `routing.session-affinity-ttl: 6h` and refreshes the window on every hit,
++// the same sliding contract as the host's core session cache (and as the
++// hardened workbuddy plugin, function for function).
++var sessionStickinessTTL = 6 * time.Hour
+ 
+ // sessionPruneInterval bounds how often expired bindings are swept.
+ const sessionPruneInterval = 5 * time.Minute
+@@ -205,7 +214,8 @@ func headerSessionPrefix(header string) string {
+ // pickSessionAuth selects the account for one conversation.
+ //
+ // sessionKey != "" → sticky session routing:
+-//   - a fresh, still-usable binding is reused unchanged (1h stickiness);
++//   - a fresh, still-usable binding is reused and its window refreshed
++//     (sessionStickinessTTL from the conversation's last pick);
+ //   - a stale binding (expired) or a binding whose account became
+ //     disabled/exhausted/cooling-down/测试失败 is re-assigned;
+ //   - new assignments prefer accounts with no live bindings, then round-robin
+@@ -248,17 +258,24 @@ func pickSessionAuth(sessionKey string, candidates []activeAuthCandidate) string
+ 	// 并发 1 → 首字 4596ms，15+ → 7795ms，而全局并发 19 时单个号就吃掉约 14 个。
+ 	// 因此：命中且未超软上限 → 直接复用（保住缓存与上游亲和）；已超上限且池中
+ 	// 存在更空闲的可用账号 → 改绑到最空闲的号。
++	//
++	// 命中复用时窗口自本次 pick 重新起算（hardened overlay）：持续活跃的会话
++	// 不会因为首次分配满 1 小时而被重新分配。
+ 	if b, ok := sessionAuthBindings[sessionKey]; ok {
+ 		if _, isLive := live[b.AuthID]; isLive {
+ 			if _, isUsable := usableSet[b.AuthID]; isUsable && now.Before(b.ExpiresAt) {
+ 				current := accountLoadOf(b.AuthID)
+ 				if current < sessionAccountInflightSoftCap {
++					b.ExpiresAt = now.Add(sessionStickinessTTL)
++					sessionAuthBindings[sessionKey] = b
+ 					return b.AuthID
+ 				}
+ 				if alt := pickLessLoadedThan(usable, b.AuthID, current); alt != "" {
+ 					sessionAuthBindings[sessionKey] = sessionAuthBinding{AuthID: alt, ExpiresAt: now.Add(sessionStickinessTTL)}
+ 					return alt
+ 				}
++				b.ExpiresAt = now.Add(sessionStickinessTTL)
++				sessionAuthBindings[sessionKey] = b
+ 				return b.AuthID
+ 			}
+ 		}
+diff --git a/traework/session_auth_test.go b/traework/session_auth_test.go
+index 4ee7a80..dacef13 100644
+--- a/traework/session_auth_test.go
++++ b/traework/session_auth_test.go
+@@ -201,6 +201,48 @@ func TestPickSessionAuth_TTLExpiryReassigns(t *testing.T) {
+ 	}
+ }
+ 
++// TestPickSessionAuth_StickyHitRefreshesTTL covers the hardened overlay: the
++// stickiness window counts from the conversation's last pick, not from its
++// first assignment. Upstream reused an unchanged 1h binding, so a
++// conversation turning for over an hour was re-assigned mid-session and lost
++// its prompt-cache locality on the next account.
++func TestPickSessionAuth_StickyHitRefreshesTTL(t *testing.T) {
++	resetSessionRouting(t)
++	sessionStickinessTTL = 400 * time.Millisecond
++	cands := []activeAuthCandidate{
++		{ID: "tr-a"}, {ID: "tr-b"},
++	}
++	first := pickSessionAuth("conv-1", cands)
++	sessionAuthMu.RLock()
++	deadline := sessionAuthBindings["conv-1"].ExpiresAt
++	sessionAuthMu.RUnlock()
++	// Keep turning well past a fraction of the window: every hit moves the
++	// deadline forward, so the binding never ages out while in use.
++	for i := 0; i < 6; i++ {
++		time.Sleep(150 * time.Millisecond)
++		if got := pickSessionAuth("conv-1", cands); got != first {
++			t.Fatalf("iteration %d: active conversation was re-assigned from %q to %q", i, first, got)
++		}
++		sessionAuthMu.RLock()
++		refreshed := sessionAuthBindings["conv-1"].ExpiresAt
++		sessionAuthMu.RUnlock()
++		if !refreshed.After(deadline) {
++			t.Fatalf("iteration %d: sticky hit did not refresh the window", i)
++		}
++		deadline = refreshed
++	}
++}
++
++// TestPickSessionAuth_StickinessDefaultMatchesGatewayAffinityTTL pins the
++// hardened default to the gateway's `routing.session-affinity-ttl: 6h`; the
++// two must move together or plugin lanes silently diverge from core lanes.
++func TestPickSessionAuth_StickinessDefaultMatchesGatewayAffinityTTL(t *testing.T) {
++	resetSessionRouting(t)
++	if sessionStickinessTTL != 6*time.Hour {
++		t.Fatalf("sessionStickinessTTL = %s, want 6h (routing.session-affinity-ttl)", sessionStickinessTTL)
++	}
++}
++
+ func TestPickSessionAuth_ExhaustedAccountReassigns(t *testing.T) {
+ 	resetSessionRouting(t)
+ 	cands := []activeAuthCandidate{

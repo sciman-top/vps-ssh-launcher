@@ -68,8 +68,10 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
   `cpa-health.py readiness`；后者只部署在 BWG，在 Aliyun 上调用返回 2 属探针错误。
 - 本机 WSL 的全量门脚本：`set -e` 下任何可能无匹配的 `grep`/`head` 管道都会提前
   终止脚本（SIGPIPE 或退出码 1），汇总类脚本不要开 `set -e`。
-- `cpa_fork_rollout.ps1` 的 `-ExpectedPluginPattern` 默认值自本代起为
-  `1\.2\.0-hardened\.1`。
+- `cpa_fork_rollout.ps1` 的 `-ExpectedPluginPattern` 默认值跟踪 Aliyun 现役 WorkBuddy 插件
+  版本：2026-12-13 起为 `1\.2\.0-hardened\.1`，2026-12-14 会话粘性叠层上线后改为
+  `1\.2\.0-hardened\.2`。插件换代或回滚时，默认值与 `tests/test_cpa_fork_rollout.py`
+  里的对应标记一并改，否则 `SwapAliyun` 的就绪断言会误判。
 
 ## 2026-12-14 更新：同 tag 自修（握手扣帧时限）与叠层身份
 

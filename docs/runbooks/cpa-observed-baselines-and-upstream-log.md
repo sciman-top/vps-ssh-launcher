@@ -631,7 +631,7 @@ bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 Git
   Observe 显示 4 个 CN 账号 12.6 小时前刚刷新、全部 fresh，因此这四个版本对当前配置
   没有功能价值；下次插件换代把 hardened 叠层移到新基底时，`keepalive.go` 预计需要
   三方归并。两个插件的 `sessionStickinessTTL` 在全部已发布 tag 里仍是固定 1h。
-- **Trae 现役件溯源**：Aliyun `traework-provider.so`（sha256 `8da029b2…93cfd0`，
+- **Trae 现役件溯源**（**当晚已被 `1.0.6-hardened.1` 取代，见下节**）：Aliyun `traework-provider.so`（sha256 `8da029b2…93cfd0`，
   8657568 字节）与上游 `traework-provider_1.0.6_linux_amd64.zip` 内的文件逐字节一致，
   即未打补丁的上游发布件。本地 `traework/` 源码与 `traework-provider-v1.0.6` tag 逐字节
   一致，可用 WorkBuddy 的同一配方本地构建（哈希不同只因工具链与编译参数）。上游
@@ -645,3 +645,22 @@ bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 Git
   WorkBuddy CN 15 发全 200、响应头 p50 0.5s、排队 p90 3.4s（4s 节拍）；zhipu 13 发
   （12×200、1×429）；Trae 9 发全 200。双机当前容器（约 16h，v8.1.24 换芯后）日志里
   模型替换类行为 0。
+
+### 2026-12-14 晚：插件车道会话粘性叠层上线（WB `1.2.0-hardened.2` / Trae `1.0.6-hardened.1`）
+
+用户 `15:47Z` 把 Trae 加到第 2 个账号并确认授权后，两条插件车道的会话粘性一次换成与核心相同的
+滑动 6h；Aliyun 单容器事务 `16:57:19Z`，零回滚。补丁、构建门、溯源、验收与回滚见
+[插件 runbook](cpa-workbuddy-plugin.md) 末节与
+[事务记录](../change-evidence/20261214-aliyun-plugin-session-affinity-rollout.md)。
+
+- **加号后的即时暴露**：新 Trae 账号经插件动态模型发现多发布了未声明模型 `minimax-m4-highspeed`
+  （归属 `traework-provider`）。准入按设计返回 404，`-Observe` 自此为 `DRIFT`，唯一漂移项
+  `catalog_contract undeclared=['minimax-m4-highspeed']`。12-12 加的目录绊线在“登录凭据”这一步
+  就报出了名字。开名或摘名待用户裁决。
+- **Trae 竞态门的口径**：上游 Trae 模块带 `-race` 的既有失败 6 个对应 4 个竞态点
+  （`host_bridge.go` 与两个超时测试的 Cleanup），候选与纯净基线的竞态点集合相同；告警条数随
+  时序在 7–8 之间浮动，不能拿条数当判据。
+- **cgo 与行尾**：源码树在 Windows 上按 CRLF 检出时，cgo 生成符号名里的源码哈希
+  （`_cgoexp_<hash>_…`）、`//go:embed` 文件的行尾和 build ID 都会跟着变，产物的 sha 与 LF 构建
+  不同，尽管 `.text` 与数据段逐字节相同。插件源码一律用 `git archive` 或 `core.autocrlf=false`
+  取 LF 树再构建，否则“补丁 → 产物 sha”的溯源链对不上。

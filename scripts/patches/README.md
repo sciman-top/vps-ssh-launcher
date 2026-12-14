@@ -141,21 +141,56 @@ blob 索引随基底移动。
 
 ## WorkBuddy 插件现役补丁
 
-`workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`）
-基于上游 `luode0320/cpa-workbuddy-plugin` 的 `workbuddy-provider-v1.2.0`（`92eee11`），
-是 Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.1`，sha `6e238fb4…`）的
-**现役构建输入**（2026-12-13；8 个 diff 头，对纯净 v1.2.0 `git apply --check` 零冲突）。
-内容是 12-08 的会话代际加固原样移植：已确认死亡（12153）的会话按 refresh token 的
-SHA-256 登记，scheduler、换号、执行入口与刷新单飞一并拦截，同 UID 重登换 token 后
-自然恢复。归一化后（去 index 行与 hunk 头）与
-`workbuddy-v1.0.2-hardened-session-generation.patch` 逐字节一致。合并基须取 PR#5 头
-`d535d5c`：上游是 squash 合入，直接拿 v1.2.0 当另一方会把 #5 的改动算两次，在
-`keepalive.go` 出假冲突。v1.2.0 把上游的失败处置换成纯内存阶梯冷却（账号键统一为
-UID、流式路径补前置冷却、令牌不再入键），与本补丁互补——冷却管其它失败，代际层管
-已死会话。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)。
+Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.2`，sha `5594365b1616bc62e457cdae3b9d0284dadce53789d6ee2c3996f804dd8cd6f6`，
+2026-12-14 上线）由下面两层补丁依次叠在纯净 `workbuddy-provider-v1.2.0`（`92eee11`）上构成。
+
+1. `workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`）
+   ——会话代际加固，须先应用（2026-12-13；8 个 diff 头，对纯净 v1.2.0 `git apply --check` 零冲突）。
+   单独应用得到上一代生产件 `1.2.0-hardened.1`（sha `6e238fb4…`）。
+   内容是 12-08 的会话代际加固原样移植：已确认死亡（12153）的会话按 refresh token 的
+   SHA-256 登记，scheduler、换号、执行入口与刷新单飞一并拦截，同 UID 重登换 token 后
+   自然恢复。归一化后（去 index 行与 hunk 头）与
+   `workbuddy-v1.0.2-hardened-session-generation.patch` 逐字节一致。合并基须取 PR#5 头
+   `d535d5c`：上游是 squash 合入，直接拿 v1.2.0 当另一方会把 #5 的改动算两次，在
+   `keepalive.go` 出假冲突。v1.2.0 把上游的失败处置换成纯内存阶梯冷却（账号键统一为
+   UID、流式路径补前置冷却、令牌不再入键），与本补丁互补——冷却管其它失败，代际层管
+   已死会话。
+2. `workbuddy-v1.2.0-hardened-session-affinity.patch`（sha `ae8ccd4986bf481aa0c5cc7e4bc8f78a1c20ae41b8a8438d1cca586f28353f86`）
+   ——会话粘性对齐核心，须在第 1 层之后应用（2026-12-14；3 个 diff 头：`session_auth.go`、
+   `session_auth_test.go`、`scheduler.go` 注释）。上游 `scheduler_mode: session` 的粘性
+   窗口自首次分配起固定 1h、命中不续期，多账号池里活跃会话每小时被重新分配、下一轮缓存
+   全冷；本层改为自会话最近一次 pick 起算的 6h 滑动窗口（与网关 `routing.session-affinity-ttl: 6h`
+   同一契约），并加两条测试钉住"命中续期"与默认值。上游至 v1.2.2 仍是固定 1h、没有配置
+   开关；下次把叠层移到新基底时两层都要带上。
+
+**溯源（2026-12-15 核对）**：从纯净 v1.2.0 起在全新克隆里依次应用两层补丁，用
+`CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -ldflags "-s -w -X main.version=1.2.0-hardened.2"`
+重建得到 `5594365b…`，与部署件逐字节一致；只应用第 1 层时得到的树与 `1.2.0-hardened.1`
+的构建输入逐文件相同。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)
+与 [插件 runbook](../../docs/runbooks/cpa-workbuddy-plugin.md)。
 
 `workbuddy-v1.0.2-hardened-session-generation.patch`（**已被上一项取代，留作溯源对照**）
 基于 `d535d5c`（v1.0.2 + PR#5），对应上一代生产件 `1.0.2-hardened.3`（sha `68a862cf…`）。
+
+## Trae 插件现役补丁
+
+`traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
+基于同一仓库的 `traework-provider-v1.0.6`，是 Aliyun 现役 `traework-provider.so`
+（`1.0.6-hardened.1`）的构建输入（2026-12-14 上线；2 个 diff 头，对纯净 v1.0.6
+`git apply --check` 零冲突）。内容与 WorkBuddy 第 2 层逐函数对应：粘性窗口改为自最近一次
+pick 起算的 6h 滑动。Trae 多一条既有的"账号超过并发软上限时改绑到更空闲账号"分支，续期
+加在两处命中返回之前。基底选现役的 v1.0.6（单变量：只改粘性），不混入上游 v1.0.7 / v1.0.8
+的内置令牌续期改动；上游至 v1.0.8 仍是固定 1h。Trae 模块的竞态门只能按"相对基线零新增"
+判：上游自身带 `-race` 有 6 个既有失败（测试 Cleanup 改写全局变量，与包级 watchdog
+goroutine 读竞争），候选的失败集与竞态点集合同纯净基线，会话路由测试单独带竞态干净。
+
+**产物字节身份**：现役件 sha `25239f84755562170896e4f89ff2882487e1881c1e7f1368bdc7e63af84f31f9`
+由一份 Windows CRLF 检出的源码树构建（两次构建相同）。对纯净树应用本补丁后按 LF 构建
+得到 `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`（同样确定性）。
+两者差异仅限 cgo 生成符号名里的源码哈希、`//go:embed panel.html` 的行尾与由此派生的
+build ID；`.text` 与数据段逐字节相同。以后从本补丁重建时按 LF 构建并换上 `8bf89183…`，
+在那之前现役件以 `25239f84…` 为准。源码检出须用 LF（`core.autocrlf=false` 或
+`git archive`），否则重建件的哈希会随行尾漂移。
 
 ## WorkBuddy 插件历史补丁归档索引
 
