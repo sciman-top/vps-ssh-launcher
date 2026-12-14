@@ -625,6 +625,20 @@ bwg 现行姿态；零配置改动、零上游探针。合并状态以当日 Git
 - **社区**：#8884（2026-12-06，“被狂封号”）正文为空、维护者以信息不足关闭，不能
   当作封号波次的证据。Antigravity 条款第 6 条与 OpenAI 使用条款当次重读，口径同
   [多账号手册](cpa-model-account-multi-channel.md) 的政策表。
+- **插件上游（`luode0320/cpa-workbuddy-plugin`，同日核对）**：WB 已发 v1.2.1 / v1.2.2、
+  Trae 已发 v1.0.7 / v1.0.8，改的都是插件**内置**令牌续期（改为每 8 小时主动续一次并
+  修判定粒度）。本栈 WorkBuddy 的 `token_keepalive` 为 false、走宿主侧保活 cron，当日
+  Observe 显示 4 个 CN 账号 12.6 小时前刚刷新、全部 fresh，因此这四个版本对当前配置
+  没有功能价值；下次插件换代把 hardened 叠层移到新基底时，`keepalive.go` 预计需要
+  三方归并。两个插件的 `sessionStickinessTTL` 在全部已发布 tag 里仍是固定 1h。
+- **Trae 现役件溯源**：Aliyun `traework-provider.so`（sha256 `8da029b2…93cfd0`，
+  8657568 字节）与上游 `traework-provider_1.0.6_linux_amd64.zip` 内的文件逐字节一致，
+  即未打补丁的上游发布件。本地 `traework/` 源码与 `traework-provider-v1.0.6` tag 逐字节
+  一致，可用 WorkBuddy 的同一配方本地构建（哈希不同只因工具链与编译参数）。上游
+  Trae 模块自身的测试不带 `-race` 全过，带 `-race` 有 6 个既有失败（测试 Cleanup 改写
+  全局变量，与包级后台 watchdog goroutine 的读竞争）；日后给 Trae 打叠层，竞态门只能按
+  "相对基线零新增"判。Trae 插件 v1.0.6 源码中没有请求体关键词改写，只有登录 / 签到的
+  设备参数、日志脱敏与内容审核错误分类。
 - **48h 自然流量基线（14:34Z，样本薄，只作姿态参考）**：BWG 中继 `gpt-6-astra`
   220 发全 200、缓存 token 比 0.754、响应头 p50 11.3s / p90 15.0s（上游侧，排队 0）；
   `chatgpt-oauth` 6 发（terra 3 成 2 容量、luna 1 成，响应头 p50 1.5–5.7s）。Aliyun
