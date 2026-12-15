@@ -2,13 +2,39 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.27-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
+基于上游 `v8.1.27` / `466d4c96b57575601b078317a09e5ee12a142f54`，是这一代 fork
+二进制的**现役构建输入**（2026-12-15 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
+`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走三路合并（纯净 v8.1.24 → 生产树 → 纯净 v8.1.27，runbook 2026-11-26 配方）：
+零冲突，`git apply` 对纯净 v8.1.27 零摩擦；与 v8.1.24 版去 index 行对比的唯一
+正文差异是 `codex_overload_retry_config_test.go` 两处调用点——上游把归一化核心
+搬进新文件 `internal/config/config_normalization.go` 并将静默变体升为公开的
+`NormalizeConfigLayoutSilent(data, migrate)`（去掉私有 `normalizeConfigLayout`
+的第三参），我方测试随改（首版移植曾因此测试编译失败，已修正）。
+上游 v8.1.25..v8.1.27 无我方叠层吸收面（daily-cap / 握手期过载重试 / 握手扣帧
+5s 上限均仍为 fork 独有），正向吸收：管理密钥含 YAML 键样内容误拒修复（#9067）、
+混合 503 `auth_unavailable` 的聚合阻断原因（客户端可见文案只增不改，
+`upstream 401` 拦截面与 admission 冷却镜像不受影响——`handlers_errors.go` 仅追加
+上下文段）、codex 文件刷新认领支持 execute-only 祖先目录（chatgpt 车道相关）、
+原生 OpenAI 语法 custom tools 与桥接 apply_patch 区分、`auth_kind` 跨文件加载器
+保留；latent（本部署未启用对应车道）：claude 上游请求体可选 gzip、claude 中段
+system 消息保位护前缀缓存、Devin 403 → `unauthorized_client` 映射、antigravity
+裸 Gemini 家族 ID + thinkingLevel 原生路由（车道 HELD，重开时的正向项）。
+上游 README 同步预告 `/v0/management` 2027-01-01 00:00 UTC 退役（v8.1.27 代码
+仍双轨服务，未强制；插件自定义端点不受影响；本仓两个 auth-files 读法已迁
+`/v8/management/credentials`——同 handler，响应形状全等）。
+本代全量门 `./internal/... ./sdk/... ./cmd/...`：纯净 v8.1.27 对照树在冷缓存
+首跑有 5 个时序敏感失败（auth 批量等待 / auth e2e×2 / copilot auto / devin 路由），
+同内容合并树隔离复跑 115 包全绿、合并树独有失败为零。
+
 `cpa-v8.1.24-daily-cap-overload-retry.patch`（sha `b6dc03ad8aaa0b412df6d98511fe65af26acec350ecbcdee442b98eac2467fdf`）
-基于上游 `v8.1.24` / `e465cf4fd982a9cedbe16ed7312f46dc16d1c530`，是这一代 fork
-二进制的**现役构建输入**（2026-12-13 首发，sha `cac1cc13…`；2026-12-14 同 tag 自修：
+基于上游 `v8.1.24` / `e465cf4fd982a9cedbe16ed7312f46dc16d1c530`（**已被 v8.1.27
+版取代，留作溯源对照**；2026-12-13 首发，sha `cac1cc13…`；2026-12-14 同 tag 自修：
 握手扣帧加 5s 墙钟上限，叠层身份 `daily-cap+overload-retry+hold-bound`，见下文
 「握手扣帧时限」——与首发版的差异只有 `codex_overload_retry.go` 及其测试两个文件，
-其余 11 个 diff 头逐字节不变。生产在役的是哪一版以
-`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+其余 11 个 diff 头逐字节不变）。
 首发版 13 个 diff 头与 v8.1.23 代逐一对应，
 去 index 行与 hunk 头后正文逐字节一致——唯一差异是 `config_v8.go` 一处 hunk
 上下文行随上游改名 `buildV8Paths`→`CredentialConfigPaths`；本代零归并裁决点，
