@@ -2,11 +2,34 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.28-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
-基于上游 `v8.1.28` / `d5c7cba2180ac9229ddaea93450df8fa7dd7f159`，是这一代 fork
+`cpa-v8.1.29-daily-cap-overload-retry.patch`（sha `1497a3c7c469b87ce52eb0f50e6d2b19f883a89fced2f8bfd06ad4524d6b8f28`）
+基于上游 `v8.1.29` / `be4991ff33d6b4b9ece4d0f0016dded894f1a551`，是这一代 fork
 二进制的**现役构建输入**（2026-12-16 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1`（首次实战）：与 28 版相比唯一正文差异是两个
+交叠文件的 hunk 行号顺移（上游在 `internal/config/config_v8.go` 的
+`buildV8Paths` 表追加一条 configPath、在 `internal/runtime/executor/codex_executor_stream.go`
+的 import 块加一行），零冲突，REPRO_IDENTICAL 一次通过。
+上游 v8.1.29 吸收面：codex Responses 可选 MP4 上传/服务端视频读（默认关，本部署
+不开——上传面抬升 chatgpt 车道指纹/风控暴露）、`client.codex.extra-user-agents`
+（**入站**桌面客户端 UA 识别，不触出站 cloak=codex-tui/0.154.0 不变）、插件 ABI
+v14/v15 纯增量（session binding advisor/outcome observer 均 opt-in；host 只拒
+「插件 schema > host」，本栈插件 schema 13 原样在役，WB/Trae 不重建）、home
+车道心跳保活修复（内部订阅失效切换鲁棒性）、GPT-6.2 native web search=元数据
+能力旗标（模型 id 零增删，目录钉面无感）、`/v8/management/config.yaml` 原始读
++ v8 插件运行时路由（同一管理密钥信任域，纯增量）。
+门禁（发布 <24h 新鲜 tag 纪律，`-FullPristineGate`）：合并树 vet 唯一发现=
+上游自带的 `internal/pluginhost/host_test.go` copylocks（`sync.Once` 值拷贝，
+纯净 v8.1.29 同报错；`go test` 默认 vet 子集不含 copylocks，不影响测试与构建）
+→ `PRISTINE_VET_CONTAINED`；合并树全量仅 `internal/home` rc=1 → 隔离串行复跑
+全绿（`FLAKY_ISOLATED_OK`，新 home 心跳测试的时序敏感族）；纯净树全量基线
+`rc=0 fails=0`。port 全程 7 分钟；本地构建（持久缓存 `cpa-fork-go` 热态）
+2m21s，binary `21a0ccf7…`。
+
+`cpa-v8.1.28-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
+基于上游 `v8.1.28` / `d5c7cba2180ac9229ddaea93450df8fa7dd7f159`（**已被 v8.1.29
+版取代，留作溯源对照**；2026-12-16 换芯）。
 **与 v8.1.27 版逐字节相同**（同 sha）：上游 v8.1.27..v8.1.28 的 56 文件增量与
 本补丁 13 个 diff 头零交叠，三路合并（固定 v8.1.27 生产树 → 纯净 v8.1.28）零冲突，
 `git apply` 对纯净 v8.1.28 零摩擦。
