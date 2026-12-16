@@ -14,7 +14,9 @@ PORT_PS1 = ROOT / "scripts" / "cpa_fork_port.ps1"
 
 def _payload(text: str) -> str:
     payloads = re.findall(r"@'\r?\n(.*?)\r?\n'@", text, flags=re.DOTALL)
-    assert len(payloads) == 1, f"expected exactly 1 port bash payload, got {len(payloads)}"
+    assert len(payloads) == 1, (
+        f"expected exactly 1 port bash payload, got {len(payloads)}"
+    )
     return payloads[0].replace("\r\n", "\n")
 
 
@@ -42,7 +44,7 @@ class CpaForkPortScriptTests(unittest.TestCase):
         # Pristine trees export LF and rsync with --delete but never touch .git
         # (2026-12-15: rsync deleted the repo it was writing).
         self.assertEqual(
-            payload.count("git -C \"$REPO\" -c core.autocrlf=false archive"),
+            payload.count('git -C "$REPO" -c core.autocrlf=false archive'),
             3,
             "from, to, and verify trees must all export with autocrlf=false",
         )
@@ -91,9 +93,7 @@ class CpaForkPortScriptTests(unittest.TestCase):
             "FAIL\tgithub.com/x/b [build failed]\n"
             "FAIL\n"
             "EOF\n"
-            "fail_packages() {\n"
-            + block[block.index("  # Package-level") :]
-            + "\n"
+            "fail_packages() {\n" + block[block.index("  # Package-level") :] + "\n"
             "fail_packages /tmp/port-fixture-log\n"
             "rm -f /tmp/port-fixture-log\n"
         )
@@ -120,16 +120,14 @@ class CpaForkPortScriptTests(unittest.TestCase):
             "set -Eeuo pipefail\n"
             "WORKDIR=$(mktemp -d)\n"
             "trap 'rm -rf \"$WORKDIR\"' EXIT\n"
-            "cd \"$WORKDIR\"\n"
-            + block
-            + "\n"
+            'cd "$WORKDIR"\n' + block + "\n"
             # Inputs are fail_packages() outputs: bare package lists.
             'printf "github.com/x/a\\ngithub.com/x/b\\n" > merged.txt\n'
             'printf "github.com/x/b\\n" > pristine.txt\n'
-            'compare_fail_sets merged.txt pristine.txt unique.txt\n'
+            "compare_fail_sets merged.txt pristine.txt unique.txt\n"
             'echo "unique=$(cat unique.txt | tr "\\n" ",")"\n'
             'printf "github.com/x/b\\n" > merged2.txt\n'
-            'compare_fail_sets merged2.txt pristine.txt unique2.txt\n'
+            "compare_fail_sets merged2.txt pristine.txt unique2.txt\n"
             'echo "unique2=$(cat unique2.txt | tr "\\n" ",")"\n'
         )
         result = subprocess.run(

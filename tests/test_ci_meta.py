@@ -902,9 +902,7 @@ $global:observedCommands = @()
         # A support module widens the pytest leg to the tests tree; source
         # files still stay on the three static legs (pytest would otherwise
         # collect the source file, find no tests and exit 5).
-        self.assertIn(
-            "tests", [path.replace("\\", "/") for path in commands[-1]]
-        )
+        self.assertIn("tests", [path.replace("\\", "/") for path in commands[-1]])
         self.assertNotIn("tests/test_config.py", commands[-1])
         for command in commands[:3]:
             self.assertNotEqual(command[:2], ["-m", "pytest"])
