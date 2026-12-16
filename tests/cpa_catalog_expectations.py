@@ -116,6 +116,7 @@ ALL_OAUTH_ROUTE_ALIASES = (
 ADMISSION_LANE_MODELS = {
     "workbuddy-oauth": [
         "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash-wb",
         "hy4flash",
         "mimo-v2.6-pro",
@@ -143,6 +144,10 @@ WORKBUDDY_PLUGIN_MODELS = {
     # untouched.
     "cn": [
         "deepseek-v4.1-flash",
+        # deepseek-v4.1-flash-1214: bare CN pin opened 2026-12-16 (user
+        # directive) after the v8.1.28 container rebuild surfaced it via the
+        # plugin's dynamic catalog.
+        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash",
         "hy4flash",
         # mimo-v2.6-pro: bare CN pin opened 2026-12-05 (user directive).
@@ -152,6 +157,7 @@ WORKBUDDY_PLUGIN_MODELS = {
 WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
     "cn": [
         "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash-wb",
         "hy4flash",
         "mimo-v2.6-pro",

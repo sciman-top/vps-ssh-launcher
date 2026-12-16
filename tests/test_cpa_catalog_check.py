@@ -35,12 +35,14 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
     # The CN lane carries the paid primary, glm-5.4 as a second pin (2026-11-26,
     # user directive), hy4flash re-opened bare (2026-11-28), minimax-m4 opened
-    # bare (2026-12-04, user directive), and mimo-v2.6-pro opened bare
-    # (2026-12-05, user directive).
+    # bare (2026-12-04, user directive), mimo-v2.6-pro opened bare
+    # (2026-12-05, user directive), and deepseek-v4.1-flash-1214 opened bare
+    # (2026-12-16, user directive).
     assert cpa_catalog_check.plugin_lane_models(
         manifest, "workbuddy-provider", "cn"
     ) == [
         "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash",
         "hy4flash",
         "mimo-v2.6-pro",
@@ -65,6 +67,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     assert errors == []
     assert derived["workbuddy-oauth"] == [
         "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash-wb",
         "hy4flash",
         "mimo-v2.6-pro",
