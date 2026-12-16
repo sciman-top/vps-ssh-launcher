@@ -17,7 +17,10 @@ def _payload(text: str) -> str:
     assert len(payloads) == 1, (
         f"expected exactly 1 port bash payload, got {len(payloads)}"
     )
-    return payloads[0].replace("\r\n", "\n")
+    # re.findall with flags types as a union; narrow before returning.
+    payload = payloads[0]
+    assert isinstance(payload, str)
+    return payload.replace("\r\n", "\n")
 
 
 class CpaForkPortScriptTests(unittest.TestCase):

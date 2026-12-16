@@ -81,7 +81,7 @@ class CpaSingleShotProbeTests(unittest.TestCase):
         config_path: str | None = None,
         endpoint: str = "http://127.0.0.1:8318",
     ) -> int:
-        return probe.run_probe(
+        rc = probe.run_probe(
             profile=profile,
             model="gpt-6-luna",
             expect_status=expect_status,
@@ -95,6 +95,10 @@ class CpaSingleShotProbeTests(unittest.TestCase):
             timeout=30,
             connector=lambda _p: _FakeSshClient(handler),
         )
+        # The probe module is loaded via importlib, so run_probe is Any to
+        # mypy; narrow the result before returning it as the test's int.
+        assert isinstance(rc, int)
+        return rc
 
     def test_matching_probe_is_one_shot_and_never_moves_the_key(self) -> None:
         clients: list[_FakeSshClient] = []
