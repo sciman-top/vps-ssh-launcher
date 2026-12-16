@@ -19,6 +19,35 @@ bind-mount 已移除，`CLIProxyAPI-patched` 保留为只读留档。实施偏�
 启用 registry 的三个前置条件见
 [registry 决策台账](../change-evidence/20261109-bwg-registry-decision-and-rollback-identity.md) §5。
 
+## 2026-12-16 更新：移植+门禁脚本化（cpa_fork_port.ps1）与门纪律收窄
+
+移植/门禁此前是六步链里唯一没有脚本的两步（三路合并、双树全量 Go 门都靠会话内
+现写命令），是每代 5–10 分钟的手工成本和两类返工（陈旧合并基、门禁摘要漏
+`[build failed]`）的来源。现已收进 `scripts/cpa_fork_port.ps1`，六步链成为：
+**port（本脚本）→ rebuild → upload-binary → BuildImage → SwapBwg →（sync-image）→
+SwapAliyun**。脚本把以下过程教训固化：
+
+- **合并基 = 纯净 from tag + 现役补丁**（不依赖任何可复用分支）。12-16 的
+  v8.1.28 首版从陈旧 `main` 出发把旧函数名带回移植树——补丁派生基在构造上
+  不可能陈旧。
+- 纯净树 `git -c core.autocrlf=false archive` 导出，`rsync -a --delete
+  --exclude=/.git` 入合并仓（上游删文件传播；12-15 rsync 吞 `.git` 的坑封死）。
+- 导出补丁先过 **REPRO_IDENTICAL**（重放到全新纯净 to 树、与合并树逐字节一致，
+  12-14 纪律）再跑门。
+- **门纪律（收窄，经用户 2026-12-16 授权）**：默认只在**合并树**跑全量
+  `go test ./internal/... ./sdk/... ./cmd/...`；有失败才对失败包**隔离串行**
+  （`-p 1 -count=1`）复跑并对照纯净 to 树同包——只在合并树失败的仍是我方
+  回归（MERGED_UNIQUE_FAILURES 阻断），串行复跑转绿的记 FLAKY_ISOLATED_OK，
+  纯净侧同样失败的判 PRISTINE_CONTAINED（上游侧，不阻塞）。**发布不足 24
+  小时的新鲜 tag 仍加 `-FullPristineGate`**（12-13 规则保留为显式开关）。
+  与 12-13「两树各跑全量」相比判别力不变（比较的是失败集合），但零失败代省
+  一整棵树的冷跑。失败摘要按包级 `^FAIL` 行提取（`[build failed]` 不再漏）。
+- 缓存复用：门与构建共用本地持久缓存 `~/.cache/vps-ssh-launcher/cpa-fork-go`
+  （与 `cpa_fork_rebuild.ps1` 本地站点一致），跨代不再重下模块、全量重编译。
+- dry-run 校验全部输入（仓内两个 commit、tag→commit 映射、补丁哈希、补丁对
+  from 树可应用、本地工具链）；补丁经 base64 进 LF 脚本文件（Win32 argv 上限）。
+  导出补丁落 `scripts/patches/`，与 pin 同批提交。
+
 ## 2026-12-09 更新：参数化六步链首次复跑（v8.1.19）与同边界归并约定
 
 标准六步链原样复跑成功（回执
