@@ -67,6 +67,10 @@ class CpaForkPortScriptTests(unittest.TestCase):
         self.assertIn("FLAKY_ISOLATED_OK", payload)
         self.assertIn("PRISTINE_CONTAINED", payload)
         self.assertIn("FULL_PRISTINE_GATE", payload)
+        # Vet runs the same verdict rule: pristine-tag findings (v8.1.29
+        # copylocks in host_test.go) ride upstream, merged-unique ones block.
+        self.assertIn("PRISTINE_VET_CONTAINED", payload)
+        self.assertIn("MERGED_UNIQUE_VET_FAILURES", payload)
         # Toolchain pin by builder-tag Go version; persistent shared caches.
         self.assertIn("GOTOOLCHAIN=local", payload)
         self.assertIn("${HOME:-/root}/.cache/vps-ssh-launcher/cpa-fork-go", payload)

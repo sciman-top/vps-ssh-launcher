@@ -44,6 +44,12 @@ SwapAliyun**。脚本把以下过程教训固化：
   一整棵树的冷跑。失败摘要按包级 `^FAIL` 行提取（`[build failed]` 不再漏）。
 - 缓存复用：门与构建共用本地持久缓存 `~/.cache/vps-ssh-launcher/cpa-fork-go`
   （与 `cpa_fork_rebuild.ps1` 本地站点一致），跨代不再重下模块、全量重编译。
+- **vet 门与测试门同款裁决纪律**（2026-12-16 v8.1.29 首跑实战修正）：合并树
+  `go vet ./...` 有发现时不再一律阻断，而是对纯净 to 树跑同一命令、按文件集合
+  比对——纯净树同文件同发现（如 v8.1.29 自带的
+  `internal/pluginhost/host_test.go` copylocks）记 `PRISTINE_VET_CONTAINED`
+  随上游走，仅合并树独有发现（`MERGED_UNIQUE_VET_FAILURES`）才阻断。注意
+  `go test` 默认 vet 子集不含 copylocks，上游这类发现不影响测试与构建。
 - dry-run 校验全部输入（仓内两个 commit、tag→commit 映射、补丁哈希、补丁对
   from 树可应用、本地工具链）；补丁经 base64 进 LF 脚本文件（Win32 argv 上限）。
   导出补丁落 `scripts/patches/`，与 pin 同批提交。

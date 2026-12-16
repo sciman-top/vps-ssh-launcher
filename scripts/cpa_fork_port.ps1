@@ -263,8 +263,37 @@ compare_fail_sets() {
   comm -23 <(sort -u "$merged") <(sort -u "$pristine") > "$out"
 }
 
-(cd "$MERGE" && go vet ./...) || { log 'MERGED_VET_FAILED'; exit 30; }
-log 'MERGED_VET_OK'
+# ==MERGED_VET==
+# Vet follows the same verdict discipline as the test gates: findings whose
+# files are also flagged on the pristine to-tag tree ride upstream and do not
+# block (v8.1.29 ships a native copylocks finding in
+# internal/pluginhost/host_test.go); merged-tree-unique findings are ours.
+# Residual: a merged-only finding inside a file the pristine tree is already
+# flagged on is classified contained, like the package-level test comparison.
+vet_files() {
+  sed -n 's/^\([^:]\{1,\}\):[0-9]\{1,\}\(:[0-9]\{1,\}\)\{0,1\}: .*/\1/p' "$1" | sort -u || true
+}
+set +e
+(cd "$MERGE" && go vet ./...) > "$STAGE/merged-vet.log" 2>&1
+MERGED_VET_RC=$?
+set -e
+if [ "$MERGED_VET_RC" -eq 0 ]; then
+  log 'MERGED_VET_OK'
+else
+  set +e
+  (cd "$TO_TREE" && go vet ./...) > "$STAGE/pristine-vet.log" 2>&1
+  set -e
+  vet_files "$STAGE/merged-vet.log" > "$STAGE/merged-vet-files.txt"
+  vet_files "$STAGE/pristine-vet.log" > "$STAGE/pristine-vet-files.txt"
+  compare_fail_sets "$STAGE/merged-vet-files.txt" "$STAGE/pristine-vet-files.txt" "$STAGE/merged-vet-unique.txt"
+  if [ -s "$STAGE/merged-vet-unique.txt" ]; then
+    sed 's/^/MERGED_UNIQUE_VET /' "$STAGE/merged-vet-unique.txt"
+    log 'MERGED_UNIQUE_VET_FAILURES port blocked'
+    exit 30
+  fi
+  log 'PRISTINE_VET_CONTAINED merged vet findings also exist on the pristine tag'
+  cat "$STAGE/merged-vet.log"
+fi
 
 set +e
 (cd "$MERGE" && go test ./internal/... ./sdk/... ./cmd/...) > "$STAGE/merged-test.log" 2>&1
