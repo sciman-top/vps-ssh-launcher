@@ -28,7 +28,7 @@
 
 ## C. 门禁、证据与回滚
 - minimum gates：统一入口 `scripts/run_gates.ps1`，默认 `-Profile Auto` 按 `git diff` 与未推送提交选档（触及源码/脚本/入口/CI 走 `Full`，规则/测试走 `Focused`，纯文档跑 `git diff --check` 与 `scripts/check_docs.py`，无变更报 `NoChanges`）。
-- fixed order：`contract:catalog -> build -> test -> invariant -> hotspot -> lint -> type`（`scripts/cpa_catalog_check.py` 最先执行；`-RunDependencyAudit` 按需插入 `scripts/dependency_audit.py`；静态检查覆盖 `scripts/`，mypy 覆盖顶层脚本）。
+- fixed order：`contract:catalog -> build -> invariant -> hotspot -> lint -> type -> test`（pytest 腿由 `Resolve-TestLanePlan` 收尾执行，静态先行 fail-fast；`scripts/cpa_catalog_check.py` 最先执行；`-RunDependencyAudit` 按需插入 `scripts/dependency_audit.py`；静态检查覆盖 `scripts/`，mypy 覆盖顶层脚本）。
 - focused closeout：未触及 runtime/SSH/config/schema/release 的规则、文档或局部测试，运行 `git diff --check`、受影响 `pytest` 与（文档变更时）`scripts/check_docs.py`。
 - full closeout：运行一次 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1 -RunParallel`（默认不连真实 SSH；依赖变化加 `-RunDependencyAudit`；需验证并串一致才加 `-ProveParallel`）。同任务已取得的 Full/CI receipt 可直接复用。
 - 普通改动以 Git diff、测试与 CI receipt 留证；仅真实远端写入、事故或 release 在 `docs/change-evidence/` 留脱敏记录。

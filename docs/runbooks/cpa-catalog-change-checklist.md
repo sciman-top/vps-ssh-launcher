@@ -50,20 +50,35 @@
 ## 执行顺序（铁律）
 
 1. 按上表完成仓库改动。
-2. full gates：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1`
+2. **秒级预检（2026-12-16 新增，full gates 之前）**：
+   - **夹具预检**：`pytest -q tests/test_cpa_catalog_check.py
+     tests/test_cpa_workbuddy_realm_pins.py tests/test_cpa_admission.py`。
+     `--sync` 故意不覆盖三处**有意保留的字面量夹具**
+     （`cpa_catalog_expectations.py` 的 `WORKBUDDY_PLUGIN_MODELS` /
+     `WORKBUDDY_PLUGIN_ADMISSION_MODELS`、`test_cpa_workbuddy_realm_pins.py`、
+     `test_cpa_catalog_check.py` 两处列表），12-16 开名事务首跑 full 抓出
+     3 败后整轮重跑（~6 分钟）；先跑这三个文件把漏改挡在 full 之前。
+   - **摘名/退役归属预判**：给未声明名投影排除墓碑**之前**，先用管理 API
+     按凭据查模型面（`/v8/management/credentials` 同 handler 的
+     `auth-files/models?name=…`），确认**发布者是谁**再投影。机制实证：
+     WB 排除账本的在役墓碑全程压制自身目录——"排除投影后仍发布 ⇒ 发布者
+     是另一插件"（12-16 `doubao-seed-2.2-turbo` 初投 workbuddy 无效，
+     归属修正到 traework 才收口，多花一轮 Apply+容器重建 ~11 分钟）。
+3. full gates：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1`
    （目录/config 契约变更必走 full，不做 focused）。
-3. **commit**：`-Apply` 要求干净树（脏树直接 REFUSE）。顺序是
+4. **commit**：`-Apply` 要求干净树（脏树直接 REFUSE）。顺序是
    **commit → apply → doctor**；apply 后再补提交会让 projection-drift 门
    锚不上 HEAD 必 FAIL。
-4. `-Apply`：确认 `GUARDRAILS_APPLIED`、`READY_STATUS=200`、备份目录行。
+5. `-Apply`：确认 `GUARDRAILS_APPLIED`、`READY_STATUS=200`、备份目录行。
    apply 自带 CPA 容器与 cpa-admission 服务重启。
-5. doctor 终验（默认严格模式）：`DOCTOR_CONTRACT_OK`、drift 全 MATCH、
+6. doctor 终验（默认严格模式）：`DOCTOR_CONTRACT_OK`、drift 全 MATCH、
    `MODEL_IDS_UNKNOWN=none`、`catalog_oauth_missing=none`。
-6. 定向单发实测：远端 loopback `127.0.0.1:8318`（经 admission 全链），
-   b64 投影探针脚本，`python3 -u` + `--command-timeout 300`；**一发不重试**
-   （408/429/5xx 不 follow-up）；`finish=stop` 且回显模型名正确才算
-   LIVE_ACCEPTED。
-7. push（`main == origin`）；真实远端写入按需在 `docs/change-evidence/`
+7. 定向单发实测：远端 loopback `127.0.0.1:8318`（经 admission 全链），
+   用 `scripts/cpa_single_shot_probe.py`（key 在主机上从 `config.yaml`
+   读取、不回显、不落本地；默认**一发不重试**，408/429/5xx 不 follow-up；
+   期望状态用 `--expect-status`，回显断言用 `--expect-body`）；
+   `finish=stop` 且回显模型名正确才算 LIVE_ACCEPTED。
+8. push（`main == origin`）；真实远端写入按需在 `docs/change-evidence/`
    留脱敏记录。
 
 ## 已知坑

@@ -787,7 +787,15 @@ try {
         }
       )
     }
-    $commands = @()
+    $commands = @(
+      @{ Id = "focused:ruff"; Command = @($pythonExe, "-m", "ruff", "check") + $focusedTargets },
+      @{ Id = "focused:format"; Command = @($pythonExe, "-m", "ruff", "format", "--check") + $focusedTargets },
+      @{ Id = "focused:mypy"; Command = @($pythonExe, "-m", "mypy", "--explicit-package-bases") + $focusedTargets }
+    )
+    # The suite is the most expensive focused leg, so it runs last: a fixture
+    # or formatting drift fails in seconds instead of after it (the full
+    # profile already gets this from Resolve-TestLanePlan, which always
+    # appends the pytest legs after every other leg).
     if ($focusedTestTargets.Count -gt 0) {
       $commands += @{
         Id = "focused:test"
@@ -795,11 +803,6 @@ try {
         Command = @($pythonExe, "-m", "pytest", "-q") + $focusedTestTargets
       }
     }
-    $commands += @(
-      @{ Id = "focused:ruff"; Command = @($pythonExe, "-m", "ruff", "check") + $focusedTargets },
-      @{ Id = "focused:format"; Command = @($pythonExe, "-m", "ruff", "format", "--check") + $focusedTargets },
-      @{ Id = "focused:mypy"; Command = @($pythonExe, "-m", "mypy", "--explicit-package-bases") + $focusedTargets }
-    )
     if ($RunDependencyAudit) {
       $commands += @(
         @{ Id = "invariant:pip-check"; Command = @($pythonExe, "-m", "pip", "check") },

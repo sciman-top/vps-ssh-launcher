@@ -896,12 +896,17 @@ $global:observedCommands = @()
         report = json.loads(completed.stdout.splitlines()[-1])
         commands = report["commands"]
         self.assertEqual(len(commands), 4, commands)
+        # Static legs run first (fail-fast), the suite last — matching the
+        # full profile, where Resolve-TestLanePlan also closes with pytest.
+        self.assertEqual(commands[0][:2], ["-m", "ruff"])
         # A support module widens the pytest leg to the tests tree; source
         # files still stay on the three static legs (pytest would otherwise
         # collect the source file, find no tests and exit 5).
-        self.assertIn("tests", [path.replace("\\", "/") for path in commands[0]])
-        self.assertNotIn("tests/test_config.py", commands[0])
-        for command in commands[1:]:
+        self.assertIn(
+            "tests", [path.replace("\\", "/") for path in commands[-1]]
+        )
+        self.assertNotIn("tests/test_config.py", commands[-1])
+        for command in commands[:3]:
             self.assertNotEqual(command[:2], ["-m", "pytest"])
             self.assertEqual(
                 sorted(
@@ -1579,6 +1584,33 @@ try {
         runner = (repo_root() / "scripts/run_gates.ps1").read_text(encoding="utf-8")
         self.assertIn("[switch]$ProveParallel", runner)
         self.assertIn("if (-not $ProveParallel)", runner)
+
+    def test_gate_order_stays_fail_fast_static_before_suite(self) -> None:
+        # The documented order (AGENTS.md §C, README「Full」) is static-first:
+        # Resolve-TestLanePlan always appends the pytest legs after every other
+        # leg, so a fixture/format/type drift fails in seconds instead of
+        # burning the suite. 2026-12-16: three catalog-transaction full runs
+        # re-paid the whole suite for fixture drift that static legs would have
+        # surfaced first; the focused profile was reordered to match, and this
+        # pins both so neither drifts back silently.
+        runner = (repo_root() / "scripts/run_gates.ps1").read_text(encoding="utf-8")
+        # Full profile: every lane plan returns "all other legs, then pytest".
+        self.assertIn("return @($others) + @($testEntry)", runner)
+        self.assertIn("return @($others) + @($serialEntry)", runner)
+        # The suite may not move in front of the static legs in any plan.
+        self.assertNotIn("return @($testEntry) + @($others)", runner)
+        self.assertNotIn("return @($serialEntry) + @($others)", runner)
+        # Focused profile: static legs registered before focused:test.
+        self.assertLess(
+            runner.index('Id = "focused:ruff"'),
+            runner.index('Id = "focused:test"'),
+        )
+        # Full profile: catalog and build still open the gate in front of the
+        # static block.
+        self.assertLess(
+            runner.index('Id = "contract:catalog"'),
+            runner.index('Id = "hotspot:bandit"'),
+        )
 
     def test_gate_ids_stay_on_the_reviewed_catalog(self) -> None:
         # d863abf removed the old covers-profiles contract, and the Id set grew
