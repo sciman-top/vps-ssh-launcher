@@ -269,7 +269,7 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             self.assertEqual(
                 requests_seen,
                 [
-                    ("GET", "/v0/management/auth-files", None),
+                    ("GET", "/v8/management/credentials", None),
                     (
                         "POST",
                         "/v0/management/plugins/workbuddy-provider/keepalive",

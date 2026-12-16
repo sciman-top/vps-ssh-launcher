@@ -7,7 +7,9 @@ independent surfaces that no existing panel joins:
 
 * the admission broker's ``/healthz`` (loopback 8318): per-lane breaker state,
   per-model cooldowns, server Retry-After, manual holds;
-* the CPA core management API ``/v0/management/auth-files`` (loopback 8317):
+* the CPA core management API ``/v8/management/credentials`` (loopback 8317;
+  v8 list endpoint backed by the same handler as the ``/v0/management``
+  family slated for upstream retirement on 2027-01-01):
   per-credential status, quota exhaustion, per-model cooldown snapshots
   (``CooldownSnapshotForAuth`` ships in production core v8.0.61). This
   surface needs the *plaintext* management key: the config stores only a
@@ -293,7 +295,7 @@ def collect_surfaces() -> dict[str, Any]:
     else:
         try:
             auth_files = _loopback_get_json(
-                f"http://127.0.0.1:{CORE_PORT}/v0/management/auth-files",
+                f"http://127.0.0.1:{CORE_PORT}/v8/management/credentials",
                 {"X-Management-Key": secret},
                 5.0,
             )

@@ -647,7 +647,7 @@ def run_keepalive(
     validated_url = validate_loopback_url(management_url)
     key = read_management_key(management_key_file)
     list_status, list_body = mgmt_request(
-        validated_url, key, "GET", "/v0/management/auth-files", None, timeout_seconds
+        validated_url, key, "GET", "/v8/management/credentials", None, timeout_seconds
     )
     if list_status != 200 or not isinstance(list_body, (dict, list)):
         _emit_health(assessments)
