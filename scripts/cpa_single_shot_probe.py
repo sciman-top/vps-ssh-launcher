@@ -172,7 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", required=True)
     parser.add_argument("--expect-status", type=int, default=200)
     parser.add_argument("--expect-body", default="")
-    parser.add_argument("--prompt", default="OK")
+    parser.add_argument(
+        "--prompt",
+        default=None,
+        help=(
+            "prompt text; omitted means a bare 'OK', or a request to echo "
+            "--expect-body exactly when one is given"
+        ),
+    )
     parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--config-path", default=None)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8318")
@@ -255,6 +262,21 @@ def run_probe(
     return 0
 
 
+def resolve_prompt(prompt: str | None, expect_body: str) -> str:
+    """The prompt a CLI probe sends when --prompt is omitted.
+
+    A reasoning model does not reliably copy a bare "OK" prompt: the first
+    v8.1.29 acceptance probe (2026-12-16) answered a full sentence, the echo
+    assertion failed, and the rerun cost a second real upstream request. An
+    echo assertion therefore asks for the echo explicitly.
+    """
+    if prompt is not None:
+        return prompt
+    if expect_body:
+        return f"Reply with exactly: {expect_body}"
+    return "OK"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     return run_probe(
@@ -262,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         expect_status=args.expect_status,
         expect_body=args.expect_body,
-        prompt=args.prompt,
+        prompt=resolve_prompt(args.prompt, args.expect_body),
         max_tokens=args.max_tokens,
         config_path=args.config_path,
         endpoint=args.endpoint,

@@ -27,12 +27,11 @@
 #          distro's glibc baseline, which the bwg image step checks (GLIBC <=
 #          2.36 plus a bookworm smoke run) before anything is switched.
 param(
-  [Parameter(Mandatory = $true)]
+  # Both may come from the generation file instead of the command line.
   [ValidatePattern("^v[0-9]+\.[0-9]+\.[0-9]+$")]
-  [string]$UpstreamTag,
-  [Parameter(Mandatory = $true)]
+  [string]$UpstreamTag = '',
   [ValidatePattern("^[0-9a-f]{40}$")]
-  [string]$UpstreamCommit,
+  [string]$UpstreamCommit = '',
   [ValidatePattern("^[0-9a-f]{64}$")]
   [string]$PortSha256,
   [string]$PatchPath,
@@ -41,14 +40,16 @@ param(
   [ValidatePattern("^[a-z0-9]+(?:[+-][a-z0-9]+)*$")]
   [string]$Overlays = 'gemini-raw',
   [Parameter(Mandatory = $true)]
-  [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
+  # One path grammar for every chain script (2026-12-17): a segment may carry
+  # dots inside a name such as v8.1.29, but may not be "." or ".." itself.
+  [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$")]
   [string]$StageDir,
   # Local site only: persistent Go module/build cache base. Rebuilding every
   # generation from a cold cache re-downloads the module graph and recompiles
   # the world (~2-3 of the ~5 local build minutes, 2026-12-16); a persistent
   # cache under the WSL home keeps that warm across generations. bwg keeps its
   # caches on the disposable build root and rejects this switch.
-  [ValidatePattern("^/(?:root|var/tmp|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")]
+  [ValidatePattern("^/(?:root|var/tmp|home)/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$")]
   [string]$CacheDir = '',
   # A tag alone may be repointed. A production apply on bwg must supply the
   # exact digest (tag@sha256:...); the dry-run may use this reviewed tag only
@@ -58,11 +59,80 @@ param(
   [string]$BuildSite = 'bwg',
   # local only: an empty value targets the default WSL distro.
   [string]$WslDistro = '',
+  # local only: Windows directory that receives the built binary and its
+  # build-manifest.json, so the upload step reads them without a manual copy
+  # out of WSL (2026-12-16). Must stay outside the repository: build products
+  # belong to the private workdir, not the tree.
+  [string]$OutDir = '',
+  # Generation file read for omitted values and written after a successful
+  # -Apply (default outputs/cpa-generation-<tag>.json, rules in
+  # scripts/lib/cpa_generation.ps1).
+  [string]$GenerationFile = '',
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repoRoot 'scripts/lib/project_environment.ps1')
+. (Join-Path $repoRoot 'scripts/lib/cpa_generation.ps1')
+
+# Generation file: a value passed on the command line wins, one that
+# contradicts the file is refused, a value taken from the file is held to the
+# parameter's own pattern. "Passed" means bound by the caller, not "non-empty":
+# -Overlays defaults to the gemini-raw sentinel, and reading that default as
+# the operator's statement would refuse every omitted value. Resolved before
+# anything is derived from the tag or the overlay identity.
+$bound = $PSBoundParameters
+$generation = $null
+$generationPath = ''
+$boundGenerationFile = Get-CpaBoundValue -Bound $bound -Name GenerationFile
+if (-not [string]::IsNullOrWhiteSpace($boundGenerationFile) -or [regex]::IsMatch($UpstreamTag, '^v[0-9]+\.[0-9]+\.[0-9]+$')) {
+  $generationPath = Get-CpaGenerationPath -RepoRoot $repoRoot -Explicit $boundGenerationFile -UpstreamTag $UpstreamTag
+  $generation = Read-CpaGeneration -Path $generationPath
+}
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$UpstreamTag) -ParamName UpstreamTag -Name 'upstream_tag' -Pattern '^v[0-9]+\.[0-9]+\.[0-9]+$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$UpstreamCommit) -ParamName UpstreamCommit -Name 'upstream_commit' -Pattern '^[0-9a-f]{40}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$PatchSha256) -ParamName PatchSha256 -Name 'patch_sha256' -Pattern '^[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$Overlays) -ParamName Overlays -Name 'overlays' -Pattern '^[a-z0-9]+(?:[+-][a-z0-9]+)*$'
+$filePatch = Get-CpaGenerationField -Generation $generation -Name 'patch_path'
+if ($null -ne $filePatch) {
+  # port records a repo-relative path; compare resolved full paths so an
+  # explicit absolute -PatchPath is not mistaken for a contradiction.
+  $filePatchFull = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($filePatch)) { $filePatch } else { Join-Path $repoRoot $filePatch }))
+  if ([string]::IsNullOrWhiteSpace($PatchPath)) {
+    $PatchPath = $filePatchFull
+  } elseif ([IO.Path]::GetFullPath($PatchPath) -ne $filePatchFull) {
+    throw "REFUSE -PatchPath '$PatchPath' contradicts the generation file, which has patch_path='$filePatch'."
+  }
+}
+if ([string]::IsNullOrWhiteSpace($UpstreamTag) -or [string]::IsNullOrWhiteSpace($UpstreamCommit)) {
+  throw 'REFUSE -UpstreamTag and -UpstreamCommit are required, on the command line or in the generation file.'
+}
+
+# -OutDir: a Windows path the local site copies the product to. It is
+# validated here so the dry-run refuses it too.
+$outDirFull = ''
+$outDirWsl = ''
+$repoWsl = ''
+if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
+  if ($BuildSite -ne 'local') {
+    throw 'REFUSE -OutDir applies to the local build site; the bwg site keeps its product on the host.'
+  }
+  $outDirFull = [IO.Path]::GetFullPath($OutDir)
+  $repoFull = [IO.Path]::GetFullPath($repoRoot)
+  if ($outDirFull.Equals($repoFull, [StringComparison]::OrdinalIgnoreCase) -or $outDirFull.StartsWith($repoFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "REFUSE -OutDir must stay outside the repository: $outDirFull"
+  }
+  $global:LASTEXITCODE = 0
+  $outDirWsl = (& wsl.exe -- wslpath -a ($outDirFull -replace '\\', '/')).Trim()
+  if ($LASTEXITCODE -ne 0 -or $outDirWsl -notmatch '^/') {
+    throw "WSL path conversion failed for $outDirFull (is a WSL distro installed?)."
+  }
+  $global:LASTEXITCODE = 0
+  $repoWsl = (& wsl.exe -- wslpath -a ($repoFull -replace '\\', '/')).Trim()
+  if ($LASTEXITCODE -ne 0 -or $repoWsl -notmatch '^/') {
+    throw "WSL path conversion failed for the repository root $repoFull."
+  }
+}
 if ($Apply -and $BuildSite -eq 'bwg' -and $BuildImage -notmatch '^golang:[0-9]+\.[0-9]+\.[0-9]+-bookworm@sha256:[0-9a-f]{64}$') {
   throw 'REFUSE -Apply requires -BuildImage golang:<version>-bookworm@sha256:<digest>.'
 }
@@ -129,6 +199,8 @@ SRC="$BUILD_ROOT/src"
 TARBALL="$BUILD_ROOT/CLIProxyAPI-$VERSION_TAG.tar.gz"
 TRANSLATOR=internal/translator/gemini/openai/responses/gemini_openai-responses_response.go
 OUT="$STAGE/CLIProxyAPI-$BUILD_TAG"
+OUTDIR='__OUTDIR__'
+REPO_WSL='__REPO_WSL__'
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 if [ "$SITE" = bwg ]; then
@@ -144,6 +216,14 @@ if [[ "$STAGE/" == "$BUILD_ROOT/"* || "$BUILD_ROOT/" == "$STAGE/"* ]]; then
 fi
 mkdir -m 700 -p "$BUILD_ROOT"
 [ "$(realpath -e "$BUILD_ROOT")" = "$BUILD_ROOT" ] || { log BUILD_ROOT_SYMLINK_REFUSED; exit 20; }
+# -OutDir is validated in the dry-run too: outside the repository, and not
+# the stage itself (the product would be copied onto its own file).
+if [ -n "$OUTDIR" ]; then
+  [ "$SITE" = local ] || { log OUTDIR_LOCAL_SITE_ONLY; exit 20; }
+  case "$OUTDIR" in "$REPO_WSL"|"$REPO_WSL"/*) log OUTDIR_INSIDE_REPO_REFUSED; exit 20 ;; esac
+  case "$OUTDIR" in "$STAGE"|"$STAGE"/*) log OUTDIR_INSIDE_STAGE_REFUSED; exit 20 ;; esac
+  log "OUTDIR_OK $OUTDIR"
+fi
 ARTIFACT="$STAGE/overlay-input"
 printf '%s' '__ARTIFACT_B64__' | base64 -d >"$ARTIFACT"
 GOT_ARTIFACT=$(sha256sum "$ARTIFACT" | cut -d' ' -f1)
@@ -386,7 +466,20 @@ PYMANIFEST
 # caches survive for the next generation.
 rm -rf "$BUILD_ROOT"
 log "BUILD_ROOT_CLEANED $BUILD_ROOT"
+# The product leaves WSL here when -OutDir is given; the copy is re-hashed so
+# a truncated drvfs write cannot become the uploaded binary.
+if [ -n "$OUTDIR" ]; then
+  mkdir -p "$OUTDIR"
+  cp "$OUT" "$OUTDIR/"
+  cp "$STAGE/build-manifest.json" "$OUTDIR/"
+  [ "$(sha256sum "$OUTDIR/$(basename "$OUT")" | cut -d' ' -f1)" = "$NEW_SHA" ] || { log OUTDIR_COPY_SHA_MISMATCH; exit 20; }
+  log "PRODUCT_DIR=$OUTDIR binary=$(basename "$OUT") sha=$NEW_SHA"
+fi
 log "BUILT_PATH=$OUT"
+# The stage every later step expects: upload-binary --remote-dir and
+# ArchiveProvenance -RemoteStageDir take the same /var/tmp path (the
+# /root/cpa-<tag>-fork-provenance directory only exists after archiving).
+log "STAGE_HINT upload_binary_remote_dir=/var/tmp/cpa-${VERSION_TAG}-fork-provenance"
 '@
 $command = $command.Replace('__MODE__', $mode)
 $command = $command.Replace('__SITE__', $BuildSite)
@@ -399,12 +492,51 @@ $command = $command.Replace('__BUILDIMAGE__', $BuildImage)
 $command = $command.Replace('__GOVERSION__', $goVersion)
   $command = $command.Replace('__STAGE__', $StageDir.TrimEnd('/'))
   $command = $command.Replace('__CACHEDIR__', $CacheDir)
+  $command = $command.Replace('__OUTDIR__', $outDirWsl)
+  $command = $command.Replace('__REPO_WSL__', $repoWsl)
   $command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
 if ($command -match '__[A-Z_]{3,}__') {
   throw 'Unfilled template placeholder.'
 }
+
+function Write-RebuildGeneration {
+  # Called only after the build site reported success. With -OutDir the copied
+  # product is re-hashed on the Windows side and cross-checked against the
+  # build manifest the payload wrote, so the file never records a value that
+  # was not just verified.
+  if (-not $generationPath) { return }
+  $fields = @{
+    rebuild = @{
+      site = $BuildSite
+      stage_dir = $StageDir
+      out_dir = $outDirFull
+      built_at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+  }
+  if ($outDirFull) {
+    $built = [IO.File]::ReadAllText((Join-Path $outDirFull 'build-manifest.json')) | ConvertFrom-Json -AsHashtable
+    foreach ($pair in @(@('upstream_tag', $UpstreamTag), @('upstream_commit', $UpstreamCommit), @('overlays', $Overlays), @('artifact_sha256', $artifactSha))) {
+      if ([string]$built[$pair[0]] -cne [string]$pair[1]) {
+        throw "REFUSE the build manifest disagrees with the resolved inputs ($($pair[0]))."
+      }
+    }
+    $binaryPath = Join-Path $outDirFull "CLIProxyAPI-$($UpstreamTag.TrimStart('v'))-$($Overlays.Replace('+', '-'))"
+    $windowsSha = (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($windowsSha -cne [string]$built['binary_sha256']) {
+      throw "REFUSE the copied binary hashes to $windowsSha on Windows, but its build manifest says '$($built['binary_sha256'])'."
+    }
+    $fields['binary_sha256'] = $windowsSha
+    $fields['binary_path'] = $binaryPath
+    # The stage every later step expects (same value as STAGE_HINT).
+    $fields['remote_dir'] = "/var/tmp/cpa-$UpstreamTag-fork-provenance"
+  }
+  Write-CpaGeneration -Path $generationPath -Fields $fields
+  Write-Host "==> generation recorded: $generationPath"
+}
+
 if ($BuildSite -eq 'bwg') {
   Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $command -IdleTimeoutSeconds 900 -HardTimeoutSeconds 3600
+  if ($Apply) { Write-RebuildGeneration }
   return
 }
 # The local site runs the same payload inside WSL. It travels as an LF-only
@@ -428,6 +560,7 @@ try {
   # gets the log overwritten by the toolchain's stderr (2026-12-05).
   & wsl.exe @wslArgs -- bash -c "exec bash -l '$wslScriptPath' 2>&1"
   if ($LASTEXITCODE -ne 0) { throw "Local build failed with exit code $LASTEXITCODE." }
+  if ($Apply) { Write-RebuildGeneration }
 } finally {
   Remove-Item -LiteralPath $scriptFile -Force -ErrorAction SilentlyContinue
 }

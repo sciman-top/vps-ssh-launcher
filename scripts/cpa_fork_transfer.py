@@ -15,6 +15,12 @@ the transport copy.
 ``bwg``) via ``docker save | gzip -1``, verify SHA-256 locally, upload via SFTP to
 ``--target-profile`` (default ``aliyun``), verify remote SHA-256,
 ``docker load``, and confirm the loaded image ID matches ``--expected-image-id``.
+
+Both subcommands accept ``--generation-file``: values the earlier chain steps
+recorded (``scripts/lib/cpa_generation.ps1`` holds the rules) fill arguments
+that were omitted. An explicit argument wins, one that contradicts the file is
+refused, and each subcommand records its own result only after the host
+verified it.
 """
 
 from __future__ import annotations
@@ -23,11 +29,14 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence, cast
 
@@ -40,7 +49,13 @@ from vps_ssh_launcher import config as launcher_config  # noqa: E402
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _IMAGE_REF_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$")
-_REMOTE_TMP_DIR_RE = re.compile(r"^/var/tmp/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+# One path grammar for every chain script: a segment may carry dots inside a
+# name such as v8.1.29, but may not be "." or ".." itself.
+_REMOTE_TMP_DIR_RE = re.compile(
+    r"^/var/tmp/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+    r"(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$"
+)
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _OVERLAYS_RE = re.compile(r"^[a-z0-9]+(?:[+-][a-z0-9]+)*$")
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -109,6 +124,130 @@ def _validate_pattern(value: str, pattern: re.Pattern[str], label: str) -> str:
     if not pattern.fullmatch(cleaned):
         raise ValueError(f"INVALID_{label}: {value!r}")
     return cleaned
+
+
+def load_generation(path: Path | None) -> dict[str, Any]:
+    """Read the generation file; no path or a missing file reads as empty.
+
+    Same rules as scripts/lib/cpa_generation.ps1: one JSON object whose values
+    only ever appear after a step's apply succeeded.
+    """
+    if path is None:
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise SystemExit(f"GENERATION_UNREADABLE {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"GENERATION_UNREADABLE {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"GENERATION_NOT_OBJECT {path}")
+    return cast(dict[str, Any], data)
+
+
+def generation_value(
+    generation: dict[str, Any],
+    name: str,
+    explicit: str | None,
+    pattern: re.Pattern[str] | None,
+    label: str,
+) -> str | None:
+    """Resolve one argument: explicit wins, a contradiction is refused.
+
+    A value taken from the file must satisfy the argument's own pattern
+    (``None`` disables that for free-form paths). ``None`` means neither side
+    has a value. Dotted names walk nested sections.
+    """
+    node: Any = generation
+    for part in name.split("."):
+        if not isinstance(node, dict) or part not in node:
+            node = None
+            break
+        node = node[part]
+    from_file = None if node is None or isinstance(node, dict) else str(node)
+    if explicit is not None:
+        if from_file is not None and from_file != explicit:
+            raise SystemExit(
+                f"GENERATION_MISMATCH --{label} '{explicit}' contradicts the "
+                f"generation file, which has {name}='{from_file}'"
+            )
+        return explicit
+    if from_file is None:
+        return None
+    if pattern is not None and not pattern.fullmatch(from_file):
+        raise SystemExit(
+            f"GENERATION_INVALID --{label}: {name}='{from_file}' fails its "
+            "argument pattern"
+        )
+    return from_file
+
+
+def generation_path_value(
+    generation: dict[str, Any], name: str, explicit: Path | None, label: str
+) -> Path | None:
+    """Path variant: the file holds an absolute or repo-relative path."""
+    from_file = generation_value(generation, name, None, None, label)
+    if explicit is not None:
+        if from_file is not None and Path(from_file).resolve() != explicit.resolve():
+            raise SystemExit(
+                f"GENERATION_MISMATCH --{label} '{explicit}' contradicts the "
+                f"generation file, which has {name}='{from_file}'"
+            )
+        return explicit
+    if from_file is None:
+        return None
+    candidate = Path(from_file)
+    return candidate if candidate.is_absolute() else REPO / candidate
+
+
+def _required_str(label: str, value: str | None) -> str:
+    if value is None or not value:
+        raise SystemExit(
+            f"MISSING_ARGUMENT --{label} is required: pass it or point "
+            "--generation-file at a generation that has it"
+        )
+    return value
+
+
+def _required_path(label: str, value: Path | None) -> Path:
+    if value is None:
+        raise SystemExit(
+            f"MISSING_ARGUMENT --{label} is required: pass it or point "
+            "--generation-file at a generation that has it"
+        )
+    return value
+
+
+def record_generation(path: Path | None, fields: dict[str, Any]) -> None:
+    """Merge ``fields`` into the generation file by atomic replace; no path is a no-op."""
+    if path is None:
+        return
+    data = load_generation(path)
+    data.update(fields)
+    data["schema"] = 1
+    data["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    # The replace can lose a short race against a scanner that opened the
+    # freshly written temporary (WinError 5 under parallel test workers,
+    # 2026-12-17); a bounded retry keeps the atomic swap otherwise silent.
+    delay = 0.05
+    while True:
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if delay > 1.0:
+                raise
+            time.sleep(delay)
+            delay *= 2
 
 
 def connect_profile(profile: str) -> _SshClientLike:
@@ -185,6 +324,8 @@ def upload_binary(
     remote_binary_name: str | None = None,
     manifest_path: Path | None = None,
     connector: Connector = connect_profile,
+    # Written only after the host verified the upload (None: no file).
+    generation_file: Path | None = None,
 ) -> int:
     _validate_pattern(profile, _PROFILE_RE, "PROFILE")
     expect_bin = _validate_pattern(binary_sha256, _SHA256_RE, "BINARY_SHA256")
@@ -273,6 +414,19 @@ def upload_binary(
             )
             out = _exec_checked(client, checks)
             print(out)
+            record_generation(
+                generation_file,
+                {
+                    "remote_binary_path": remote_bin,
+                    "upload": {
+                        "profile": profile,
+                        "remote_dir": stage_dir,
+                        "uploaded_at": datetime.now(timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%SZ"
+                        ),
+                    },
+                },
+            )
             return 0
         finally:
             client.close()
@@ -286,6 +440,8 @@ def sync_image(
     target_profile: str = "aliyun",
     remote_tar_name: str = "cpa-fork-sync-image.tar.gz",
     connector: Connector = connect_profile,
+    # Written only after the target loaded and matched the image (None: no file).
+    generation_file: Path | None = None,
 ) -> int:
     ref = _validate_pattern(image_ref, _IMAGE_REF_RE, "IMAGE_REF")
     expect_id = _validate_pattern(expected_image_id, _IMAGE_ID_RE, "EXPECTED_IMAGE_ID")
@@ -381,6 +537,19 @@ def sync_image(
                     f"TARGET_IMAGE_ID_MISMATCH got={got_id} want={expect_id}"
                 )
             print(f"IMAGE_SYNC_OK target={dst} image={ref} id={got_id}")
+            record_generation(
+                generation_file,
+                {
+                    "image_sync": {
+                        "target_profile": dst,
+                        "image_ref": ref,
+                        "image_id": got_id,
+                        "synced_at": datetime.now(timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%SZ"
+                        ),
+                    }
+                },
+            )
         finally:
             if dst_remote_dir:
                 _exec_checked(
@@ -401,49 +570,96 @@ def build_parser() -> argparse.ArgumentParser:
         "upload-binary",
         help="Verify and upload a locally built fork binary, manifest, and patch to a remote stage dir.",
     )
+    # Every value argument may instead come from --generation-file: an
+    # explicit one wins, one that contradicts the file is refused.
     up.add_argument("--profile", default="bwg")
-    up.add_argument("--binary-path", required=True, type=Path)
-    up.add_argument("--binary-sha256", required=True)
-    up.add_argument("--patch-path", required=True, type=Path)
-    up.add_argument("--patch-sha256", required=True)
-    up.add_argument("--overlays", required=True)
-    up.add_argument("--remote-dir", required=True)
+    up.add_argument("--binary-path", default=None, type=Path)
+    up.add_argument("--binary-sha256", default=None)
+    up.add_argument("--patch-path", default=None, type=Path)
+    up.add_argument("--patch-sha256", default=None)
+    up.add_argument("--overlays", default=None)
+    up.add_argument("--remote-dir", default=None)
     up.add_argument("--remote-binary-name", default=None)
     up.add_argument("--manifest-path", default=None, type=Path)
+    up.add_argument("--generation-file", default=None, type=Path)
 
     sy = sub.add_parser(
         "sync-image",
         help="Export a verified fork Docker image from source profile and load it onto target profile.",
     )
-    sy.add_argument("--image-ref", required=True)
-    sy.add_argument("--expected-image-id", required=True)
+    sy.add_argument("--image-ref", default=None)
+    sy.add_argument("--expected-image-id", default=None)
     sy.add_argument("--source-profile", default="bwg")
     sy.add_argument("--target-profile", default="aliyun")
     sy.add_argument("--remote-tar-name", default="cpa-fork-sync-image.tar.gz")
+    sy.add_argument("--generation-file", default=None, type=Path)
     return parser
+
+
+def resolve_upload_arguments(args: argparse.Namespace) -> dict[str, Any]:
+    """Keyword arguments for upload_binary with the generation file applied."""
+    generation = load_generation(args.generation_file)
+    binary_sha = generation_value(
+        generation, "binary_sha256", args.binary_sha256, _SHA256_RE, "binary-sha256"
+    )
+    patch_sha = generation_value(
+        generation, "patch_sha256", args.patch_sha256, _SHA256_RE, "patch-sha256"
+    )
+    overlays = generation_value(
+        generation, "overlays", args.overlays, _OVERLAYS_RE, "overlays"
+    )
+    remote_dir = generation_value(
+        generation, "remote_dir", args.remote_dir, _REMOTE_TMP_DIR_RE, "remote-dir"
+    )
+    binary_path = generation_path_value(
+        generation, "binary_path", args.binary_path, "binary-path"
+    )
+    patch_path = generation_path_value(
+        generation, "patch_path", args.patch_path, "patch-path"
+    )
+    return {
+        "profile": args.profile,
+        "binary_path": _required_path("binary-path", binary_path),
+        "binary_sha256": _required_str("binary-sha256", binary_sha),
+        "patch_path": _required_path("patch-path", patch_path),
+        "patch_sha256": _required_str("patch-sha256", patch_sha),
+        "overlays": _required_str("overlays", overlays),
+        "remote_dir": _required_str("remote-dir", remote_dir),
+        "remote_binary_name": args.remote_binary_name,
+        "manifest_path": args.manifest_path,
+        "generation_file": args.generation_file,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "upload-binary":
-        return upload_binary(
-            profile=args.profile,
-            binary_path=args.binary_path,
-            binary_sha256=args.binary_sha256,
-            patch_path=args.patch_path,
-            patch_sha256=args.patch_sha256,
-            overlays=args.overlays,
-            remote_dir=args.remote_dir,
-            remote_binary_name=args.remote_binary_name,
-            manifest_path=args.manifest_path,
-        )
+        return upload_binary(**resolve_upload_arguments(args))
     if args.command == "sync-image":
+        generation = load_generation(args.generation_file)
+        image_ref = _required_str(
+            "--image-ref",
+            generation_value(
+                generation, "image_ref", args.image_ref, _IMAGE_REF_RE, "image-ref"
+            ),
+        )
+        image_id = _required_str(
+            "--expected-image-id",
+            generation_value(
+                generation,
+                "image_id",
+                args.expected_image_id,
+                _IMAGE_ID_RE,
+                "expected-image-id",
+            ),
+        )
         return sync_image(
-            image_ref=args.image_ref,
-            expected_image_id=args.expected_image_id,
+            image_ref=image_ref,
+            expected_image_id=image_id,
             source_profile=args.source_profile,
             target_profile=args.target_profile,
             remote_tar_name=args.remote_tar_name,
+            generation_file=args.generation_file,
         )
     raise SystemExit(f"UNSUPPORTED_COMMAND: {args.command}")
 

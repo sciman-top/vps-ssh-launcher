@@ -2,7 +2,8 @@
 
 适用范围：bwg CPA 网关裸名/别名目录的增补、改名、退役
 （真源 `scripts/remote/cpa_provider_routes.json`）。本清单把一次目录变更
-收敛为照单执行，以本文件为起点，不再考古历史 diff。
+收敛为照单执行，以本文件为起点，不再考古历史 diff。共享投影会落到 bwg 与
+Aliyun 两台主机，事务必须在两台上都收口（见执行顺序第 7 步）。
 
 ## 前置铁律（2026-11-14 用户指令）
 
@@ -73,12 +74,25 @@
    apply 自带 CPA 容器与 cpa-admission 服务重启。
 6. doctor 终验（默认严格模式）：`DOCTOR_CONTRACT_OK`、drift 全 MATCH、
    `MODEL_IDS_UNKNOWN=none`、`catalog_oauth_missing=none`。
-7. 定向单发实测：远端 loopback `127.0.0.1:8318`（经 admission 全链），
+7. **另一台主机也要收口（2026-12-17 新增）**：共享投影（admission lane 名单、
+   `cpa-admission.json`、`cpa_provider_routes.json`、apply/doctor 内嵌表）由同一份
+   HEAD 投影到 bwg 与 Aliyun 两台。只对一台 `-Apply`，另一台会在下一次 doctor 时
+   报 `admission-health=FAIL` / `client-model-catalog-contract=FAIL` 加 projection
+   MISMATCH，而 healthz 本身是健康的——12-15 摘名、12-16 开名两次都只投影了
+   Aliyun，BWG 带着旧表在役到下一次换芯前才被 Observe 发现（换芯预检不查投影
+   漂移）。做法：对本机 `-Apply` 之后，对**另一台**跑 `-Observe`
+   （`cpa_bwg_guardrails.ps1 -Observe` / `cpa_aliyun_guardrails.ps1 -Observe`，两台
+   串行，不并行）；只有报出漂移才对它 `-Apply`。Aliyun 的 `-Apply` 会
+   `--force-recreate` 容器，零漂移时不要跑；Aliyun 没有排空锁，`-Apply` 前先看
+   journal 近 5 分钟零请求。
+8. 定向单发实测：远端 loopback `127.0.0.1:8318`（经 admission 全链），
    用 `scripts/cpa_single_shot_probe.py`（key 在主机上从 `config.yaml`
    读取、不回显、不落本地；默认**一发不重试**，408/429/5xx 不 follow-up；
-   期望状态用 `--expect-status`，回显断言用 `--expect-body`）；
+   期望状态用 `--expect-status`，回显断言用 `--expect-body`——给了
+   `--expect-body` 又省略 `--prompt` 时，探针自动要求模型精确回显，reasoning
+   模型不会照抄裸 "OK"）；
    `finish=stop` 且回显模型名正确才算 LIVE_ACCEPTED。
-8. push（`main == origin`）；真实远端写入按需在 `docs/change-evidence/`
+9. push（`main == origin`）；真实远端写入按需在 `docs/change-evidence/`
    留脱敏记录。
 
 ## 已知坑

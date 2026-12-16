@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import subprocess
 import unittest
@@ -67,10 +68,15 @@ class CpaForkPortScriptTests(unittest.TestCase):
         self.assertIn("FLAKY_ISOLATED_OK", payload)
         self.assertIn("PRISTINE_CONTAINED", payload)
         self.assertIn("FULL_PRISTINE_GATE", payload)
-        # Vet runs the same verdict rule: pristine-tag findings (v8.1.29
-        # copylocks in host_test.go) ride upstream, merged-unique ones block.
-        self.assertIn("PRISTINE_VET_CONTAINED", payload)
-        self.assertIn("MERGED_UNIQUE_VET_FAILURES", payload)
+        # Vet is scoped to the packages the overlay touches. The first real
+        # run (v8.1.29, 2026-12-16) spent ~85s on two tree-wide vet runs whose
+        # only finding was upstream-native; a scoped finding is ours by
+        # construction, so no pristine comparison is needed and none remains.
+        self.assertIn('git -C "$MERGE" apply --numstat "$NEW_PATCH"', payload)
+        self.assertIn("go vet $VET_PKGS", payload)
+        self.assertIn("OVERLAY_VET_FAILED", payload)
+        self.assertNotIn("go vet ./...", payload)
+        self.assertNotIn("PRISTINE_VET_CONTAINED", payload)
         # Toolchain pin by builder-tag Go version; persistent shared caches.
         self.assertIn("GOTOOLCHAIN=local", payload)
         self.assertIn("${HOME:-/root}/.cache/vps-ssh-launcher/cpa-fork-go", payload)
@@ -114,6 +120,127 @@ class CpaForkPortScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         self.assertEqual(result.stdout.split(), ["github.com/x/a", "github.com/x/b"])
 
+    def test_overlay_vet_packages_replays_on_real_bash(self) -> None:
+        """Vet scope = Go packages the exported overlay still has sources in."""
+        bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+        if not bash.is_file():
+            self.skipTest("Git Bash is unavailable")
+        payload = _payload(PORT_PS1.read_text(encoding="utf-8"))
+        start = payload.index("overlay_vet_packages() {")
+        end = payload.index('git -C "$MERGE" apply --numstat "$NEW_PATCH"')
+        block = payload[start:end]
+        script = (
+            "set -Eeuo pipefail\n"
+            "WORKDIR=$(mktemp -d)\n"
+            "trap 'rm -rf \"$WORKDIR\"' EXIT\n"
+            'MERGE="$WORKDIR/tree"\n'
+            'mkdir -p "$MERGE/internal/config" "$MERGE/internal/new" "$MERGE/internal/gone" "$MERGE/docs"\n'
+            'touch "$MERGE/main.go" "$MERGE/internal/config/a.go" "$MERGE/internal/config/b_test.go"\n'
+            'touch "$MERGE/internal/new/renamed.go" "$MERGE/internal/gone/notes.txt" "$MERGE/docs/x.md"\n'
+            "cat > \"$WORKDIR/numstat.txt\" <<'EOF'\n"
+            "12\t3\tinternal/config/config_v8.go\n"
+            "1\t0\tinternal/runtime/executor/codex_executor_stream.go\n"
+            "0\t9\tinternal/gone/old.go\n"
+            "2\t2\tdocs/x.md\n"
+            "-\t-\tassets/blob.bin\n"
+            "5\t0\tinternal/{old => new}/renamed.go\n"
+            "1\t0\tmain.go\n"
+            "EOF\n" + block + 'overlay_vet_packages "$WORKDIR/numstat.txt"\n'
+            ': > "$WORKDIR/none.txt"\n'
+            'echo "none=[$(overlay_vet_packages "$WORKDIR/none.txt")] rc=$?"\n'
+        )
+        result = subprocess.run(
+            [bash.as_posix(), "-c", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        lines = result.stdout.splitlines()
+        # Touched and present: config (incl. its _test.go), the new side of a
+        # rename, and the repo root. Excluded: a directory absent from the
+        # merge tree, a directory the overlay left without Go files, and a
+        # non-Go path.
+        self.assertEqual(lines[0], ".")
+        self.assertEqual(lines[1], "./internal/config")
+        self.assertEqual(lines[2], "./internal/new")
+        # An overlay without Go files yields an empty list without failing
+        # under set -e / pipefail (grep finds nothing).
+        self.assertEqual(lines[3], "none=[] rc=0")
+
+    def test_remote_path_grammar_is_shared_across_the_chain(self) -> None:
+        """Dots inside a segment are fine; a "." or ".." segment is not.
+
+        The chain scripts each carried their own remote-path pattern: port
+        and rebuild refused dots (so -StageDir /var/tmp/cpa-port-v8.1.29 was
+        rejected on 2026-12-16), while transfer, rollout and -CacheDir
+        accepted them together with traversal segments -- and
+        ArchiveProvenance ends with rm -rf on -RemoteStageDir.
+        """
+        segment = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+        grammar = rf"(?:/{segment})*$"
+        scripts = ROOT / "scripts"
+        attribute = re.compile(
+            r"\[ValidatePattern\((['\"])([^'\"]*)\1\)\]\s*\r?\n\s*\[string\]\$(\w+)"
+        )
+        expected = {
+            "cpa_fork_port.ps1": {
+                "StageDir": rf"^/(?:root|var/tmp)/{segment}{grammar}"
+            },
+            "cpa_fork_rebuild.ps1": {
+                "StageDir": rf"^/(?:root|var/tmp)/{segment}{grammar}",
+                "CacheDir": rf"^/(?:root|var/tmp|home)/{segment}{grammar}",
+            },
+            "cpa_fork_rollout.ps1": {
+                "RemoteBinaryPath": rf"^/var/tmp/{segment}{grammar}",
+                "RemoteStageDir": rf"^/var/tmp/{segment}{grammar}",
+            },
+        }
+        accepted = (
+            "/var/tmp/cpa-port-v8.1.29",
+            "/var/tmp/cpa-v8.1.29-fork-provenance",
+            "/var/tmp/cpa-v8.1.29-fork-provenance/"
+            "CLIProxyAPI-8.1.29-daily-cap-overload-retry-hold-bound",
+            "/var/tmp/cpa-fork-sync-AbC123",
+            "/var/tmp/cpa-port-v8129",
+        )
+        refused = (
+            "/var/tmp/..",
+            "/var/tmp/x/..",
+            "/var/tmp/.",
+            "/var/tmp/x/./y",
+            "/var/tmp/a.b/",
+            "/var/tmp/.hidden",
+            "/var/tmp/trailing..",
+            "/var/tmp/has space",
+        )
+        for name, wanted in expected.items():
+            found = {
+                param: pattern
+                for _quote, pattern, param in attribute.findall(
+                    (scripts / name).read_text(encoding="utf-8")
+                )
+                if param in wanted
+            }
+            self.assertEqual(found, wanted, name)
+            primary = found[next(iter(wanted))]
+            for path in accepted:
+                self.assertTrue(re.fullmatch(primary, path), (name, path))
+            for path in refused:
+                self.assertFalse(
+                    any(re.fullmatch(pattern, path) for pattern in found.values()),
+                    (name, path),
+                )
+        # transfer.py is Python: exercise its validator, not its source text.
+        transfer = importlib.import_module("scripts.cpa_fork_transfer")
+        for path in accepted:
+            transfer._validate_pattern(path, transfer._REMOTE_TMP_DIR_RE, "X")
+        for path in refused:
+            with self.assertRaises(ValueError, msg=path):
+                transfer._validate_pattern(path, transfer._REMOTE_TMP_DIR_RE, "X")
+
     def test_compare_fail_sets_replays_on_real_bash(self) -> None:
         """Only merged-tree-unique failures may block the port."""
         bash = Path(r"C:\Program Files\Git\bin\bash.exe")
@@ -121,7 +248,7 @@ class CpaForkPortScriptTests(unittest.TestCase):
             self.skipTest("Git Bash is unavailable")
         payload = _payload(PORT_PS1.read_text(encoding="utf-8"))
         start = payload.index("# ==COMPARE_FAIL_SETS==")
-        end = payload.index('(cd "$MERGE" && go vet')
+        end = payload.index("# ==MERGED_VET==")
         block = payload[start:end]
         script = (
             "set -Eeuo pipefail\n"

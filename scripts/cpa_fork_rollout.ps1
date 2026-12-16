@@ -35,10 +35,14 @@ param(
   [ValidatePattern('^[0-9a-f]{64}$')]
   [string]$PatchSha256 = '',
 
-  [ValidatePattern('^/var/tmp/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')]
+  # One path grammar for every chain script (2026-12-17): a segment may carry
+  # dots inside a name such as v8.1.29, but may not be "." or ".." itself.
+  # ArchiveProvenance ends with rm -rf on -RemoteStageDir, so a traversal
+  # segment must stop here rather than at the file checks on the host.
+  [ValidatePattern('^/var/tmp/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$')]
   [string]$RemoteBinaryPath = '',
 
-  [ValidatePattern('^/var/tmp/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$')]
+  [ValidatePattern('^/var/tmp/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$')]
   [string]$RemoteStageDir = '',
 
   [ValidatePattern('^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$')]
@@ -69,6 +73,11 @@ param(
   # container's base digest (use when adding/changing overlays on the same tag).
   [switch]$SameTagRebuild,
 
+  # Generation file read for omitted values and written after a successful
+  # -Apply (default outputs/cpa-generation-<tag>.json, rules in
+  # scripts/lib/cpa_generation.ps1). This script never starts another step.
+  [string]$GenerationFile = '',
+
   # SwapAliyun only: active model floor for readiness and regex for plugin version line.
   [ValidateRange(1, 200)]
   [int]$MinModels = 5,
@@ -82,6 +91,40 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repoRoot 'scripts/lib/project_environment.ps1')
+. (Join-Path $repoRoot 'scripts/lib/cpa_generation.ps1')
+
+# Generation file: a value passed on the command line wins, one that
+# contradicts the file is refused, a value taken from the file is held to the
+# parameter's own pattern. "Passed" means bound by the caller, not "non-empty":
+# -Overlays defaults to the production overlay identity, and reading that
+# default as the operator's statement would refuse every omitted value.
+# Resolved before anything is derived from the tag or the overlay identity.
+$bound = $PSBoundParameters
+$generationPath = Get-CpaGenerationPath -RepoRoot $repoRoot -Explicit (Get-CpaBoundValue -Bound $bound -Name GenerationFile) -UpstreamTag $UpstreamTag
+$generation = Read-CpaGeneration -Path $generationPath
+$remotePathPattern = '^/var/tmp/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$UpstreamTag) -ParamName UpstreamTag -Name 'upstream_tag' -Pattern '^v[0-9]+\.[0-9]+\.[0-9]+$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$UpstreamCommit) -ParamName UpstreamCommit -Name 'upstream_commit' -Pattern '^[0-9a-f]{40}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$Overlays) -ParamName Overlays -Name 'overlays' -Pattern '^[a-z0-9]+(?:[+-][a-z0-9]+)*$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$BinarySha256) -ParamName BinarySha256 -Name 'binary_sha256' -Pattern '^[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$NewBinarySha) -ParamName NewBinarySha -Name 'binary_sha256' -Pattern '^[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$PatchSha256) -ParamName PatchSha256 -Name 'patch_sha256' -Pattern '^[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$RemoteBinaryPath) -ParamName RemoteBinaryPath -Name 'remote_binary_path' -Pattern $remotePathPattern
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$RemoteStageDir) -ParamName RemoteStageDir -Name 'remote_dir' -Pattern $remotePathPattern
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$NewImageId) -ParamName NewImageId -Name 'image_id' -Pattern '^sha256:[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$ImageId) -ParamName ImageId -Name 'image_id' -Pattern '^sha256:[0-9a-f]{64}$'
+Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$ExpectedBaseDigest) -ParamName ExpectedBaseDigest -Name 'base_digest' -Pattern '^sha256:[0-9a-f]{64}$'
+# The old values describe production, not the generation: an explicit one is
+# the operator's statement, and the payload verifies it against the live host.
+# The file only supplies a default, from the snapshot BuildImage took of BWG.
+# Assign only an existing field: writing to a parameter variable re-runs its
+# ValidatePattern in PowerShell 7, and $null would fail it.
+$fileOldRef = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.image_ref'
+if ($fileOldRef -and [string]::IsNullOrWhiteSpace($OldImageRef)) { $OldImageRef = $fileOldRef }
+$fileOldId = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.image_id'
+if ($fileOldId -and [string]::IsNullOrWhiteSpace($OldImageId)) { $OldImageId = $fileOldId }
+$fileOldSha = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.binary_sha256'
+if ($fileOldSha -and [string]::IsNullOrWhiteSpace($OldBinarySha)) { $OldBinarySha = $fileOldSha }
 
 $mode = if ($Apply) { 'apply' } else { 'dry-run' }
 $imageSuffix = $Overlays.Replace('+', '-')
@@ -91,6 +134,13 @@ $derivedImageRef = if ([string]::IsNullOrWhiteSpace($NewImageRef)) {
   $NewImageRef
 }
 $compactTag = $UpstreamTag.Replace('.', '')
+# The image tag is derived from the tag and the overlay identity; a file that
+# records another ref for this pair is not about this generation. An explicitly
+# bound -NewImageRef stays the operator's choice, as before.
+$fileImageRef = Get-CpaGenerationField -Generation $generation -Name 'image_ref'
+if ($null -ne $fileImageRef -and -not $bound.ContainsKey('NewImageRef') -and $derivedImageRef -cne $fileImageRef) {
+  throw "REFUSE the generation file records image_ref='$fileImageRef', but this tag and overlay derive '$derivedImageRef'."
+}
 
 function Require-Param {
   param([string]$Name, [string]$Value)
@@ -866,3 +916,85 @@ if ($command -match '__[A-Z_]{3,}__') {
 $python = Resolve-ProjectPython -ProjectRoot $repoRoot
 $config = Resolve-LauncherConfigPath -ProjectRoot $repoRoot
 Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile $targetProfile -Command $command -IdleTimeoutSeconds 300 -HardTimeoutSeconds 900
+
+# The generation file only gains values after the host confirmed the step, and
+# nothing here starts another step: the next one stays a separate invocation
+# with its own dry-run. The snapshots are read-only docker/find queries.
+$imageSnapshot = (@(
+  'set -Eeuo pipefail'
+  ('docker image inspect --format ''{{.Id}}'' ' + $derivedImageRef)
+  ('docker image inspect --format ''{{index .Config.Labels "org.opencontainers.image.base.digest"}}'' ' + $derivedImageRef)
+  'docker inspect --format ''{{.Config.Image}}'' cli-proxy-api'
+  'docker inspect --format ''{{.Image}}'' cli-proxy-api'
+  'docker exec cli-proxy-api sha256sum /CLIProxyAPI/CLIProxyAPI | cut -d'' '' -f1'
+) -join "`n")
+$bwgBackupSnapshot = 'find /opt/cliproxyapi/backups -maxdepth 1 -name ''*-swap-to-' + $UpstreamTag + ''' -printf ''%p\n'' | sort | tail -n 1'
+$aliyunBackupSnapshot = 'find /opt/cliproxyapi-cn/backups -maxdepth 1 -name ''*-swap-to-' + $UpstreamTag + ''' -printf ''%p\n'' | sort | tail -n 1'
+if ($Apply) {
+  $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  switch ($Action) {
+    'BuildImage' {
+      $snapshot = Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $imageSnapshot -IdleTimeoutSeconds 60 -HardTimeoutSeconds 180 -CaptureOutput
+      $fields = $null
+      if ($snapshot.ExitCode -eq 0) {
+        try {
+          $fields = ConvertTo-CpaBuildSnapshotFields -Lines $snapshot.Lines -ImageRef $derivedImageRef -Now $now
+        } catch {
+          Write-Warning "GENERATION_NOT_RECORDED: $($_.Exception.Message)"
+        }
+      } else {
+        Write-Warning "GENERATION_NOT_RECORDED: the post-build snapshot on bwg exited $($snapshot.ExitCode)."
+      }
+      if ($fields) {
+        Write-CpaGeneration -Path $generationPath -Fields $fields
+        Write-Host "==> generation recorded: $generationPath"
+      } else {
+        Write-Warning 'Pass -NewImageId, -NewBinarySha, -ExpectedBaseDigest and the old values explicitly to the next step.'
+      }
+    }
+    'SwapBwg' {
+      $snapshot = Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $bwgBackupSnapshot -IdleTimeoutSeconds 60 -HardTimeoutSeconds 120 -CaptureOutput
+      $backup = if ($snapshot.ExitCode -eq 0) { ConvertTo-CpaBackupDir -Lines $snapshot.Lines -BackupsDir '/opt/cliproxyapi/backups' -UpstreamTag $UpstreamTag } else { '' }
+      Write-CpaGeneration -Path $generationPath -Fields @{
+        bwg_swap = @{
+          old_image_ref = $OldImageRef
+          old_image_id = $OldImageId
+          old_binary_sha = $OldBinarySha
+          new_image_ref = $derivedImageRef
+          new_image_id = $NewImageId
+          new_binary_sha = $NewBinarySha
+          base_digest = $ExpectedBaseDigest
+          backup_dir = $backup
+          swapped_at = $now
+        }
+      }
+      Write-Host "==> generation recorded: $generationPath"
+    }
+    'SwapAliyun' {
+      $snapshot = Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile aliyun -Command $aliyunBackupSnapshot -IdleTimeoutSeconds 60 -HardTimeoutSeconds 120 -CaptureOutput
+      $backup = if ($snapshot.ExitCode -eq 0) { ConvertTo-CpaBackupDir -Lines $snapshot.Lines -BackupsDir '/opt/cliproxyapi-cn/backups' -UpstreamTag $UpstreamTag } else { '' }
+      Write-CpaGeneration -Path $generationPath -Fields @{
+        aliyun_swap = @{
+          old_image_ref = $OldImageRef
+          old_image_id = $OldImageId
+          old_binary_sha = $OldBinarySha
+          new_image_ref = $derivedImageRef
+          new_image_id = $NewImageId
+          new_binary_sha = $NewBinarySha
+          backup_dir = $backup
+          swapped_at = $now
+        }
+      }
+      Write-Host "==> generation recorded: $generationPath"
+    }
+    'ArchiveProvenance' {
+      Write-CpaGeneration -Path $generationPath -Fields @{
+        provenance = @{
+          dir = "/root/cpa-$compactTag-fork-provenance"
+          archived_at = $now
+        }
+      }
+      Write-Host "==> generation recorded: $generationPath"
+    }
+  }
+}

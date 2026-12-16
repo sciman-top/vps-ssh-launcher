@@ -6,9 +6,11 @@ import base64
 import importlib.util
 import io
 import json
+import shlex
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 _PROBE_PATH = ROOT / "scripts" / "cpa_single_shot_probe.py"
@@ -68,7 +70,8 @@ def _decode_payload(command: str) -> tuple[str, list[str]]:
     payload = base64.b64decode(token).decode("utf-8")
     prefix = "python3 -u - "
     assert prefix in tail
-    return payload, tail.split(prefix, 1)[1].split(" ")
+    # shlex, not a plain split: a prompt with spaces travels single-quoted.
+    return payload, shlex.split(tail.split(prefix, 1)[1])
 
 
 class CpaSingleShotProbeTests(unittest.TestCase):
@@ -250,6 +253,38 @@ class CpaSingleShotProbeTests(unittest.TestCase):
                 connector=_refuse,
             )
         self.assertIn("INVALID_CONFIG_PATH", str(ctx.exception))
+
+    def test_omitted_prompt_asks_for_the_echo_when_an_expect_body_is_given(
+        self,
+    ) -> None:
+        # A reasoning model does not copy a bare "OK" prompt reliably: the
+        # first v8.1.29 acceptance probe (2026-12-16) answered a full
+        # sentence, --expect-body OK failed with exit 3, and the rerun cost a
+        # second real upstream request.
+        self.assertEqual(probe.resolve_prompt(None, "OK"), "Reply with exactly: OK")
+        self.assertEqual(probe.resolve_prompt(None, ""), "OK")
+        self.assertEqual(probe.resolve_prompt("custom", "OK"), "custom")
+        seen: list[str] = []
+
+        def _handler(command: str, _client: _FakeSshClient) -> tuple[int, str, str]:
+            _, argv = _decode_payload(command)
+            seen.append(argv[3])
+            return (
+                0,
+                "PROBE_RESULT "
+                + json.dumps({"model": "m", "status": 200, "body_match": True}),
+                "",
+            )
+
+        client = _FakeSshClient(_handler)
+        with mock.patch.object(
+            probe.cpa_fork_transfer, "connect_profile", lambda _profile: client
+        ):
+            rc = probe.main(["--profile", "bwg", "--model", "m", "--expect-body", "OK"])
+        assert isinstance(rc, int)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, ["Reply with exactly: OK"])
+        self.assertTrue(client.closed)
 
 
 if __name__ == "__main__":

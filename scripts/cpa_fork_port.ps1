@@ -62,7 +62,9 @@ param(
   [string]$Overlays,
 
   [Parameter(Mandatory = $true)]
-  [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
+  # One path grammar for every chain script (2026-12-17): a segment may carry
+  # dots inside a name such as v8.1.29, but may not be "." or ".." itself.
+  [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$")]
   [string]$StageDir,
 
   # Pin for the local WSL Go toolchain, by the version of the builder tag the
@@ -80,11 +82,17 @@ param(
   # Tags published less than ~24h ago should pass this (2026-12-13 rule).
   [switch]$FullPristineGate,
 
+  # Generation file the later steps read (default outputs/cpa-generation-<to tag>.json,
+  # rules in scripts/lib/cpa_generation.ps1). port only writes it, after a
+  # successful -Apply: it is the first step, so it starts the generation over.
+  [string]$GenerationFile = '',
+
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $repoRoot 'scripts/lib/project_environment.ps1')
+. (Join-Path $repoRoot 'scripts/lib/cpa_generation.ps1')
 
 $mode = if ($Apply) { 'apply' } else { 'dry-run' }
 $goVersion = $BuildImage -replace '^golang:([0-9]+\.[0-9]+\.[0-9]+)-bookworm$', '$1'
@@ -264,35 +272,39 @@ compare_fail_sets() {
 }
 
 # ==MERGED_VET==
-# Vet follows the same verdict discipline as the test gates: findings whose
-# files are also flagged on the pristine to-tag tree ride upstream and do not
-# block (v8.1.29 ships a native copylocks finding in
-# internal/pluginhost/host_test.go); merged-tree-unique findings are ours.
-# Residual: a merged-only finding inside a file the pristine tree is already
-# flagged on is classified contained, like the package-level test comparison.
-vet_files() {
-  sed -n 's/^\([^:]\{1,\}\):[0-9]\{1,\}\(:[0-9]\{1,\}\)\{0,1\}: .*/\1/p' "$1" | sort -u || true
+# Vet covers the packages the exported overlay touches, not the whole tree.
+# The first real run (v8.1.29, 2026-12-16) spent ~85s on two tree-wide runs
+# whose only finding was upstream-native (a copylocks report in
+# internal/pluginhost/host_test.go), and an overlay that breaks another
+# package is a compile error the test gate reports as "[build failed]". This
+# is the scope cpa_fork_rebuild.ps1 already vets. Any finding here is ours and
+# blocks; the default go test vet subset still runs tree-wide below.
+overlay_vet_packages() {
+  # $1: `git apply --numstat` rows of the overlay patch; column 3 is the path
+  # (renames print "{old => new}", keep the new side). A touched directory
+  # counts only while it still holds Go sources in the merged tree, so a
+  # package the overlay deletes cannot turn into a vet load error.
+  local f d
+  sed -e 's/{[^{}]* => //' -e 's/}//g' "$1" | cut -f3 | grep -E '\.go$' | while IFS= read -r f; do
+    d=$(dirname "$f")
+    if [ "$d" = . ]; then
+      ls "$MERGE"/*.go >/dev/null 2>&1 && echo '.'
+    elif ls "$MERGE/$d"/*.go >/dev/null 2>&1; then
+      echo "./$d"
+    fi
+  done | sort -u || true
 }
-set +e
-(cd "$MERGE" && go vet ./...) > "$STAGE/merged-vet.log" 2>&1
-MERGED_VET_RC=$?
-set -e
-if [ "$MERGED_VET_RC" -eq 0 ]; then
-  log 'MERGED_VET_OK'
+git -C "$MERGE" apply --numstat "$NEW_PATCH" > "$STAGE/overlay-numstat.txt"
+VET_PKGS=$(overlay_vet_packages "$STAGE/overlay-numstat.txt")
+if [ -z "$VET_PKGS" ]; then
+  log 'OVERLAY_VET_SKIPPED the overlay touches no Go package'
+# shellcheck disable=SC2086  # package list, word splitting intended
+elif (cd "$MERGE" && go vet $VET_PKGS) > "$STAGE/overlay-vet.log" 2>&1; then
+  log "OVERLAY_VET_OK packages=$(tr '\n' ' ' <<<"$VET_PKGS")"
 else
-  set +e
-  (cd "$TO_TREE" && go vet ./...) > "$STAGE/pristine-vet.log" 2>&1
-  set -e
-  vet_files "$STAGE/merged-vet.log" > "$STAGE/merged-vet-files.txt"
-  vet_files "$STAGE/pristine-vet.log" > "$STAGE/pristine-vet-files.txt"
-  compare_fail_sets "$STAGE/merged-vet-files.txt" "$STAGE/pristine-vet-files.txt" "$STAGE/merged-vet-unique.txt"
-  if [ -s "$STAGE/merged-vet-unique.txt" ]; then
-    sed 's/^/MERGED_UNIQUE_VET /' "$STAGE/merged-vet-unique.txt"
-    log 'MERGED_UNIQUE_VET_FAILURES port blocked'
-    exit 30
-  fi
-  log 'PRISTINE_VET_CONTAINED merged vet findings also exist on the pristine tag'
-  cat "$STAGE/merged-vet.log"
+  cat "$STAGE/overlay-vet.log"
+  log 'OVERLAY_VET_FAILED port blocked'
+  exit 30
 fi
 
 set +e
@@ -393,4 +405,28 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Fork port failed with exit code $LASTEXITCODE." }
 } finally {
   Remove-Item -LiteralPath $scriptFile -Force -ErrorAction SilentlyContinue
+}
+
+$generationPath = Get-CpaGenerationPath -RepoRoot $repoRoot -Explicit $GenerationFile -UpstreamTag $ToTag
+if ($Apply) {
+  # The file only gains values after the step succeeded.
+  $exportedSha = (Get-FileHash -LiteralPath $outFull -Algorithm SHA256).Hash.ToLowerInvariant()
+  Write-CpaGeneration -Path $generationPath -Replace -Fields @{
+    upstream_tag = $ToTag
+    upstream_commit = $ToCommit
+    overlays = $Overlays
+    patch_path = ([IO.Path]::GetRelativePath($repoFull, $outFull) -replace '\\', '/')
+    patch_sha256 = $exportedSha
+    port = @{
+      from_tag = $FromTag
+      from_commit = $FromCommit
+      input_patch = $patchFile.Name
+      input_patch_sha256 = $PatchSha256
+      full_pristine_gate = [bool]$FullPristineGate
+      ported_at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+  }
+  Write-Host "==> generation recorded: $generationPath"
+} else {
+  Write-Host "==> generation file (written only after a successful -Apply): $generationPath"
 }

@@ -44,15 +44,78 @@ SwapAliyun**。脚本把以下过程教训固化：
   一整棵树的冷跑。失败摘要按包级 `^FAIL` 行提取（`[build failed]` 不再漏）。
 - 缓存复用：门与构建共用本地持久缓存 `~/.cache/vps-ssh-launcher/cpa-fork-go`
   （与 `cpa_fork_rebuild.ps1` 本地站点一致），跨代不再重下模块、全量重编译。
-- **vet 门与测试门同款裁决纪律**（2026-12-16 v8.1.29 首跑实战修正）：合并树
-  `go vet ./...` 有发现时不再一律阻断，而是对纯净 to 树跑同一命令、按文件集合
-  比对——纯净树同文件同发现（如 v8.1.29 自带的
-  `internal/pluginhost/host_test.go` copylocks）记 `PRISTINE_VET_CONTAINED`
-  随上游走，仅合并树独有发现（`MERGED_UNIQUE_VET_FAILURES`）才阻断。注意
-  `go test` 默认 vet 子集不含 copylocks，上游这类发现不影响测试与构建。
+- **vet 只查叠层触及的包**（2026-12-17，v8.1.29 首跑后修正）：用
+  `git apply --numstat` 取导出补丁触及的 Go 文件所在的包（合并树里仍持有 Go
+  源码的才算），对合并树跑 `go vet <这些包>`；这个范围内的发现都是我方的，
+  `OVERLAY_VET_FAILED` 直接阻断。首跑曾用全树 `go vet ./...`：两棵树各跑一遍
+  约 85 秒，唯一发现是上游自带的 `internal/pluginhost/host_test.go` copylocks，
+  中途版本靠纯净树对照（`PRISTINE_VET_CONTAINED`）容忍它，收窄后对照分支随之
+  删除。范围与 `cpa_fork_rebuild.ps1` 的 vet 一致；`go test` 默认 vet 子集仍在
+  下面的门里全树运行，叠层把别的包搞坏会以 `[build failed]` 出现在失败包列表。
+- **远端路径只有一种语法**（2026-12-17）：port/rebuild 的 `-StageDir`、rebuild
+  的 `-CacheDir`、rollout 的 `-RemoteBinaryPath`/`-RemoteStageDir`、transfer 的
+  `--remote-dir` 统一为「段内可带点号（`cpa-v8.1.29-fork-provenance`），但段本身
+  不能是 `.` 或 `..`」。此前 port/rebuild 拒绝点号（12-16 首跑的
+  `/var/tmp/cpa-port-v8.1.29` 被拒，只能改叫 `v8129`），另外三处却连 `..` 段
+  一起接受，而 `ArchiveProvenance` 末尾对 `-RemoteStageDir` 执行 `rm -rf`（现有
+  顺序下带 `..` 会先在 `PATCH_MISSING` 退出，属纵深缺口而非事故）。rebuild 成功
+  后打印 `STAGE_HINT upload_binary_remote_dir=…`：上传与归档用同一个 `/var/tmp`
+  暂存目录，`/root/cpa-<tag>-fork-provenance` 只在归档后才出现，transfer 不收。
 - dry-run 校验全部输入（仓内两个 commit、tag→commit 映射、补丁哈希、补丁对
   from 树可应用、本地工具链）；补丁经 base64 进 LF 脚本文件（Win32 argv 上限）。
   导出补丁落 `scripts/patches/`，与 pin 同批提交。
+
+## 2026-12-17 更新：代际清单文件——链步传值不再手工抄日志
+
+12-16 的 v8.1.29 首战里，tag、commit、补丁哈希、binary sha、远端暂存路径、
+image id、base digest、旧值、备份目录约十二个值在八次调用之间靠手抄日志传递，
+既慢又是错值入口。现改为**一个代际一个清单文件**：
+`outputs/cpa-generation-<tag>.json`（`outputs/` 已 gitignore，不入仓），规则唯一
+真源在 `scripts/lib/cpa_generation.ps1`，`cpa_fork_transfer.py` 在 Python 侧同构；
+`tests/test_cpa_generation.py` 逐条钉死（含真实脚本 resolution 块的回放测试）。
+
+**规则（fail-closed 的便利，不是自动化）**：
+
+- 省略的参数从文件填充；**显式参数永远赢**，与文件矛盾=拒绝（不合并不覆盖）；
+  文件值必须通过该参数自己的 `ValidatePattern`。
+- 「显式」按 `$PSBoundParameters` 判定，不是「非空」：rebuild 的 `-Overlays`
+  哨兵默认、rollout 的 `-Overlays` 现役叠层身份是默认值不是操作者陈述——按非空
+  判会让每个省略值都"矛盾"。填充走 `Update-CpaGenerationValue`（`[ref]` 原位，
+  绝不用 `''`/`$null` 覆盖）。
+- 文件只在**该步 `-Apply` 成功后**获得新值；dry-run 永不写。
+- **port 用 `-Replace` 开新代际**：旧文件整体挪到 `.previous`，重移植不可能给
+  后续步留下旧叠层的 binary/image。
+- **没有步骤会启动另一步**：链仍是一步一调用、各自 dry-run/apply；第二台主机
+  永远是独立的人工决定。
+
+**各步写什么**：port → `upstream_tag/upstream_commit/overlays/patch_path/
+patch_sha256` + `port{from_tag,from_commit,input_patch,…}`；rebuild →
+`binary_sha256/binary_path/remote_dir` + `rebuild{…}`（`-OutDir` 本地产物与
+build-manifest 双哈希互证）；rollout → BuildImage 后的五行快照
+（`image_id/base_digest/bwg_running{…}`）、swap 后的备份目录（`bwg_swap/aliyun_swap`）、
+归档后的 provenance；transfer → 上传后的 `remote_binary_path` 与 `image_sync`。
+rollout 的旧值（`OldImageRef/Id/BinarySha`）默认取自 `bwg_running` 快照——显式给
+才算操作者陈述，payload 对现网核验。PS7 对参数变量赋值会重跑 `ValidatePattern`
+（2026-12-17 实测：缺字段赋 `$null` 直接被拒），所以缺字段一律不赋值。
+
+**下一代的调用序**（rebuild 起值全部跟文件走，仅路径与开关上命令行）：
+
+```
+# port 是代际起点，输入必须显式；成功后以 -Replace 开新清单
+pwsh scripts/cpa_fork_port.ps1 -FromTag … -FromCommit … -ToTag … -ToCommit … -PatchSha256 … -Overlays … -StageDir /var/tmp/… -Apply
+pwsh scripts/cpa_fork_rebuild.ps1 -BuildSite local -OutDir <HG03-work 目录> -Apply      # tag/commit/补丁哈希/叠层从清单读
+py  scripts/cpa_fork_transfer.py upload-binary --generation-file outputs/cpa-generation-<tag>.json
+pwsh scripts/cpa_fork_rollout.ps1 -Action BuildImage -UpstreamTag v8.1.30 -Apply       # 五行快照入清单
+pwsh scripts/cpa_fork_rollout.ps1 -Action SwapBwg   -UpstreamTag v8.1.30 -Apply        # 备份目录入清单
+py  scripts/cpa_fork_transfer.py sync-image --generation-file outputs/cpa-generation-<tag>.json    # 仅双机换代需要
+pwsh scripts/cpa_fork_rollout.ps1 -Action SwapAliyun -UpstreamTag v8.1.30 -Apply
+pwsh scripts/cpa_fork_rollout.ps1 -Action ArchiveProvenance -UpstreamTag v8.1.30 -Apply
+```
+
+PowerShell 三脚本的位置也可用 `-GenerationFile` 显式指定；不指定时按
+`-UpstreamTag` 推 `outputs/cpa-generation-<tag>.json`（tag 缺失又无显式路径=拒绝）。
+transfer **没有默认路径**：不给 `--generation-file` 就完全不读文件，所有值须显式。
+审计仍以各步 stdout 与 `docs/change-evidence/` 为准，文件只是便利输入。
 
 ## 2026-12-09 更新：参数化六步链首次复跑（v8.1.19）与同边界归并约定
 
