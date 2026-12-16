@@ -2,11 +2,27 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.27-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
-基于上游 `v8.1.27` / `466d4c96b57575601b078317a09e5ee12a142f54`，是这一代 fork
-二进制的**现役构建输入**（2026-12-15 换芯；叠层身份不变：
+`cpa-v8.1.28-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
+基于上游 `v8.1.28` / `d5c7cba2180ac9229ddaea93450df8fa7dd7f159`，是这一代 fork
+二进制的**现役构建输入**（2026-12-16 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+**与 v8.1.27 版逐字节相同**（同 sha）：上游 v8.1.27..v8.1.28 的 56 文件增量与
+本补丁 13 个 diff 头零交叠，三路合并（固定 v8.1.27 生产树 → 纯净 v8.1.28）零冲突，
+`git apply` 对纯净 v8.1.28 零摩擦。
+上游 v8.1.28 无我方叠层吸收面，正向吸收：codex effort 更新改走客户端目录
+（#9102）、openai responses 工具结果图片中继到 user 消息（chatgpt 车道正向）、
+gemini/claude 流式 usage 元数据保真（遥测口径）、websocket 合并转录零拷贝
+（性能，HTTP 车道 latent）、googleultra 月配额凭据级冷却（无 Ultra 车道=latent）、
+S0 待机期 OAuth 刷新放行（Linux=latent）。
+本代全量门 `./internal/... ./sdk/... ./cmd/...`：纯净 v8.1.28 对照树 2 个时序
+敏感失败（SIWC 回调监听拒连 + heartbeat finalization，均为环境抖动——SIWC 与
+v8.1.27 代 clean/merged 两侧出现过的同源竞态）；同内容合并树 116 包全绿、
+零测试失败，合并树独有失败为零。
+
+`cpa-v8.1.27-daily-cap-overload-retry.patch`（sha `c03b3ae8015a8c59a95ffb4d39a556219d1d1341cd1c24b88c259176af1ffcb3`）
+基于上游 `v8.1.27` / `466d4c96b57575601b078317a09e5ee12a142f54`（**已被 v8.1.28
+版取代，留作溯源对照**；2026-12-15 换芯）。
 移植走三路合并（纯净 v8.1.24 → 生产树 → 纯净 v8.1.27，runbook 2026-11-26 配方）：
 零冲突，`git apply` 对纯净 v8.1.27 零摩擦；与 v8.1.24 版去 index 行对比的唯一
 正文差异是 `codex_overload_retry_config_test.go` 两处调用点——上游把归一化核心
