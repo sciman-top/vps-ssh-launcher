@@ -558,3 +558,10 @@ h3 仍不修改人工 `disabled`，但已确认死亡的确切 token 会被调�
 - **未验证项**：滑动续期在真实长会话上的效果没有实测——自然流量很薄，插件也不打粘性命中的日志行，只能由“同一会话超过 1 小时后的请求仍落在同一账号”间接确认。看到跨账号跳变时先核对账号是否被禁用、耗尽或处于冷却，这些情况下改绑是预期行为。
 
 回滚：在维护锁与排空锁内从上述备份原子恢复 `/opt/cliproxyapi-cn/plugins/` 下的 `workbuddy-provider.so`（核对 sha `6e238fb4a6979990ae23ef0ec4799cacc928f40c629a31b6c9188d329f7bd65d`）与 `traework-provider.so`（sha `8da029b22849b8a64701eea8d630e31d17cbeb836d6ad71b9ed9f228a193cfd0`），执行 `docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never`，核对注册版本 `1.2.0-hardened.1` / `1.0.6` 与就绪。插件回滚后把 `scripts/cpa_fork_rollout.ps1` 的 `-ExpectedPluginPattern` 默认值与 `tests/test_cpa_fork_rollout.py` 的标记一并改回。只回退插件，不动认证目录与配置。
+
+### 插件链工具化（2026-12-16）：构建与换装收进受测脚本
+
+三代 outputs/ 逐代脚本（stage / isolated-check / deploy，2026-12-13..15 共 6 份）收敛为两个受测、参数化脚本，下代换代不再复制改常量：
+
+- **构建**：`scripts/cpa_plugin_build.ps1`——从钉定 revision 经 `git -c core.autocrlf=false archive` 导出 LF 树（2026-12-15 的 CRLF 字节身份漂移在构造上封死），按序验哈希应用补丁，gofmt 门只查补丁触及文件（上游自带 13 个脏文件基线），`go vet` + `go test -count=1 ./...` 过门后以 `-buildmode=c-shared` 构建并注入 `-X main.version=`；两次构建逐字节可复现。Trae 的 `-race` 基线对照仍是补丁 README 记载的手工步骤，不进此脚本。夹具端到端验证：dry-run → apply → 两次构建同 sha。
+- **换装**：`scripts/cpa_plugin_rollout.ps1`——JSON plan 描述一次换装的全部插件（name / candidate_path / candidate_sha256 / old_sha256 / version），按 `-Action Stage,IsolatedCheck,Swap` 三段执行：字节暂存（远端核 sha 后落位）、生产镜像 `--network none` 隔离注册断言、维护锁+排空锁内一次容器重建换全部插件（任一检查失败自动恢复全部备份件；镜像与配置前后断言不变）。多插件同重建是 12-14 实证的最省窗口做法；历史 outputs/ 脚本保留作逐代台账。
