@@ -95,6 +95,10 @@ class MaintenanceLockRegistryTests(unittest.TestCase):
             # The fork rollout executes container swap transactions on BWG and
             # Aliyun under the shared maintenance lock alongside admission drain.
             "cpa_fork_rollout.ps1",
+            # The parameterized plugin rollout streams candidate bytes and
+            # recreates the Aliyun CPA container under the shared lock, exactly
+            # like the per-generation scripts it replaces.
+            "cpa_plugin_rollout.ps1",
         }
         found: set[str] = set()
         for path, text in _script_texts():
