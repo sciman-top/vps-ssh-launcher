@@ -1,7 +1,7 @@
 # AGENTS.md - vps-ssh-launcher
 **项目契约**: 2.0
-**全局规则复核**: 9.94
-**最后更新**: 2026-11-30
+**全局规则复核**: 9.95
+**最后更新**: 2026-12-16
 
 ## 1. 当前落点与目标归宿
 - source of truth：`vps_ssh_launcher/`、`scripts/`、`tests/`、`README.md`、`docs/runbooks/` 与 `scripts/run_gates.ps1` 门禁结果；运行态 SSH 配置真源在仓外用户数据根（Windows `%APPDATA%\vps-ssh-launcher`，其他平台 `~/.config/vps-ssh-launcher`）的 `target.json`，仓库根不保存连接配置。
