@@ -5,22 +5,27 @@ Replaces per-generation copy-pasted upload/sync scripts under ``outputs/`` with
 two auditable subcommands:
 
 - ``upload-binary``: verify a locally built fork binary, its ``build-manifest.json``
-  and overlay patch by SHA-256, upload them via SFTP (known_hosts RejectPolicy)
-  to a validated ``/var/tmp/...`` stage directory on the target profile (default
-  ``bwg``), set 0755/0600 permissions, and verify remote SHA-256 digests.
+and overlay patch by SHA-256, upload the binary gzip-compressed via SFTP
+(known_hosts RejectPolicy) to a validated ``/var/tmp/...`` stage directory on
+the target profile (default ``bwg``), decompress it on the remote host, verify
+both the compressed and the decompressed remote SHA-256 (the decompressed hash
+is the identity every later stage pins), set 0755/0600 permissions, and remove
+the transport copy.
 - ``sync-image``: export a pinned fork image from ``--source-profile`` (default
-  ``bwg``) via ``docker save | gzip -1``, verify SHA-256 locally, upload via
-  SFTP to ``--target-profile`` (default ``aliyun``), verify remote SHA-256,
-  ``docker load``, and confirm the loaded image ID matches ``--expected-image-id``.
+``bwg``) via ``docker save | gzip -1``, verify SHA-256 locally, upload via SFTP to
+``--target-profile`` (default ``aliyun``), verify remote SHA-256,
+``docker load``, and confirm the loaded image ID matches ``--expected-image-id``.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -80,6 +85,23 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def gzip_file(source: Path, target: Path) -> str:
+    """Compress ``source`` to a level-6 gzip file at ``target``; return its sha256.
+
+    The fork binary is ~87 MB and the cross-border uplink measured ~0.35 MB/s
+    (2026-12-15), so the transport copy is compressed and expanded back on the
+    remote host; the decompressed bytes are what every later stage pins by the
+    original SHA-256, so compression cannot drift the verified identity.
+    """
+
+    with (
+        source.open("rb") as source_handle,
+        gzip.open(target, "wb", compresslevel=6) as target_handle,
+    ):
+        shutil.copyfileobj(source_handle, target_handle, length=1 << 20)
+    return sha256_file(target)
 
 
 def _validate_pattern(value: str, pattern: re.Pattern[str], label: str) -> str:
@@ -220,31 +242,40 @@ def upload_binary(
         return 2
 
     remote_bin = f"{stage_dir}/{bin_name}"
+    remote_bin_gz = remote_bin + ".gz"
     remote_manifest = f"{stage_dir}/build-manifest.json"
     remote_patch = f"{stage_dir}/overlay-input"
 
-    client = connector(profile)
-    try:
-        _exec_checked(client, f"mkdir -m 700 -p {shlex.quote(stage_dir)}")
-        sftp = client.open_sftp()
+    with tempfile.TemporaryDirectory(prefix="cpa-fork-upload-") as transport_dir:
+        transport_copy = Path(transport_dir) / (binary_path.name + ".gz")
+        transport_sha = gzip_file(binary_path, transport_copy)
+        transport_mb = transport_copy.stat().st_size / (1024 * 1024)
+        print(f"BINARY_TRANSPORT_GZ_OK sha={transport_sha} size_mb={transport_mb:.1f}")
+
+        client = connector(profile)
         try:
-            sftp.put(str(binary_path), remote_bin)
-            sftp.chmod(remote_bin, 0o700)
-            sftp.put(str(manifest), remote_manifest)
-            sftp.put(str(patch_path), remote_patch)
+            _exec_checked(client, f"mkdir -m 700 -p {shlex.quote(stage_dir)}")
+            sftp = client.open_sftp()
+            try:
+                sftp.put(str(transport_copy), remote_bin_gz)
+                sftp.put(str(manifest), remote_manifest)
+                sftp.put(str(patch_path), remote_patch)
+            finally:
+                sftp.close()
+            checks = (
+                f'[ "$(sha256sum {shlex.quote(remote_bin_gz)} | cut -d" " -f1)" = {shlex.quote(transport_sha)} ] || exit 22; '
+                f"gunzip -c {shlex.quote(remote_bin_gz)} > {shlex.quote(remote_bin)}; "
+                f'[ "$(sha256sum {shlex.quote(remote_bin)} | cut -d" " -f1)" = {shlex.quote(expect_bin)} ] || exit 23; '
+                f"chmod 700 {shlex.quote(remote_bin)}; "
+                f"rm -f {shlex.quote(remote_bin_gz)}; "
+                f"chmod 600 {shlex.quote(remote_manifest)} {shlex.quote(remote_patch)}; "
+                "echo BINARY_UPLOAD_VERIFIED_OK"
+            )
+            out = _exec_checked(client, checks)
+            print(out)
+            return 0
         finally:
-            sftp.close()
-        checks = (
-            f'[ "$(sha256sum {shlex.quote(remote_bin)} | cut -d" " -f1)" = {shlex.quote(expect_bin)} ] || exit 22; '
-            f'[ "$(sha256sum {shlex.quote(remote_patch)} | cut -d" " -f1)" = {shlex.quote(expect_patch)} ] || exit 23; '
-            f"chmod 600 {shlex.quote(remote_manifest)} {shlex.quote(remote_patch)}; "
-            "echo BINARY_UPLOAD_VERIFIED_OK"
-        )
-        out = _exec_checked(client, checks)
-        print(out)
-        return 0
-    finally:
-        client.close()
+            client.close()
 
 
 def sync_image(

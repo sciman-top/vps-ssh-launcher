@@ -43,6 +43,13 @@ param(
   [Parameter(Mandatory = $true)]
   [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
   [string]$StageDir,
+  # Local site only: persistent Go module/build cache base. Rebuilding every
+  # generation from a cold cache re-downloads the module graph and recompiles
+  # the world (~2-3 of the ~5 local build minutes, 2026-12-16); a persistent
+  # cache under the WSL home keeps that warm across generations. bwg keeps its
+  # caches on the disposable build root and rejects this switch.
+  [ValidatePattern("^/(?:root|var/tmp|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")]
+  [string]$CacheDir = '',
   # A tag alone may be repointed. A production apply on bwg must supply the
   # exact digest (tag@sha256:...); the dry-run may use this reviewed tag only
   # after reporting the local image ID so the operator can pin it.
@@ -66,6 +73,9 @@ if ($BuildImage -notmatch '^golang:([0-9]+\.[0-9]+\.[0-9]+)-bookworm(?:@sha256:[
 # Go version. Accepting a digest there would claim a pin that is never checked.
 if ($BuildSite -eq 'local' -and $BuildImage -match '@sha256:') {
   throw 'REFUSE -BuildSite local pins the toolchain by the Go version of -BuildImage; pass golang:<version>-bookworm without a digest.'
+}
+if ($CacheDir -and $BuildSite -ne 'local') {
+  throw 'REFUSE -CacheDir applies to the local build site; bwg keeps its caches on the disposable build root.'
 }
 $goVersion = $Matches[1]
 # Validate the local artifact before any remote access. Exact input identity is
@@ -260,6 +270,30 @@ else
   BUILDER_GLIBC=$(docker run --rm --entrypoint ldd "$BUILD_IMAGE" --version 2>/dev/null | head -1 || true)
 fi
 
+# Persistent local Go caches (validated in dry-run too). An empty __CACHEDIR__
+# falls back to the WSL home so a plain rebuild stays warm across generations;
+# bwg never reaches this branch and keeps its caches on the disposable build
+# root instead. The base must not overlap the disposable stage/build roots in
+# either direction: overlap would make the cleanup at the end delete the
+# caches (or the cache base swallow a later build root).
+CACHE_ROOT=""
+if [ "$SITE" = local ]; then
+  CACHE_ROOT='__CACHEDIR__'
+  [ -n "$CACHE_ROOT" ] || CACHE_ROOT="${HOME:-/root}/.cache/vps-ssh-launcher/cpa-fork-go"
+  case "$CACHE_ROOT" in
+    "$BUILD_ROOT"|"$BUILD_ROOT"/*|"$STAGE"|"$STAGE"/*)
+      log "CACHE_DIR_OVERLAP_REFUSED base=$CACHE_ROOT inside_disposable_root"; exit 20 ;;
+  esac
+  case "$BUILD_ROOT" in "$CACHE_ROOT"/*)
+      log "CACHE_DIR_OVERLAP_REFUSED base=$CACHE_ROOT wraps_build_root"; exit 20 ;;
+  esac
+  case "$STAGE" in "$CACHE_ROOT"/*)
+      log "CACHE_DIR_OVERLAP_REFUSED base=$CACHE_ROOT wraps_stage"; exit 20 ;;
+  esac
+  mkdir -m 700 -p "$CACHE_ROOT/gomodcache" "$CACHE_ROOT/gocache"
+  log "LOCAL_CACHE_ROOT_OK base=$CACHE_ROOT"
+fi
+
 # The builder once ran with a fixed 1900 MB memory cap. On this 2 GB host that
 # cap exceeds what the host can supply alongside its resident services, so a
 # deep compile phase escaped the container's own memcg and the KERNEL global OOM
@@ -294,8 +328,12 @@ if [ "$SITE" = bwg ]; then
   log "BUILD_MEM_CAP_OK cap_mb=$BUILD_MEM_CAP avail_mb=$HOST_AVAIL_MB floor_mb=$BUILD_MEM_FLOOR_MB"
 fi
 
-# One module cache and one build cache on the build root serve both builder
-# runs, so the compile reuses what the tests already downloaded and built.
+# One module cache and one build cache serve both builder runs, so the
+# compile reuses what the tests already downloaded and built. On bwg they sit
+# on the disposable build root (a multi-GB cache copy must not outlive a 40
+# GB-disk host); the local site points them at the persistent CACHE_ROOT
+# resolved above, so the next generation skips the module re-download and the
+# full recompile.
 if [ "$SITE" = bwg ]; then
   mkdir -m 700 -p "$BUILD_ROOT/gomodcache" "$BUILD_ROOT/gocache"
   CACHE_MOUNTS=(-v "$BUILD_ROOT/gomodcache":/gomodcache -v "$BUILD_ROOT/gocache":/gocache)
@@ -307,7 +345,7 @@ if [ "$SITE" = bwg ]; then
       "${GO_ENV[@]}" "$BUILD_IMAGE" bash -c "$1"
   }
 else
-  GO_SETTINGS=(CGO_ENABLED=1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly "GOMODCACHE=$BUILD_ROOT/gomodcache" "GOCACHE=$BUILD_ROOT/gocache" "ARTIFACT_MODE=$ARTIFACT_MODE")
+  GO_SETTINGS=(CGO_ENABLED=1 GOTOOLCHAIN=local GOFLAGS=-mod=readonly "GOMODCACHE=$CACHE_ROOT/gomodcache" "GOCACHE=$CACHE_ROOT/gocache" "ARTIFACT_MODE=$ARTIFACT_MODE")
   go_in_builder() {
     ( cd "$SRC" && env "${GO_SETTINGS[@]}" bash -c "$1" )
   }
@@ -342,8 +380,10 @@ from pathlib import Path
 keys = ("upstream_tag", "upstream_commit", "overlays", "artifact_sha256", "source_archive_sha256", "builder_reference", "builder_image_id", "binary_sha256", "build_site", "builder_glibc")
 Path(sys.argv[1]).write_text(json.dumps(dict(zip(keys, sys.argv[2:])), indent=2) + "\n", encoding="utf-8")
 PYMANIFEST
-# The build root is disposable once its one product is installed; keeping it
-# would leave a multi-GB module cache copy on a 40 GB disk.
+# The build root is disposable once its one product is installed. On bwg this
+# also removes its module/build caches; on the local site the persistent
+# CACHE_ROOT sits outside it (the overlap guard above proves that), so the
+# caches survive for the next generation.
 rm -rf "$BUILD_ROOT"
 log "BUILD_ROOT_CLEANED $BUILD_ROOT"
 log "BUILT_PATH=$OUT"
@@ -357,8 +397,9 @@ $command = $command.Replace('__ARTIFACTMODE__', $artifactMode)
 $command = $command.Replace('__OVERLAYS__', $Overlays)
 $command = $command.Replace('__BUILDIMAGE__', $BuildImage)
 $command = $command.Replace('__GOVERSION__', $goVersion)
-$command = $command.Replace('__STAGE__', $StageDir.TrimEnd('/'))
-$command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
+  $command = $command.Replace('__STAGE__', $StageDir.TrimEnd('/'))
+  $command = $command.Replace('__CACHEDIR__', $CacheDir)
+  $command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
 if ($command -match '__[A-Z_]{3,}__') {
   throw 'Unfilled template placeholder.'
 }

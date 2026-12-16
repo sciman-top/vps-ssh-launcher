@@ -92,7 +92,7 @@ class CpaForkTransferTests(unittest.TestCase):
     def test_upload_binary_verifies_inputs_and_uploads_with_modes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            bin_bytes = b"ELF-mock-cpa-binary"
+            bin_bytes = b"ELF-mock-cpa-binary" * 64
             patch_bytes = b"diff --git a/x b/x\n"
             bin_sha = _sha256_bytes(bin_bytes)
             patch_sha = _sha256_bytes(patch_bytes)
@@ -116,10 +116,24 @@ class CpaForkTransferTests(unittest.TestCase):
             seen_profile: list[str] = []
             client_holder: list[_FakeSshClient] = []
 
-            def _handler(cmd: str, _client: _FakeSshClient) -> tuple[int, str, str]:
+            def _handler(cmd: str, client: _FakeSshClient) -> tuple[int, str, str]:
                 if cmd.startswith("mkdir -m 700 -p"):
                     return 0, "", ""
                 if "BINARY_UPLOAD_VERIFIED_OK" in cmd:
+                    # The remote check expands the transport copy back to the
+                    # binary; replay gunzip + sha here exactly as the host does.
+                    import gzip as gzip_module
+
+                    remote_gz = (
+                        "/var/tmp/cpa-v8118-fork-output/"
+                        "CLIProxyAPI-8.1.18-daily-cap-overload-retry.gz"
+                    )
+                    remote_bin = remote_gz[: -len(".gz")]
+                    client.files[remote_bin] = gzip_module.decompress(
+                        client.files[remote_gz]
+                    )
+                    client.modes[remote_bin] = 0o700
+                    del client.files[remote_gz]
                     return 0, "BINARY_UPLOAD_VERIFIED_OK", ""
                 return 1, "", f"unexpected: {cmd}"
 
@@ -144,8 +158,20 @@ class CpaForkTransferTests(unittest.TestCase):
             client = client_holder[0]
             self.assertTrue(client.closed)
             remote_bin = "/var/tmp/cpa-v8118-fork-output/CLIProxyAPI-8.1.18-daily-cap-overload-retry"
+            # The staged bytes are the decompressed binary (the identity every
+            # later stage pins), and the transport copy is gone.
             self.assertEqual(client.files[remote_bin], bin_bytes)
             self.assertEqual(client.modes[remote_bin], 0o700)
+            self.assertNotIn(remote_bin + ".gz", client.files)
+            # The uploaded transport copy was gzip of the original binary.
+            gz_cmd = next(
+                command
+                for command in client.commands
+                if "BINARY_UPLOAD_VERIFIED_OK" in command
+            )
+            self.assertIn("gunzip -c", gz_cmd)
+            self.assertIn(remote_bin + ".gz", gz_cmd)
+            self.assertIn("exit 23", gz_cmd)
             self.assertEqual(
                 client.files["/var/tmp/cpa-v8118-fork-output/overlay-input"],
                 patch_bytes,
@@ -153,6 +179,52 @@ class CpaForkTransferTests(unittest.TestCase):
             self.assertIn(
                 "/var/tmp/cpa-v8118-fork-output/build-manifest.json", client.files
             )
+
+    def test_upload_binary_fails_closed_on_decompressed_sha_mismatch(self) -> None:
+        """A corrupted transport copy must abort before the stage is trusted."""
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_bytes = b"ELF-mock-cpa-binary"
+            patch_bytes = b"diff --git a/x b/x\n"
+            bin_sha = _sha256_bytes(bin_bytes)
+            patch_sha = _sha256_bytes(patch_bytes)
+            bin_path = root / "CLIProxyAPI-test"
+            patch_path = root / "test.patch"
+            bin_path.write_bytes(bin_bytes)
+            patch_path.write_bytes(patch_bytes)
+            (root / "build-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "binary_sha256": bin_sha,
+                        "artifact_sha256": patch_sha,
+                        "overlays": "daily-cap",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def _handler(cmd: str, _client: _FakeSshClient) -> tuple[int, str, str]:
+                if cmd.startswith("mkdir -m 700 -p"):
+                    return 0, "", ""
+                if "BINARY_UPLOAD_VERIFIED_OK" in cmd:
+                    # The remote gunzip produced corrupted bytes: fail at the
+                    # decompressed-sha gate (exit 23) like the host would.
+                    return 23, "", "sha mismatch"
+                return 1, "", f"unexpected: {cmd}"
+
+            with self.assertRaises(SystemExit) as ctx:
+                cpa_fork_transfer.upload_binary(
+                    profile="bwg",
+                    binary_path=bin_path,
+                    binary_sha256=bin_sha,
+                    patch_path=patch_path,
+                    patch_sha256=patch_sha,
+                    overlays="daily-cap",
+                    remote_dir="/var/tmp/cpa-test",
+                    connector=lambda _p: _FakeSshClient(_handler),
+                )
+            self.assertIn("CMD_FAILED rc=23", str(ctx.exception))
 
     def test_upload_binary_rejects_manifest_mismatch_before_connect(self) -> None:
         with tempfile.TemporaryDirectory() as td:

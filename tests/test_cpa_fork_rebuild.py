@@ -8,6 +8,31 @@ import unittest
 from pathlib import Path
 
 
+def test_rebuild_payload_passes_git_bash_syntax_check() -> None:
+    bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    if not bash.is_file():
+        raise unittest.SkipTest("Git Bash is unavailable")
+    import re
+
+    text = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    payloads = re.findall(r"@'\r?\n(.*?)\r?\n'@", text, flags=re.DOTALL)
+    assert len(payloads) == 1, (
+        f"expected exactly 1 rebuild bash payload, got {len(payloads)}"
+    )
+    normalized = payloads[0].replace("\r\n", "\n")
+    result = subprocess.run(
+        [str(bash), "-l", "-n"],
+        input=normalized,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"bash -n failed: {result.stderr}"
+
+
 def test_production_build_image_requires_a_digest_pin() -> None:
     source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
         encoding="utf-8"
@@ -394,3 +419,124 @@ def test_rebuild_rejects_artifact_hash_before_remote_access(tmp_path: Path) -> N
     )
     assert result.returncode != 0
     assert "Artifact SHA mismatch" in result.stderr
+
+
+def test_local_site_persists_go_caches_outside_the_disposable_build_root() -> None:
+    """Cold-cache rebuilds cost ~2-3 extra minutes per generation (2026-12-16).
+
+    The local build site therefore keeps its Go module/build caches in a
+    persistent base (default under the WSL home, override via -CacheDir) while
+    bwg keeps its caches on the disposable build root it already cleans.
+    """
+
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "[string]$CacheDir = ''" in source
+    assert "REFUSE -CacheDir applies to the local build site" in source
+    # The local builder reads the caches from the resolved CACHE_ROOT, and the
+    # disposable bwg paths are gone from the local branch.
+    assert '"GOMODCACHE=$CACHE_ROOT/gomodcache" "GOCACHE=$CACHE_ROOT/gocache"' in source
+    assert '"GOMODCACHE=$BUILD_ROOT/gomodcache"' not in source
+    # The resolution block runs before the dry-run exit, so a dry run also
+    # validates the override, and overlap with the disposable roots is refused
+    # in both directions (cleanup would otherwise delete the caches).
+    assert "CACHE_DIR_OVERLAP_REFUSED" in source
+    assert 'CACHE_ROOT="${HOME:-/root}/.cache/vps-ssh-launcher/cpa-fork-go"' in source
+    # bwg keeps the historical disposable-cache layout untouched.
+    mounts = '-v "$BUILD_ROOT/gomodcache":/gomodcache -v "$BUILD_ROOT/gocache":/gocache'
+    assert source.count(mounts) == 1
+
+
+def test_local_cache_root_resolution_replays_on_real_bash(tmp_path: Path) -> None:
+    """Replay the cache-base resolution: default, override, and overlap refusals."""
+    bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    if not bash.is_file():
+        raise unittest.SkipTest("Git Bash is unavailable")
+    source = (Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1").read_text(
+        encoding="utf-8"
+    )
+    block = source[source.index('CACHE_ROOT=""') : source.index("HOST_AVAIL_KB=$(awk")]
+    prelude = (
+        "set -Eeuo pipefail\n"
+        "log() { printf '%s\\n' \"$*\"; }\n"
+        # Git Bash cannot apply -m 700 to NTFS paths; the WSL payload keeps the
+        # real mode, this replay only exercises path resolution and refusals.
+        "mkdir() { local args=(); while [ $# -gt 0 ]; do "
+        'case "$1" in -m) shift 2;; *) args+=("$1"); shift;; esac; done; '
+        'command mkdir -p "${args[@]}"; }\n'
+        "SITE=local\n"
+        f"HOME={tmp_path.as_posix()}\n"
+        "BUILD_ROOT=/var/tmp/cpa-fork-build-vX\n"
+        "STAGE=/var/tmp/cpa-stage-vX\n"
+    )
+
+    # Default: falls back to the home cache base and creates private dirs.
+    script = prelude + block.replace("'__CACHEDIR__'", "''")
+    result = subprocess.run(
+        [bash.as_posix(), "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "LOCAL_CACHE_ROOT_OK" in result.stdout
+    base = tmp_path / ".cache/vps-ssh-launcher/cpa-fork-go"
+    assert (base / "gomodcache").is_dir()
+    assert (base / "gocache").is_dir()
+
+    # Override: an explicit home-relative path is honored.
+    script = prelude + block.replace(
+        "'__CACHEDIR__'", f"'{tmp_path.as_posix()}/go-cache-override'"
+    )
+    result = subprocess.run(
+        [bash.as_posix(), "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (tmp_path / "go-cache-override/gomodcache").is_dir()
+
+    # Refusals: the cache base must not overlap the disposable roots in
+    # either direction.
+    for override, build_root, stage, marker in (
+        (
+            "/var/tmp/cpa-fork-build-vX/cache",
+            "/var/tmp/cpa-fork-build-vX",
+            "/var/tmp/cpa-stage-vX",
+            "inside_disposable_root",
+        ),
+        (
+            "/var/tmp/cpa-fork-build-vX",
+            "/var/tmp/cpa-fork-build-vX",
+            "/var/tmp/cpa-stage-vX",
+            "inside_disposable_root",
+        ),
+        (
+            "/var/tmp",
+            "/var/tmp/cpa-fork-build-vX",
+            "/var/tmp/cpa-stage-vX",
+            "wraps_build_root",
+        ),
+        (
+            "/var/tmp/prefix-x",
+            "/var/tmp/cpa-fork-build-vX",
+            "/var/tmp/prefix-x/stage",
+            "wraps_stage",
+        ),
+    ):
+        script = prelude.replace("/var/tmp/cpa-fork-build-vX", build_root)
+        script = script.replace("/var/tmp/cpa-stage-vX", stage)
+        script += block.replace("'__CACHEDIR__'", f"'{override}'")
+        result = subprocess.run(
+            [bash.as_posix(), "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 20, (override, result.stdout, result.stderr)
+        assert marker in result.stdout, (override, result.stdout)
