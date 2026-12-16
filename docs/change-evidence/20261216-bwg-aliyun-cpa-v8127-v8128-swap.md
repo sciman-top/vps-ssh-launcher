@@ -43,6 +43,7 @@
 - 护栏 `-Apply`（11:33Z）`ALIYUN_GUARDRAILS_APPLIED`：投影 manifest+keepalive；**迁移后的 keepalive 首跑即用 `/v8/management/credentials` 完成扫描**（4 账号全 fresh≈9h、token 剩余 27.6d、`assumed_alive=4 needs_relogin=0`、`WORKBUDDY_KEEPALIVE_RESULT status=noop`）——v0→v8 迁移在 CN 主机实弹验证通过。
 - **Observe=DRIFT（目录绊线，非换芯回归）**：`catalog_contract undeclared=['deepseek-v4.1-flash-1214','doubao-seed-2.2-turbo']`（12-15 为 8/0/0）。归属只读核查：容器重建后 WB 插件动态发现扩容（启动日志 4 账号各 `dynamic discovery ok: 18 models`），traework 无涉。admission 对未声明名持续 404 fail-closed，无可用性/安全缺口；**开名或摘名报请用户裁决**（12-15 minimax 先例=用户裁决摘名，manifest `plugin_exclusions` 追加墓碑+护栏 -Apply）。
 - 受控单发（经 8318，`deepseek-v4.1-flash` workbuddy 车道，一发不重试，19:34:14+08）：**HTTP `200`、`finish=stop`、回显 `'OK'`、总 690ms**，admission `waited_ms=5`。live_accepted。
+- 收尾验收（19:38+08，同一会话两发）：**Trae 车道** `deepseek-v4.1-flash-trae` `200`、`finish=stop`、1.3s、`lane_admit lane=traework-oauth waited_ms=5`；**未声明名 fail-closed** `deepseek-v4.1-flash-1214` → `404 model_undeclared`、总 1.3ms、journal `lane_reject lane=undeclared reason=model_undeclared`（"No upstream request was sent"）——目录绊线在新核上实弹验证。
 
 ## 本仓 /v0→v8 管理面迁移（配合上游 2027-01-01 退役预告）
 
