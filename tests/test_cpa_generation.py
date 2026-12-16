@@ -158,11 +158,14 @@ try {{ Resolve-CpaGenerationValue -Generation $d -Name 'upstream_tag' -Pattern '
         self.assertIn("must hold one JSON object", _message(result.stderr))
 
     def test_default_path_is_one_file_per_tag_under_outputs(self) -> None:
+        # The repo root is a real temp directory: a Windows-style literal root
+        # would be refused by Join-Path on Linux pwsh and make this test
+        # platform-dependent (CI 2026-12-17: 'D:\x\repo' failed on ubuntu).
         result = _run_pwsh(
-            """
-"default=" + (Get-CpaGenerationPath -RepoRoot 'D:\\x\\repo' -UpstreamTag 'v8.1.29')
-"explicit=" + (Get-CpaGenerationPath -RepoRoot 'D:\\x\\repo' -Explicit 'custom.json' -UpstreamTag 'v8.1.29')
-try { Get-CpaGenerationPath -RepoRoot 'D:\\x\\repo' | Out-Null; 'notag=MISSED' } catch { 'notag=' + $_.Exception.Message }
+            f"""
+"default=" + (Get-CpaGenerationPath -RepoRoot '{_ps(self.tmp)}' -UpstreamTag 'v8.1.29')
+"explicit=" + (Get-CpaGenerationPath -RepoRoot '{_ps(self.tmp)}' -Explicit 'custom.json' -UpstreamTag 'v8.1.29')
+try {{ Get-CpaGenerationPath -RepoRoot '{_ps(self.tmp)}' | Out-Null; 'notag=MISSED' }} catch {{ 'notag=' + $_.Exception.Message }}
 """
         )
         self.assertEqual(result.returncode, 0, result.stderr)
