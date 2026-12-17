@@ -22,8 +22,11 @@ Windows 跳过 POSIX 锁、权限与真实 SSH integration，替代证明为本�
 该选择优先保证指令保真，生产切换后首批请求的前缀可能变化并冷启动缓存。
 Antigravity 原有兼容变换仍需在重开车道前单独审查语义影响。
 
-此修复在本轮完成仓库验证，尚未投影至 VPS。CPA 服务或高危配置切换依项目 B 节须人工确认。
-回滚使用本切片 Git diff 恢复源码、测试和完整性 pin，远端回滚需另按部署前备份执行。
+用户随后授权执行，已按 Aliyun → BWG 串行部署 `dac138f6`，排空请求并备份后仅切换 admission。
+双机完整性校验与健康检查通过，Aliyun 五项、BWG 十七项投影一致，CPA 容器持续运行。
+BWG doctor 仍报告既有 Antigravity `account_restricted` 锁，整体结果为
+`DOCTOR_CONTRACT_OBSERVE_FAILED`。此次未发送模型生成探针，长期质量与缓存收益待自然使用验证。
+部署、备份及回滚见 [部署证据](../change-evidence/20261218-cpa-developer-preservation-rollout.md)。
 历史 2026-11-23 高缓存命中率只支持当时样本的性能观察，不能证明被删除的技能内容语义等价。
 
 ### 重试、限额与账号归属
