@@ -2,11 +2,23 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.29-daily-cap-overload-retry.patch`（sha `1497a3c7c469b87ce52eb0f50e6d2b19f883a89fced2f8bfd06ad4524d6b8f28`）
-基于上游 `v8.1.29` / `be4991ff33d6b4b9ece4d0f0016dded894f1a551`，是这一代 fork
-二进制的**现役构建输入**（2026-12-16 换芯；叠层身份不变：
+`cpa-v8.1.31-daily-cap-overload-retry.patch`（sha `6c97f09611e5f5c8f6b55685859c7ad58fd170f3f5a822083b0891dc8e3c5cab`）
+基于上游 `v8.1.31` / `4bcc50d0f164888104a1b64a79bb95dd3a459965`，是这一代 fork
+二进制的**现役构建输入**（2026-12-18 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`：零冲突，`REPRO_IDENTICAL`
+与 `OVERLAY_VET_OK` 一次通过；合并树仅 `internal/cmd` 并行时序抖动，隔离串行复跑
+`FLAKY_ISOLATED_OK`；纯净树基线 `PRISTINE_GATE_DONE rc=1 fails=1 baseline_only=true`，
+合并树独有失败为零。本地 WSL（`go1.26.10 linux/amd64`）编译输出二进制
+`5c91a3d4ea35e0f4623fd4b6359a50e42df11366d95f142ca1777c494c42f568`，`OVERLAY_TESTS_OK`，
+`BOOKWORM_SMOKE_OK`，派生镜像 `cli-proxy-api-fork:v8.1.31-daily-cap-overload-retry-hold-bound`
+（`sha256:1e4d1c9b1746ddaffc1bb7ba9108b4d9a8fc9fd9f88bf42b615935326b67dcf7`）。
+
+`cpa-v8.1.29-daily-cap-overload-retry.patch`（sha `1497a3c7c469b87ce52eb0f50e6d2b19f883a89fced2f8bfd06ad4524d6b8f28`）
+基于上游 `v8.1.29` / `be4991ff33d6b4b9ece4d0f0016dded894f1a551`（**已被 v8.1.31
+版取代，留作溯源对照**；2026-12-16 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`）。
 移植走 `scripts/cpa_fork_port.ps1`（首次实战）：与 28 版相比唯一正文差异是两个
 交叠文件的 hunk 行号顺移（上游在 `internal/config/config_v8.go` 的
 `buildV8Paths` 表追加一条 configPath、在 `internal/runtime/executor/codex_executor_stream.go`
