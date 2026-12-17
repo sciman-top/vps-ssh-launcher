@@ -65,7 +65,13 @@ REQUIRED_CAPACITY_MARKERS = ("server_is_overloaded", "usage_limit_reached")
 # provider Retry-After from the first refusal without applying the global cap;
 # Antigravity may therefore remain shut beyond retry_after_max_seconds.
 STRICT_COOLDOWN_LANES = frozenset(
-    {"antigravity-oauth", "claude-oauth", "workbuddy-oauth", "workbuddy-intl-oauth"}
+    {
+        "antigravity-oauth",
+        "claude-oauth",
+        "traework-oauth",
+        "workbuddy-oauth",
+        "workbuddy-intl-oauth",
+    }
 )
 # The ChatGPT OAuth lane serves several models from one subscription account and
 # the upstream names the model it cannot serve (`Selected model is at capacity`)
@@ -151,6 +157,7 @@ def audit_live_health(snapshot: Any) -> list[Finding]:
         "zcode-start-plan",
         "antigravity-oauth",
         "workbuddy-oauth",
+        "traework-oauth",
     }
     lanes = snapshot.get("lanes")
     if not isinstance(lanes, dict) or set(lanes) != required:
@@ -159,7 +166,7 @@ def audit_live_health(snapshot: Any) -> list[Finding]:
             Finding(
                 "live-health-lane-set",
                 SEVERITY_FAIL,
-                f"admission lanes are {found!r}; expected the five reviewed lanes",
+                f"admission lanes are {found!r}; expected the six reviewed lanes",
             )
         ]
     findings: list[Finding] = []
@@ -169,6 +176,7 @@ def audit_live_health(snapshot: Any) -> list[Finding]:
         "zcode-start-plan": 20,
         "antigravity-oauth": 12,
         "workbuddy-oauth": 10,
+        "traework-oauth": 10,
     }
     for name in sorted(required):
         lane = lanes[name]

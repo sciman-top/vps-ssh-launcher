@@ -42,6 +42,8 @@ main = cast(Any, MODULE["main"])
 SEVERITY_FAIL = cast(str, MODULE["SEVERITY_FAIL"])
 SEVERITY_WARN = cast(str, MODULE["SEVERITY_WARN"])
 SEVERITY_INFO = cast(str, MODULE["SEVERITY_INFO"])
+STRICT_COOLDOWN_LANES = cast(frozenset[str], MODULE["STRICT_COOLDOWN_LANES"])
+DEFAULT_ADMISSION_CONFIG = cast(Path, MODULE["DEFAULT_ADMISSION_CONFIG"])
 
 
 def codes(findings: list[Any], severity: str | None = None) -> list[str]:
@@ -416,15 +418,30 @@ class ContractTests(unittest.TestCase):
                         "model_cooldowns": {},
                     },
                 },
+                "traework-oauth": {
+                    "requests_per_minute": 10,
+                    "state": {
+                        "inflight": 0,
+                        "pending": 0,
+                        "rpm_window_used": 0,
+                        "hold_reason": None,
+                        "cooldown_active": False,
+                        "cooldown_remaining": 0,
+                        "model_cooldowns": {},
+                    },
+                },
             },
         }
 
-    def test_live_health_requires_five_reviewed_lanes_and_no_holds(self) -> None:
+    def test_live_health_requires_six_reviewed_lanes_and_no_holds(self) -> None:
         self.assertEqual(audit_live_health(self._health_snapshot()), [])
         held = self._health_snapshot()
         held["lanes"]["workbuddy-oauth"]["state"]["hold_reason"] = "account_restricted"
         self.assertIn("live-lane-held", codes(audit_live_health(held), SEVERITY_FAIL))
         held["lanes"]["workbuddy-oauth"]["state"]["hold_reason"] = None
+        held["lanes"]["traework-oauth"]["state"]["hold_reason"] = "account_restricted"
+        self.assertIn("live-lane-held", codes(audit_live_health(held), SEVERITY_FAIL))
+        held["lanes"]["traework-oauth"]["state"]["hold_reason"] = None
         held["lanes"]["chatgpt-oauth"]["requests_per_minute"] = 30
         self.assertIn(
             "live-rate-guard-drift", codes(audit_live_health(held), SEVERITY_WARN)
@@ -450,6 +467,38 @@ class ContractTests(unittest.TestCase):
         self.assertIn(
             "live-health-lane-set",
             codes(audit_live_health(stale_intl), SEVERITY_FAIL),
+        )
+
+    def test_live_health_and_strict_lanes_stay_aligned_with_repo_admission(
+        self,
+    ) -> None:
+        cfg = json.loads(DEFAULT_ADMISSION_CONFIG.read_text(encoding="utf-8"))
+        snapshot = {
+            "status": "ok",
+            "lanes": {
+                lane["name"]: {
+                    "requests_per_minute": lane["requests_per_minute"],
+                    "state": {
+                        "inflight": 0,
+                        "pending": 0,
+                        "rpm_window_used": 0,
+                        "hold_reason": None,
+                        "cooldown_active": False,
+                        "cooldown_remaining": 0,
+                        "model_cooldowns": {},
+                    },
+                }
+                for lane in cfg["lanes"]
+            },
+        }
+        self.assertEqual(audit_live_health(snapshot), [])
+
+        admission_mod = runpy.run_path(
+            str(Path(__file__).parents[1] / "scripts" / "remote" / "cpa-admission.py")
+        )
+        self.assertEqual(
+            STRICT_COOLDOWN_LANES,
+            frozenset(admission_mod["STRICT_OAUTH_LANES"]),
         )
 
     def test_clean_configuration_has_no_findings(self) -> None:

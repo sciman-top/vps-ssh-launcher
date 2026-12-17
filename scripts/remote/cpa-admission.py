@@ -3375,6 +3375,16 @@ def routing_model(model: str) -> str:
     return model[:opening].strip() if opening >= 0 and model.endswith(")") else model
 
 
+_NON_OPENAI_AGENT_MESSAGE_MODEL_PREFIXES = (
+    "claude-",
+    "deepseek-",
+    "glm-",
+    "gemini-",
+    "hy4",
+    "mimo-",
+)
+
+
 def normalize_cross_provider_agent_messages(
     path: str, body: bytes
 ) -> tuple[bytes, bool]:
@@ -3393,7 +3403,7 @@ def normalize_cross_provider_agent_messages(
         return body, False
     model = requested_model(path, body)
     if model is None or not routing_model(model).startswith(
-        ("claude-", "deepseek-", "glm-", "gemini-")
+        _NON_OPENAI_AGENT_MESSAGE_MODEL_PREFIXES
     ):
         return body, False
     payload = parsed_json_body(body)
@@ -4414,7 +4424,7 @@ def unsupported_encrypted_agent_payload(path: str, body: bytes) -> bool:
         return False
     model = requested_model(path, body)
     if model is None or not routing_model(model).startswith(
-        ("claude-", "deepseek-", "glm-", "gemini-")
+        _NON_OPENAI_AGENT_MESSAGE_MODEL_PREFIXES
     ):
         return False
     payload = parsed_json_body(body)

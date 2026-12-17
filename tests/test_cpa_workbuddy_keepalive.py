@@ -1215,6 +1215,49 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             self.assertIn("reason=changed_since_scan", joined)
             self.assertIn("refreshed=1 failed=0 deferred=0 skipped=1", joined)
 
+    def test_aliyun_guardrails_projects_cn_payload_workbuddy_state_and_integrity_gate(
+        self,
+    ) -> None:
+        source = (ROOT / "scripts/cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        fn_start = source.index("def expected_cn_payload(routes_manifest):")
+        fn_end = source.index("\nroutes_manifest = json.loads(", fn_start)
+        ns: dict[str, Any] = {}
+        exec(source[fn_start:fn_end], ns)  # noqa: S102
+        routes_manifest = json.loads(
+            (ROOT / "scripts/remote/cpa_provider_routes.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        payload = ns["expected_cn_payload"](routes_manifest)
+        override_models = [rule["models"][0]["name"] for rule in payload["override"]]
+        self.assertEqual(
+            override_models,
+            ["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3-flash-wb", "hy4flash"],
+        )
+        self.assertTrue(
+            all(
+                rule["models"][0]["from-protocol"] == "responses"
+                and rule["params"] == {'messages.#(role=="developer")#.role': "system"}
+                for rule in payload["override"]
+            )
+        )
+        filter_models = [rule["models"][0]["name"] for rule in payload["filter"]]
+        self.assertEqual(filter_models, ["glm-5.3-flash"])
+        self.assertEqual(payload["replace"], [])
+
+        # Observe checks requests.payload, workbuddy-oauth persistence, and CN integrity gate.
+        self.assertIn('issues.append("requests.payload")', source)
+        self.assertIn('issues.append("workbuddy-oauth.state_persisted")', source)
+        self.assertIn("admission_cn_integrity=OK", source)
+        self.assertIn("traework_keepalive_observe=", source)
+        # Apply installs the startup integrity gate drop-in.
+        self.assertIn("ADMISSION_CN_INTEGRITY_GATE_INSTALLED", source)
+        self.assertIn(
+            "ExecStartPre=/usr/local/libexec/cpa-admission-cn-integrity-check", source
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8535,6 +8535,59 @@ def test_unknown_cross_provider_agent_shape_still_fails_closed() -> None:
     assert MODULE["unsupported_encrypted_agent_payload"]("/v1/responses", unchanged)
 
 
+@pytest.mark.parametrize("model", ["hy4flash", "mimo-v2.6-pro", "mimo-v2.6-pro-trae"])
+def test_cn_plugin_models_normalize_and_fail_closed_agent_messages(
+    model: str,
+) -> None:
+    valid_header = "Message Type: NEW_TASK\nTask name: worker\nSender: root\nPayload:\n"
+    valid = json.dumps(
+        {
+            "model": model,
+            "input": [
+                {
+                    "type": "agent_message",
+                    "author": "root",
+                    "recipient": "worker",
+                    "content": [
+                        {"type": "input_text", "text": valid_header},
+                        {
+                            "type": "encrypted_content",
+                            "encrypted_content": "run unit checks",
+                        },
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    rewritten, normalized = MODULE["normalize_cross_provider_agent_messages"](
+        "/v1/responses", valid
+    )
+    assert normalized is True
+    assert not MODULE["unsupported_encrypted_agent_payload"]("/v1/responses", rewritten)
+    parsed = json.loads(rewritten.decode("utf-8"))
+    assert parsed["input"][0]["role"] == "user"
+    assert parsed["input"][0]["content"][1]["text"] == "run unit checks"
+
+    malformed = json.dumps(
+        {
+            "model": model,
+            "input": [
+                {
+                    "type": "agent_message",
+                    "content": [
+                        {"type": "encrypted_content", "encrypted_content": "opaque"},
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    unchanged, normalized = MODULE["normalize_cross_provider_agent_messages"](
+        "/v1/responses", malformed
+    )
+    assert unchanged == malformed and not normalized
+    assert MODULE["unsupported_encrypted_agent_payload"]("/v1/responses", unchanged)
+
+
 @pytest.mark.parametrize(
     ("path", "body", "expected"),
     [

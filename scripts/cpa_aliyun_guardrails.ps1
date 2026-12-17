@@ -106,6 +106,16 @@ check_sha /opt/cliproxyapi-cn/cpa-admission.json "__ADM_JSON_SHA__" "cpa-admissi
 check_sha /opt/cliproxyapi-cn/cpa_provider_routes.json "__ROUTES_SHA__" "cpa_provider_routes.json" || DRIFT_FAIL=1
 check_sha /opt/cliproxyapi-cn/cpa-workbuddy-keepalive.py "__KEEPALIVE_SHA__" "cpa-workbuddy-keepalive.py" || DRIFT_FAIL=1
 
+echo "==admission-integrity=="
+if [ -f /etc/systemd/system/cpa-admission-cn.service.d/10-integrity.conf ] && \
+   [ -x /usr/local/libexec/cpa-admission-cn-integrity-check ] && \
+   /usr/local/libexec/cpa-admission-cn-integrity-check >/dev/null 2>&1; then
+  echo "admission_cn_integrity=OK"
+else
+  echo "admission_cn_integrity=DRIFT"
+  DRIFT_FAIL=1
+fi
+
 echo "==config-hardening=="
 if ! python3 - <<'PY'
 import json, urllib.request, yaml
@@ -279,7 +289,48 @@ if (
     or wb.get("rotation_enabled") is not False
 ):
     issues.append("workbuddy-provider")
+
+
+def expected_cn_payload(routes_manifest):
+    dev_models = set()
+    for key in ("zhipu_developer_role_override", "workbuddy_developer_role_override"):
+        spec = routes_manifest.get(key)
+        if isinstance(spec, dict) and spec.get("from_protocol") == "responses":
+            for name in spec.get("models") or []:
+                if isinstance(name, str) and name:
+                    dev_models.add(name)
+    apply_patch_models = sorted(
+        {
+            name
+            for name in (routes_manifest.get("apply_patch_filter_models") or [])
+            if isinstance(name, str) and name
+        }
+    )
+    return {
+        "override": [
+            {
+                "models": [{"name": name, "from-protocol": "responses"}],
+                "params": {'messages.#(role=="developer")#.role': "system"},
+            }
+            for name in sorted(dev_models)
+        ],
+        "filter": [
+            {
+                "models": [{"name": name}],
+                "params": [
+                    'tools.#(type=="custom")',
+                    'input.#(type=="additional_tools")#.tools.#(name=="functions")#.tools.#(name=="apply_patch")#',
+                ],
+            }
+            for name in apply_patch_models
+        ],
+        "replace": [],
+    }
+
+
 routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
+if requests_cfg.get("payload") != expected_cn_payload(routes_manifest):
+    issues.append("requests.payload")
 compat_names = {p.get("name") for p in cfg.get("api-keys", {}).get("openai-compatibility", []) if isinstance(p, dict)}
 if "zcode-start-plan" in compat_names:
     issues.append("zcode-start-plan.present")
@@ -328,6 +379,15 @@ if isinstance(trae_cfg, dict) and trae_cfg.get("enabled") is True:
         or trae_cfg.get("retry_on_4xx") != 0
     ):
         issues.append("traework-provider")
+    print(
+        "traework_keepalive_observe="
+        + json.dumps(
+            {
+                "token_keepalive": trae_cfg.get("token_keepalive"),
+                "rotation_enabled": trae_cfg.get("rotation_enabled"),
+            }
+        )
+    )
 trae_excl = set(cfg.get("oauth", {}).get("excluded-models", {}).get("traework-provider", []))
 want_trae_excl = set(routes_manifest.get("plugin_exclusions", {}).get("traework-provider", []))
 trae_pins = {
@@ -367,11 +427,15 @@ print("config_hardening=" + ("OK" if not issues else "DRIFT:" + ",".join(issues)
 with urllib.request.urlopen("http://127.0.0.1:8318/healthz", timeout=5) as r:
     h = json.loads(r.read())
 wb_lane = h["lanes"]["workbuddy-oauth"]
+wb_state = wb_lane.get("state", {})
 print("admission_wb=" + json.dumps({
     "rpm": wb_lane.get("requests_per_minute"),
-    "min_interval_seconds": wb_lane.get("state", {}).get("min_interval_seconds"),
-    "hold_reason": wb_lane.get("state", {}).get("hold_reason"),
+    "min_interval_seconds": wb_state.get("min_interval_seconds"),
+    "hold_reason": wb_state.get("hold_reason"),
+    "state_persisted": wb_state.get("state_persisted"),
 }))
+if wb_state.get("state_persisted") is not True or wb_state.get("state_write_failed") is not False:
+    issues.append("workbuddy-oauth.state_persisted")
 trae_lane = h["lanes"].get("traework-oauth")
 if isinstance(trae_lane, dict):
     trae_state = trae_lane.get("state", {})
@@ -681,6 +745,40 @@ trae.update({
 })
 
 routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
+dev_models = set()
+for key in ("zhipu_developer_role_override", "workbuddy_developer_role_override"):
+    spec = routes_manifest.get(key)
+    if isinstance(spec, dict) and spec.get("from_protocol") == "responses":
+        for name in spec.get("models") or []:
+            if isinstance(name, str) and name:
+                dev_models.add(name)
+apply_patch_models = sorted(
+    {
+        name
+        for name in (routes_manifest.get("apply_patch_filter_models") or [])
+        if isinstance(name, str) and name
+    }
+)
+requests_cfg["payload"] = {
+    "override": [
+        {
+            "models": [{"name": name, "from-protocol": "responses"}],
+            "params": {'messages.#(role=="developer")#.role': "system"},
+        }
+        for name in sorted(dev_models)
+    ],
+    "filter": [
+        {
+            "models": [{"name": name}],
+            "params": [
+                'tools.#(type=="custom")',
+                'input.#(type=="additional_tools")#.tools.#(name=="functions")#.tools.#(name=="apply_patch")#',
+            ],
+        }
+        for name in apply_patch_models
+    ],
+    "replace": [],
+}
 api_keys = cfg.setdefault("api-keys", {})
 compat = api_keys.get("openai-compatibility", [])
 if isinstance(compat, list):
@@ -936,6 +1034,49 @@ PYUNIT
   systemctl daemon-reload
   echo "ADMISSION_CN_UNIT_UPDATED traework_state_file=wired"
 fi
+
+# Install startup SHA-256 integrity gate for cpa-admission-cn.service
+install -d -m 755 /usr/local/libexec /etc/systemd/system/cpa-admission-cn.service.d
+cat > /usr/local/libexec/cpa-admission-cn-integrity-check <<'INTCHK'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+TARGET=/opt/cliproxyapi-cn/cpa-admission.py
+PIN=/etc/vps-ssh-launcher/cpa-admission.sha256
+UNIT=/etc/systemd/system/cpa-admission-cn.service
+
+if [ ! -r "$TARGET" ] || [ ! -r "$PIN" ] || [ ! -r "$UNIT" ]; then
+  echo "ADMISSION_CN_INTEGRITY_REFUSE missing_target_or_pin_or_unit" >&2
+  exit 1
+fi
+if [ -L "$TARGET" ] || [ -L "$PIN" ] || [ -L "$UNIT" ] ||
+   [ ! -f "$TARGET" ] || [ ! -f "$PIN" ] || [ ! -f "$UNIT" ]; then
+  echo "ADMISSION_CN_INTEGRITY_REFUSE unsafe_target_or_pin_or_unit" >&2
+  exit 1
+fi
+
+expected=$(awk 'NF {print $1; exit}' "$PIN")
+if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "ADMISSION_CN_INTEGRITY_REFUSE invalid_pin" >&2
+  exit 1
+fi
+
+actual=$(sha256sum "$TARGET" | awk '{print $1}')
+if [ "$actual" != "$expected" ]; then
+  echo "ADMISSION_CN_INTEGRITY_REFUSE hash_mismatch" >&2
+  exit 1
+fi
+
+echo "ADMISSION_CN_INTEGRITY_OK"
+INTCHK
+chmod 755 /usr/local/libexec/cpa-admission-cn-integrity-check
+cat > /etc/systemd/system/cpa-admission-cn.service.d/10-integrity.conf <<'INTCONF'
+[Service]
+ExecStartPre=/usr/local/libexec/cpa-admission-cn-integrity-check
+INTCONF
+chmod 644 /etc/systemd/system/cpa-admission-cn.service.d/10-integrity.conf
+systemctl daemon-reload
+echo "ADMISSION_CN_INTEGRITY_GATE_INSTALLED"
 
 # Restart CPA container & admission to pick up hardened config
 docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never
