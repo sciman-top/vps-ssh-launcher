@@ -75,6 +75,7 @@ Usage (from the repo root; targets the default ``target.json`` profile)::
     python scripts/cpa_status.py                 # text view
     python scripts/cpa_status.py --json          # machine view
     python scripts/cpa_status.py --profile bwg   # explicit profile
+    python scripts/cpa_status.py --profile aliyun  # Aliyun CN host layout
     python scripts/cpa_status.py --serve         # local status page on
                                                  # http://127.0.0.1:8642/
                                                  # (browser, auto-refresh;
@@ -107,10 +108,27 @@ from urllib.parse import urlsplit
 
 CORE_PORT = 8317
 ADMISSION_PORT = 8318
-CONFIG_PATH = "/opt/cliproxyapi/config.yaml"
 ADMISSION_CONFIG_ENV = "VPS_SSH_LAUNCHER_ADMISSION_CONFIG"
-ADMISSION_CONFIG_PATH = "/opt/cliproxyapi/cpa-admission.json"
-RISK_STATE_DIR = "/var/lib/cpa-admission"
+# Host layouts. BWG is the default; the Aliyun CN host runs the same stack
+# under a different prefix and is the only host with live multi-account
+# OAuth pools. ``--layout`` selects one locally and the remote command repeats
+# the flag, so the self-transported copy reads the same paths.
+HOST_LAYOUTS = {
+    "bwg": {
+        "config_path": "/opt/cliproxyapi/config.yaml",
+        "admission_config_path": "/opt/cliproxyapi/cpa-admission.json",
+        "risk_state_dir": "/var/lib/cpa-admission",
+    },
+    "aliyun": {
+        "config_path": "/opt/cliproxyapi-cn/config.yaml",
+        "admission_config_path": "/opt/cliproxyapi-cn/cpa-admission.json",
+        "risk_state_dir": "/var/lib/cpa-admission-cn",
+    },
+}
+DEFAULT_LAYOUT = "bwg"
+# The ``aliyun`` target.json profile maps onto the Aliyun layout unless the
+# operator passes --layout; any other profile keeps the BWG default.
+_PROFILE_LAYOUTS = {"aliyun": "aliyun"}
 # Operator-provisioned plaintext management key. The config stores only a
 # bcrypt hash (one-way), so this file is the only machine-readable source;
 # it never leaves the host and must be chmod 600.
@@ -119,10 +137,13 @@ MANAGEMENT_KEY_FILE = "/root/.cpa-management-key"
 # the lane mapping is by filename prefix (antigravity-risk.json ->
 # antigravity-oauth lane). Keep the INTL WorkBuddy prefix before the broader
 # CN prefix because ``workbuddy-intl-oauth`` must read its own state bucket.
+# ``traework-risk.json`` exists on Aliyun only; a missing file is the normal
+# "never cooled" state on the other host.
 RISK_FILE_PREFIXES = (
     "antigravity",
     "claude",
     "chatgpt",
+    "traework",
     "workbuddy-intl",
     "workbuddy",
     "zcode-start-plan",
@@ -250,8 +271,10 @@ def _management_key_file() -> tuple[str | None, str | None]:
     return value, None
 
 
-def _manifest_path() -> pathlib.Path:
-    configured = os.environ.get(ADMISSION_CONFIG_ENV, ADMISSION_CONFIG_PATH)
+def _manifest_path(layout: str = DEFAULT_LAYOUT) -> pathlib.Path:
+    configured = os.environ.get(
+        ADMISSION_CONFIG_ENV, HOST_LAYOUTS[layout]["admission_config_path"]
+    )
     return pathlib.Path(configured).with_name("cpa_provider_routes.json")
 
 
@@ -264,11 +287,12 @@ def _read_json_file(path: pathlib.Path) -> tuple[Any | None, str | None]:
         return None, f"unreadable: {path}: {exc.__class__.__name__}"
 
 
-def collect_surfaces() -> dict[str, Any]:
+def collect_surfaces(layout: str = DEFAULT_LAYOUT) -> dict[str, Any]:
     """Gather every stateful surface; failures degrade to recorded errors."""
     errors: list[str] = []
+    paths = HOST_LAYOUTS[layout]
 
-    config, config_error = _load_yaml_config(CONFIG_PATH)
+    config, config_error = _load_yaml_config(paths["config_path"])
     if config_error:
         errors.append(f"config: {config_error}")
 
@@ -306,14 +330,14 @@ def collect_surfaces() -> dict[str, Any]:
             auth_note = f"auth-files unreachable: {exc.__class__.__name__}"
             errors.append(f"auth-files: {auth_note}")
 
-    manifest, manifest_error = _read_json_file(_manifest_path())
+    manifest, manifest_error = _read_json_file(_manifest_path(layout))
     if manifest_error:
         errors.append(f"manifest: {manifest_error}")
 
     risk: dict[str, Any] = {}
     for prefix in RISK_FILE_PREFIXES:
         payload, risk_error = _read_json_file(
-            pathlib.Path(RISK_STATE_DIR) / f"{prefix}-risk.json"
+            pathlib.Path(paths["risk_state_dir"]) / f"{prefix}-risk.json"
         )
         if risk_error:
             # A missing risk file is the normal "never cooled" state.
@@ -323,6 +347,7 @@ def collect_surfaces() -> dict[str, Any]:
         risk[prefix] = payload
 
     return {
+        "layout": layout,
         "healthz": healthz,
         "auth_files": auth_files,
         "auth_note": auth_note,
@@ -859,6 +884,7 @@ def synthesize(surfaces: dict[str, Any], now: float | None = None) -> dict[str, 
     return {
         "schema": 1,
         "generated_at": iso_utc(now),
+        "layout": surfaces.get("layout", DEFAULT_LAYOUT),
         "metrics_window_seconds": telemetry_window,
         "surfaces": {
             "healthz": isinstance(healthz, dict),
@@ -907,6 +933,7 @@ def render(document: dict[str, Any]) -> list[str]:
     lines: list[str] = ["== CPA model availability =="]
     lines.append(
         f"  generated_at={document.get('generated_at')} "
+        f"layout={document.get('layout', DEFAULT_LAYOUT)} "
         "(state view; OK = no block observed, not an active probe)"
     )
     window = document.get("metrics_window_seconds")
@@ -1013,9 +1040,11 @@ _VERDICT_CSS = {
 }
 
 
-def collect_document(profile: str | None) -> dict[str, Any]:
+def collect_document(
+    profile: str | None, layout: str = DEFAULT_LAYOUT
+) -> dict[str, Any]:
     """One end-to-end collection over SSH; raises ValueError on failure."""
-    returncode, stdout, stderr = run_remote(profile)
+    returncode, stdout, stderr = run_remote(profile, layout)
     if returncode != 0:
         detail = (stdout or stderr or "")[-200:]
         raise ValueError(f"remote execution failed (exit {returncode}): {detail}")
@@ -1328,16 +1357,18 @@ def _remote_payload() -> str:
     return payload
 
 
-def _remote_command() -> str:
+def _remote_command(layout: str = DEFAULT_LAYOUT) -> str:
     command: str = _transport().remote_temp_python_command(
         payload=_remote_payload(),
         temp_prefix=REMOTE_TEMP_PREFIX,
-        action='python3 "$tmp" --remote --json',
+        action=f'python3 "$tmp" --remote --json --layout {layout}',
     )
     return command
 
 
-def run_remote(profile: str | None) -> tuple[int, str, str]:
+def run_remote(
+    profile: str | None, layout: str = DEFAULT_LAYOUT
+) -> tuple[int, str, str]:
     """Run the self-transport collection; returns (exit, stdout, stderr).
 
     The streams stay separated: ssh warnings (banner, "Permanently added")
@@ -1346,7 +1377,7 @@ def run_remote(profile: str | None) -> tuple[int, str, str]:
     _parse_document slices out of stdout.
     """
     try:
-        command = _remote_command()
+        command = _remote_command(layout)
     except ValueError as exc:
         return 2, "", f"cpa_status: {exc}"
     argv = _transport().launcher_argv(
@@ -1385,11 +1416,25 @@ def _make_streams_lossy_safe() -> None:
     make_streams_lossy_safe()
 
 
+def _resolve_layout(layout: str | None, profile: str | None) -> str:
+    """An explicit --layout wins; otherwise the profile name decides."""
+    if layout:
+        return layout
+    return _PROFILE_LAYOUTS.get((profile or "").strip().lower(), DEFAULT_LAYOUT)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Read-only CPA per-model availability and channel health view."
     )
     parser.add_argument("--profile", default=None, help="target.json profile")
+    parser.add_argument(
+        "--layout",
+        choices=sorted(HOST_LAYOUTS),
+        default=None,
+        help="host path layout to read (default: aliyun for --profile aliyun, "
+        "otherwise bwg)",
+    )
     parser.add_argument("--json", action="store_true", help="emit the JSON document")
     parser.add_argument(
         "--serve",
@@ -1414,9 +1459,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=argparse.SUPPRESS,  # internal: executed on the host via ssh_tool
     )
     args = parser.parse_args(argv)
+    layout = _resolve_layout(args.layout, args.profile)
 
     if args.remote:
-        document = synthesize(collect_surfaces())
+        document = synthesize(collect_surfaces(layout))
         print(json.dumps(document, ensure_ascii=False, indent=1))
         return 0
 
@@ -1429,9 +1475,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     _make_streams_lossy_safe()
 
     if args.serve:
-        return serve(args.profile, args.port)
+        if layout == DEFAULT_LAYOUT:
+            return serve(args.profile, args.port)
+        return serve(
+            args.profile,
+            args.port,
+            loader=lambda: collect_document(args.profile, layout),
+        )
 
-    returncode, stdout, stderr = run_remote(args.profile)
+    returncode, stdout, stderr = run_remote(args.profile, layout)
     if returncode != 0:
         print(
             f"cpa_status: remote execution failed (exit {returncode})", file=sys.stderr

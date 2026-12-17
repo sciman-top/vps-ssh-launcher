@@ -1,5 +1,106 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-18 复核：按"各车道都可能多账号"前提重查
+
+本节与下节"23:32 续审"是同日并行的两次取证，结论一致；这里只写它没有覆盖的部分：
+各车道从 1 个账号扩到 N 个时的源码事实、7 天观察、新增外部证据、上游在途与状态视图。
+此前三轮复核都以"ChatGPT 单账号、Antigravity 归零"为前提。取证时间 2026-12-17
+15:30–16:10Z，双机只读，未部署、未发生成探针。上游 refs 已刷新：tag 仍为 `v8.1.29`
+（`origin/main=b2b8f863` 仅多 1 个无关的 Grok 图片修复），`origin/dev` 领先 13 个提交。
+
+### 各车道从 1 个账号扩到 N 个时的源码事实（v8.1.29，带出处）
+
+| 车道 | 上游/现役件已经按账号隔离的 | 仍然共享、网关无法消除的 | 加号前的动作 |
+|---|---|---|---|
+| Codex（ChatGPT OAuth） | 会话亲和 6h、`max-retry-credentials=1`、`rebind-on=quota`、`model-level-cooling` | `prompt_cache_key`、`Session-Id`、`Thread-Id`、`X-Codex-Turn-State`、`X-Codex-Window-Id` 全部来自客户端，**不按凭据分域**；换号后同一套会话标识出现在另一个 `Chatgpt-Account-Id` 下 | 维持单请求单凭据；接受"配额换号=该会话缓存全冷"；不为提高可用性放宽 `max-retry-credentials` |
+| Antigravity / Gemini OAuth | `request.sessionId` 按凭据重算；签名缓存作用域=凭据 ID + grant + project_id；TCP 连接池按凭据隔离；`userAgent` 为常量 | 出口 IP、条款本身；上游 issue 有登录后约 20 分钟被封的个案 | 先按事故 runbook 解锁；**1 个活跃、其余凭据 `disabled` 冷备**（现役 `round-robin` 会把新会话摊到每个号上）；每凭据日帽 150、`tos-pause-window: 2h` 不动 |
+| WorkBuddy CN（插件 `1.2.0-hardened.2`） | `retry_on_4xx=0`；每账号独立的虚拟设备/会话标识（按 UID 的 SHA-256，跨重启稳定）；6h 滑动粘性；客户端会话号只用于本地粘性 | 出口 IP、条款 §8.2(6) | 加号后先跑 Aliyun `-Observe` 看 `catalog_contract undeclared`；一个会话只由 Aliyun 一方持有 |
+| Trae CN（插件 `1.0.6-hardened.1`） | `retry_on_4xx=0`（`-Observe` 强制）；登录时每账号生成独立 `machineID`；6h 滑动粘性 | 出口 IP、条款 5.2/5.3（自动化接入、超速率限制） | 同上；保持独立 `-trae` 别名 |
+| zhipu GLM / OpenCode Go | 按套餐并发；`developer→system` 归一 | 条款明文限定官方支持的工具；多个 key 不等于多份额度 | OpenCode Go 槽位 11-20 已退役入墓碑，重开属目录变更事务，需用户裁决 |
+
+源码出处（只读参考工作树 `D:\CODE\external\vps-ssh-launcher-references\repos\CLIProxyAPI`）：
+
+- Codex：`internal/runtime/executor/codex_executor_request.go:183-218` `codexPromptCacheID`
+  依次取客户端 `prompt_cache_key`、会话派生 UUID、chat 请求按客户端 API key 派生的 UUID，
+  没有任何分支含凭据 ID；`:586-599` 用 `misc.EnsureHeader` 原样转发
+  `X-Codex-Turn-State` / `X-Client-Request-Id` / `X-Codex-Window-Id` / `Thread-Id` / `Session-Id`，
+  cloak 关闭时 UA 取客户端值。`sdk/cliproxy/auth/selector.go:1387-1394`：`any`（上游默认）
+  在任何凭据归因失败时换号，`quota` 跨瞬态失败保绑定，`never` 全部保绑定。
+- Antigravity：`antigravity_executor_request.go:2046-2056`
+  `scopeIncomingAntigravitySessionID(authID, …)`；`:1909-1936` `antigravitySignatureCacheScope`；
+  `antigravity_executor.go:124,457-466` 按 `auth.ID` 分池；`:1955` `userAgent` 写死 `antigravity`。
+- 插件（`HG03-work\cpa-review-20261214\`）：WorkBuddy `main.go:705-726`
+  `deriveAccountStableID` / `injectAccountDeviceHeaders`、`session_auth.go:126-146` 会话键来源、
+  `retry_config.go:28` `retryOn4xxDefault = 10`；Trae `login.go:176` `machineID := randomHex(32)`、
+  同名 `retry_config.go:28` 默认 10。仓内强制点：`scripts/cpa_aliyun_guardrails.ps1` 的
+  `workbuddy-provider` 与 `traework-provider` 两段（`retry_on_4xx != 0` 记 DRIFT）。
+- openai-compatibility：`openai_compat_executor.go:42-47` 客户端 UA 优先、缺省补
+  `cli-proxy-openai-compat`；`:1211-1235` `support-prompt-cache-key` 只在显式开启时注入
+  派生键（本栈维持 `false`，既定裁决）。
+
+Codex 这一行的含义：多凭据下，"配额耗尽自动换号"会把同一客户端的会话标识带到另一个账号
+下，这正是条款"规避限制"的字面形状。它是上游行为，fork 目前没有叠层处理；在出现实际执法
+证据之前不预做（R5），但加第 2 个 Codex 账号前应当知道这一点。
+
+### 7 天现网观察（自然流量，样本薄）
+
+- **BWG 15:32–15:40Z 的 52 次 503 全部是网关本地快速失败**（`upstream_header_ms` 30–42ms，
+  `gpt-6.2-astra` 中继车道）：上游一次拒绝后冷却在挡客户端的固定 4 秒重试，对中继零放大。
+  属冷却正常工作；需要改的是客户端对 `Retry-After` 的遵从，不是网关。
+- **缓存**：`glm-5.3-flash-wb` 0.98、`gpt-6.2-astra` 0.80（同模型 0.86）、`gpt-6-astra` 长提示
+  0.49（18 发，低于 0.50 审查线，沿用"gpt-6.2-astra 渠道缓存 miss=渠道自身上限"的既有定性，
+  样本不足以归因）、zhipu 0.27（多为小请求）、Trae 不上报缓存字段（不可观测）。多账号本身
+  不改变这些比例：每账号各有一份缓存，会话亲和是唯一杠杆；`rebind-on=quota` 换号后的第一发
+  必然全量 prefill，这是多账号固有代价，不能靠改写前缀追回。
+- **fail-closed 生效**：Aliyun 本地拒绝 `trae-solo-undefined`×5、`minimax-m4-highspeed`、
+  `doubao-seed-2.2-turbo` 等 undeclared 名字，零上游接触。`trae-solo-undefined` 是某个客户端
+  的模型名拼接缺陷，值得在客户端侧修掉。
+- **身份句覆盖是枚举式的**：`scripts/remote/cpa-admission.py` `AGENT_IDENTITY_SENTENCES` 只列
+  已见过的客户端（Claude Code/Agent SDK、DeepSeek Harness、ZCode、CodeBuddy/WorkBuddy、
+  OpenCode、Codex CLI 非 GPT 模板）。新客户端接入时先经 admission 发一次受控请求、看
+  `identity_text_stats`；不在覆盖内的 agent（记忆里登记过 omp / pi / Hermes）身份句会原样
+  到达上游，需补规则并随 admission 的 reviewed deploy 上线。
+
+### 新增外部证据（下节未覆盖的部分）
+
+- [openai/codex #41664](https://github.com/openai/codex/issues/41664)（2026-08-30 起 open，
+  无官方回复）追问多账号代理是否合规——官方未澄清。社区有 sub2api 侧 3 个账号被封的报告
+  （小样本）。OpenAI 缓存文档：`prompt_cache_key` "influence routing; they do not pin requests"
+  （约 15 req/min/key）；"Caches are not shared across organizations"；破前缀字段另含
+  `text.verbosity`、`context_management`。
+- [CLIProxyAPI #8942](https://github.com/router-for-me/CLIProxyAPI/issues/8942)：用户报告
+  Antigravity OAuth 测试约 20 分钟后账号因违反条款被停用（n=1）。Gemini CLI 免费 OAuth 层
+  1000 请求/用户/日；隐式缓存最小 4096 token，前缀"最晚 24 小时过期、多数更早"，无保留保证。
+- 智谱 [Coding Plan FAQ](https://docs.bigmodel.cn/cn/coding-plan/faq)："仅限在官方支持的指定
+  工具与产品环境中使用"，自建应用请用标准 API；并发按套餐等级，低峰动态提升。OpenCode Go
+  [文档](https://opencode.ai/docs/console/go)：不强制官方客户端，但要求自有 UA 与稳定的
+  `x-opencode-session`，流量受滥用监控，workspace key 共享订阅人额度。
+- 社区（linux.do，样本小）：一条 IP 挂十几个号有成规模封号报告；"一号一固定出口 + 会话粘性"
+  被多人印证有效。国内三家没有成规模的第三方网关封号样本。
+
+### 上游在途（dev 未入 tag，下次换芯的吸收清单）
+
+- `6cbfa06e` 把 Cloudflare 403/1010 归类为请求级故障（#9138 的上游官方修复；本栈已用
+  admission 的库类 UA 剥离自保）。
+- `97b97f22` 插件原生会话绑定在重启后恢复（#9130）：入 tag 后容器重建不再必然让活跃的
+  WorkBuddy / Trae 会话换号冷一轮。
+- `5032d8e7` 插件二进制原生 ABI v2：下次换芯前核对现役 WB/Trae 插件与 host 的 schema 兼容。
+- `4942b80d`（调度扫描推迟到 token 临近过期）、`c59cd6c1`（405 视为请求级故障）、
+  `b2e05a91`（客户端冷却状态码可配）不改变多凭据语义。在途 PR #9132 / #9133 / #9137
+  （错峰恢复、优先最早配额重置的账号）是多凭据调度的上游化方向，合并前不作为依赖。
+
+### 加号前核对清单（在 12-14 清单之上的增量）
+
+1. 每加一个账号，先在**归属主机**跑只读检查：Aliyun `-Observe`（`catalog_contract undeclared`、
+   `credential_placement`）、BWG 严格 doctor；有新名字报用户裁决。
+2. 一个凭据只由一台主机负责刷新；不在本机登录托管号，不在两台在线 CPA 间复制同一凭据。
+3. Antigravity 保持"1 活跃 + 其余 `disabled`"；解锁、申诉、释放锁都走事故 runbook。
+4. 新客户端先过身份句覆盖核对；OpenCode Go 重开走目录变更清单。
+5. Aliyun 的逐模型状态：`scripts/cpa_status.py --profile aliyun`（本次新增主机布局支持，
+   `--profile aliyun` 自动选 CN 布局，输出头标 `layout=`）。配置、admission `/healthz`、
+   路由清单、风险状态四个数据面已可读；channels 视图还需在该主机把管理密钥明文写到
+   `/root/.cpa-management-key`（chmod 600），配置里只有 bcrypt 哈希。
+
 ## 2026-12-17 23:32 北京时间续审
 
 本节优先说明本次新增发现。双机只读 Observe、24h journal 审计及公开文档读取已经完成，

@@ -1000,6 +1000,74 @@ class ServePageTests(unittest.TestCase):
         self.assertIn("collection failed: ssh died", document["surfaces"]["errors"][0])
 
 
+class HostLayoutTests(unittest.TestCase):
+    """The Aliyun CN host runs the same stack under a different prefix."""
+
+    def test_profile_aliyun_selects_the_cn_layout_unless_overridden(self) -> None:
+        self.assertEqual(cpa_status._resolve_layout(None, "aliyun"), "aliyun")
+        self.assertEqual(cpa_status._resolve_layout(None, " Aliyun "), "aliyun")
+        self.assertEqual(cpa_status._resolve_layout(None, "bwg"), "bwg")
+        self.assertEqual(cpa_status._resolve_layout(None, None), "bwg")
+        self.assertEqual(cpa_status._resolve_layout("bwg", "aliyun"), "bwg")
+
+    def test_remote_command_carries_the_layout_flag(self) -> None:
+        self.assertIn(
+            "--remote --json --layout aliyun",
+            cpa_status._remote_command("aliyun"),
+        )
+        self.assertIn("--remote --json --layout bwg", cpa_status._remote_command())
+
+    def test_collect_surfaces_reads_only_the_selected_layout_paths(self) -> None:
+        seen: list[str] = []
+
+        def load(path: str) -> tuple[dict[str, Any], None]:
+            seen.append(str(path))
+            return {}, None
+
+        def read(path: Path) -> tuple[None, str]:
+            seen.append(str(path))
+            return None, f"missing: {path}"
+
+        with (
+            mock.patch.object(cpa_status, "_load_yaml_config", side_effect=load),
+            mock.patch.object(cpa_status, "_read_json_file", side_effect=read),
+            mock.patch.object(cpa_status, "_loopback_get_json", return_value={}),
+            mock.patch.object(
+                cpa_status, "_management_key_file", return_value=(None, None)
+            ),
+        ):
+            surfaces = cpa_status.collect_surfaces("aliyun")
+
+        cn = cpa_status.HOST_LAYOUTS["aliyun"]
+        self.assertEqual(surfaces["layout"], "aliyun")
+        self.assertIn(cn["config_path"], seen)
+        self.assertIn(
+            str(
+                Path(cn["admission_config_path"]).with_name("cpa_provider_routes.json")
+            ),
+            seen,
+        )
+        # Trae's risk file exists on the CN host only.
+        self.assertIn(str(Path(cn["risk_state_dir"]) / "traework-risk.json"), seen)
+        bwg = cpa_status.HOST_LAYOUTS["bwg"]
+        self.assertNotIn(bwg["config_path"], seen)
+        self.assertNotIn(str(Path(bwg["risk_state_dir"]) / "workbuddy-risk.json"), seen)
+
+    def test_lane_prefix_covers_traework_without_shadowing_workbuddy(self) -> None:
+        self.assertEqual(cpa_status._lane_prefix_for("traework-oauth"), "traework")
+        self.assertEqual(cpa_status._lane_prefix_for("workbuddy-oauth"), "workbuddy")
+        self.assertEqual(
+            cpa_status._lane_prefix_for("workbuddy-intl-oauth"), "workbuddy-intl"
+        )
+
+    def test_document_and_render_name_the_layout(self) -> None:
+        doc = surfaces(layout="aliyun")
+        document = cpa_status.synthesize(doc, now=1000.0)
+        self.assertEqual(document["layout"], "aliyun")
+        self.assertIn("layout=aliyun", cpa_status.render(document)[1])
+        self.assertEqual(cpa_status.synthesize(surfaces(), now=1000.0)["layout"], "bwg")
+
+
 class TransportTests(unittest.TestCase):
     def test_remote_command_streams_payload_without_persistence(self) -> None:
         command = cpa_status._remote_command()
