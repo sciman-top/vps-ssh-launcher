@@ -749,7 +749,7 @@ def test_developer_context_preserves_state_reversion(
             json.dumps({"input": [*items, message("Default")]}).encode(),
             lane_name,
         )
-        assert json.loads(second)["input"] == result
+        assert json.loads(second)["input"] == [*items, message("Default")]
 
 
 def test_gemini_resource_exhausted_cools_the_lane() -> None:
@@ -5094,31 +5094,10 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
         "<tools>deferred-tools</tools>",
     ]
 
-    # On chatgpt-oauth, monotonic forward content deduplication strips exact
-    # duplicate blocks (7 duplicates) while preserving earlier distinct blocks
-    # (like t1 before t2) in place so historical prefix positions never shift.
+    # Native and relay routes retain every instruction and its original position.
     cleaned_lane, stats_lane = normalize("/v1/responses", raw, "chatgpt-oauth")
-    assert stats_lane == {
-        "promoted_bundles": 1,
-        "stripped_skills_parts": 2,
-        "deduped_parts": 7,
-    }
-    inp_lane = json.loads(cleaned_lane)["input"]
-    mid_devs_lane = [item for item in inp_lane[2:] if item.get("role") == "developer"]
-    assert len(mid_devs_lane) == 3
-    assert (
-        mid_devs_lane[0]["content"][0]["text"]
-        == "<codex_apps_client_time_context>t1</codex_apps_client_time_context>"
-    )
-    assert (
-        mid_devs_lane[1]["content"][0]["text"]
-        == "<codex_apps_client_time_context>t2</codex_apps_client_time_context>"
-    )
-    assert [p["text"] for p in mid_devs_lane[2]["content"]] == [
-        "<multi_agent_role>role-1</multi_agent_role>",
-        "<multi_agent_mode>mode-1</multi_agent_mode>",
-        "<tools>deferred-tools</tools>",
-    ]
+    assert cleaned_lane == raw and stats_lane == {}
+    inp_lane = json.loads(raw)["input"]
     # Appending a new turn with updated time context t3 on chatgpt-oauth must leave
     # every prior item in inp_lane byte-identical (100% prefix cache preservation).
     raw_turn_next_obj = json.loads(raw)
@@ -5157,6 +5136,45 @@ def test_normalize_antigravity_developer_context_promotes_bundle_and_trims_dupli
         "/v1/chat/completions", raw, "antigravity-oauth"
     )
     assert unchanged_path == raw and stats_path == {}
+
+
+@pytest.mark.parametrize(
+    "lane_name",
+    [None, "chatgpt-oauth", "workbuddy-oauth", "traework-oauth", "zhipu-coding-plan"],
+)
+@pytest.mark.parametrize("array_content", [False, True])
+def test_developer_notice_compatibility_preserves_other_lanes(
+    lane_name: str | None, array_content: bool
+) -> None:
+    def developer(text: str) -> dict[str, Any]:
+        return {
+            "role": "developer",
+            "content": [{"type": "input_text", "text": text}]
+            if array_content
+            else text,
+        }
+
+    raw = json.dumps(
+        {
+            "input": [
+                developer("<skills_instructions>old skill</skills_instructions>"),
+                {"role": "user", "content": "load the updated skill"},
+                developer("<model_switch>new constraints</model_switch>"),
+                developer("<skills_instructions>updated skill</skills_instructions>"),
+                developer("<collaboration_mode>Plan</collaboration_mode>"),
+                developer("<collaboration_mode>Plan</collaboration_mode>"),
+                developer("<app-context>displaced context</app-context>"),
+            ]
+        },
+        indent=2,
+    ).encode()
+    for name in (
+        "strip_antigravity_model_switch_items",
+        "normalize_antigravity_developer_context",
+    ):
+        forwarded, stats = MODULE[name]("/v1/responses", raw, lane_name)
+        assert forwarded == raw
+        assert stats == {}
 
 
 def test_normalize_antigravity_developer_context_keeps_changed_mode_and_spares_normal_sessions() -> (
@@ -5492,9 +5510,9 @@ def test_strip_antigravity_model_switch_items_removes_mid_session_notices() -> N
         == "<collaboration_mode>Default</collaboration_mode>"
     )
 
-    # Other /responses lanes also strip redundant <model_switch> notices to preserve prefix cache.
+    # Other /responses lanes retain model-specific developer instructions.
     cleaned_lane, removed_lane = strip("/v1/responses", raw, "chatgpt-oauth")
-    assert cleaned_lane == cleaned and removed_lane == removed
+    assert cleaned_lane == raw and removed_lane == {}
     # Non-responses path must stay byte-identical.
     unchanged_path, removed_path = strip(
         "/v1/chat/completions", raw, "antigravity-oauth"
@@ -6946,8 +6964,10 @@ def test_normalize_antigravity_image_detail_preserves_images_and_tool_results() 
     assert unchanged_path == raw and unchanged_path_count == 0
 
 
+@pytest.mark.parametrize("model", ["gemini-4-argon-high", "gpt-6-luna"])
 def test_proxy_strips_antigravity_model_switch_and_updates_content_length(
     caplog: pytest.LogCaptureFixture,
+    model: str,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -6977,7 +6997,7 @@ def test_proxy_strips_antigravity_model_switch_and_updates_content_length(
     caplog.set_level(logging.INFO)
     req_body = json.dumps(
         {
-            "model": "gemini-4-argon-high",
+            "model": model,
             "stream": False,
             "input": [
                 {
@@ -7026,6 +7046,10 @@ def test_proxy_strips_antigravity_model_switch_and_updates_content_length(
         assert response.status == 200
         response.read()
         assert captured["content_length"] == len(captured["body"])
+        if model == "gpt-6-luna":
+            assert captured["body"] == req_body
+            assert "kind=antigravity_developer_notice" not in caplog.text
+            return
         assert captured["content_length"] < len(req_body)
         forwarded = json.loads(captured["body"])
         assert len(forwarded["input"]) == 3

@@ -3640,7 +3640,7 @@ def collapse_antigravity_retry_user_turns(
 def strip_antigravity_model_switch_items(
     path: str, body: bytes, lane_name: str | None
 ) -> tuple[bytes, dict[str, int]]:
-    """Strip Codex developer notice items on /responses routes.
+    """Strip Codex developer notice items on Antigravity /responses routes.
 
     When Codex Desktop switches models mid-session, it injects a ~20 KiB
     ``role="developer"`` message wrapped in ``<model_switch>...</model_switch>``
@@ -3660,7 +3660,8 @@ def strip_antigravity_model_switch_items(
     ``<collaboration_mode>`` notices never start with a stripped tag, and
     user-quoted or non-``developer`` text never matches.
     """
-    _ = lane_name
+    if lane_name != "antigravity-oauth":
+        return body, {}
     if not urlsplit(path).path.rstrip("/").endswith("/responses"):
         return body, {}
     payload = parsed_json_body(body)
@@ -3739,7 +3740,7 @@ def normalize_antigravity_developer_context(
     multi-part ``developer`` items combining ``<skills_instructions>`` with
     ``<collaboration_mode>`` / ``<plugins_instructions>``, plus repeated
     ``<collaboration_mode>`` and ``<codex_apps_client_time_context>`` notices.
-    On ``/responses`` requests across all lanes, this helper:
+    On Antigravity ``/responses`` requests, this helper:
       1. Promotes displaced ``<app-context>`` developer bundles into the
          leading developer prefix (zero information loss, routed to
          ``systemInstruction``).
@@ -3747,10 +3748,11 @@ def normalize_antigravity_developer_context(
          multi-part developer items.
       3. Deduplicates mid-conversation ``<collaboration_mode>``,
          ``<plugins_instructions>``, and ``<codex_apps_client_time_context>``
-         parts, dropping copies identical to the leading prefix and keeping
-         only the latest changed copy when state actually changed.
+         parts, dropping copies identical to the current value while keeping
+         every changed value in its original position.
     """
-    _ = lane_name
+    if lane_name != "antigravity-oauth":
+        return body, {}
     if not urlsplit(path).path.rstrip("/").endswith("/responses"):
         return body, {}
     payload = parsed_json_body(body)
@@ -3807,7 +3809,7 @@ def normalize_antigravity_developer_context(
     deduped_parts = 0
     kept_tail: list[Any] = []
 
-    # Monotonic forward content deduplication across all lanes: strip blocks
+    # Monotonic forward content deduplication within the Antigravity lane: strip blocks
     # equal to the latest effective value for that tag while preserving every
     # state transition in place (including A -> B -> A and time-context ticks)
     # so historical prefix positions never shift and KV/prompt caches stay intact.

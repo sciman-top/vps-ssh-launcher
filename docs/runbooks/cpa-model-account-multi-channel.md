@@ -1,5 +1,93 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-17 23:32 北京时间续审
+
+本节优先说明本次新增发现。双机只读 Observe、24h journal 审计及公开文档读取已经完成，
+本次未发送模型生成探针。Aliyun `ALIYUN_CPA_OBSERVE=OK`，5 个投影哈希 MATCH，
+8 模型目录一致，WorkBuddy CN 4 个账号，Trae CN 2 个账号；BWG 二进制与 17 项投影一致，
+Antigravity 仍为 `account_restricted` 持久锁。BWG 当前 Codex 与 Antigravity 凭据数均为 0，
+历史台账有一条 `invalidated_oauth_token`，不能据此判定当前账号封禁。
+
+### 本次代码修复与验收边界
+
+两个 Antigravity 兼容 helper 原先忽略 lane，对全部 `/responses` 删除完整的
+`<model_switch>` / `<skills_instructions>` developer 内容，或搬移与去重 developer 上下文。
+即使 skills 已更新也会删除，足以构成可复现的指令丢失。现限定
+`strip_antigravity_model_switch_items` 与 `normalize_antigravity_developer_context`
+仅在 `antigravity-oauth` 生效，其他车道逐字节保留输入，独立 payload 审计器同步使用相同逻辑。
+覆盖 string/array content、更新后的技能、会话状态回切及真实 HTTP 入口。
+本次 Full 门禁通过，`2198 passed, 32 skipped, 987 subtests passed`；
+定向验证 `498 passed, 3 skipped`，`DOCS_CHECK=PASS` 与 `git diff --check` 通过。
+Windows 跳过 POSIX 锁、权限与真实 SSH integration，替代证明为本地 HTTP 转发回归及只读现场观察。
+该选择优先保证指令保真，生产切换后首批请求的前缀可能变化并冷启动缓存。
+Antigravity 原有兼容变换仍需在重开车道前单独审查语义影响。
+
+此修复在本轮完成仓库验证，尚未投影至 VPS。CPA 服务或高危配置切换依项目 B 节须人工确认。
+回滚使用本切片 Git diff 恢复源码、测试和完整性 pin，远端回滚需另按部署前备份执行。
+历史 2026-11-23 高缓存命中率只支持当时样本的性能观察，不能证明被删除的技能内容语义等价。
+
+### 重试、限额与账号归属
+
+- `request-retry=0` 与插件 `retry_on_4xx=0` 已可见，但 Codex 另有显式启用的
+  `upstream.codex.overload-retry`，历史 2026-12-07 授权为首次生成事件前命中指定
+  `server_is_overloaded` 时，同凭据等待 4s 重发一次。本轮未修改此例外。
+  在恢复 Codex OAuth 前须复核此开关与供应商 Retry-After，不能把全链路描述为零重试。
+- WorkBuddy、Trae 各为 lane 并发 1、10 RPM、最小间隔 4 秒；GLM 为 3 并发、30 RPM。
+  这些值没有供应商免封保证。Admission 尚无 TPM 或日月支出准入预算，供应商控制台的组织、
+  套餐与支出限制仍须生效，多 key 共用额度按同一预算管理。
+- OAuth 同号只由一个实例刷新。CN 凭据归 Aliyun，BWG 仅委派 CN 请求。
+  WorkBuddy 内置刷新/rotation 已关闭，由外置任务负责；Trae 的 `token_keepalive=true`
+  目前只观察，插件后台刷新所有权须按生产版本核对，不能照搬 WorkBuddy 的结论。
+- 新凭据可能扩展插件动态模型目录，先 Observe 核对 ownership、undeclared、excluded models
+  与 lane 覆盖。Aliyun 的异地 provider 凭据只有事后 Observe 检查，仍无运行时放置门。
+
+### 缓存与质量
+
+保持稳定且必要的 developer/system、工具定义和顺序，会话锚点稳定，动态任务数据靠后。
+技能更新必须传入；不以缓存收益为由删除指令。身份归一属于协议/提示词兼容行为，
+没有证据证明删除产品词可以降低封号概率。普通 user、工具输出、代码和引用内容须保真。
+日志只记录计数、token 和脱敏身份，不把完整提示词或凭据写入常驻审计。
+
+当前 24h 样本极少。Aliyun WorkBuddy 3 次、Trae 3 次完成，Trae 无 cached usage，
+WorkBuddy 3 次上报 cached=0，但其中含历史受控短请求，不能推断缓存损坏。
+BWG 14 次 `gpt-6.2-astra` 完成、`gpt-6-astra` 两次分别 429/502，
+这些是中继路径，不能外推为 OpenAI OAuth 可用性。
+审计器 `natural_requests` 仅排除显式探针标记，未标记的受控探针仍会进入统计。
+
+BWG 一条 served `deepseek-v4.1-flash` / requested `deepseek-v4.1-flash-trae`
+告警与声明的 Trae 别名对应，单靠名称不支持降智判断。质量验收需要固定任务、
+明确模型/渠道/版本、reasoning 参数、工具成功率及答案正确性，对比上下文压缩前后约束保持。
+现有样本不足以证明长期稳定、缓存改进幅度或多账号质量等价。
+
+### 公开资料与未来接入
+
+本次 GitHub API 核对最新 release 为 `v8.1.29`，main 为 `b2b8f863`，与本地外置
+CLIProxyAPI 参考 checkout 一致，因此无需更新。参考源码不代表生产 fork 的补丁已经包含在上游。
+社区 issue 是复现线索，须和本机调用链核对。
+
+- Antigravity 官方条款明确限制 OAuth 凭据用于官方运行时之外的软件和 raw model proxy。
+  新流程可使用其支持接口的未修改官方 harness，或核对独立 Gemini API 权益。
+  限速和提示词处理无法改变服务授权范围。[官方条款](https://antigravity.google/terms)
+- OpenAI 禁止共享账号凭据和规避限制。缓存最小长度、保留时间与费用依模型及接口，
+  缓存仍计 TPM，不能把正式 API 的缓存控制直接套用订阅 OAuth。
+  [条款](https://openai.com/policies/terms-of-use/) · [缓存](https://developers.openai.com/api/docs/guides/prompt-caching)
+- WorkBuddy / CodeBuddy 协议限制未经授权第三方软件登录使用，Trae API 的广义定义也不足以证明
+  当前插件获得授权。先核对具体产品与套餐支持路径。
+  [CodeBuddy 协议](https://www.codebuddy.cn/agreement) · [Trae 协议](https://www.trae.cn/terms-of-service)
+- GLM 官方说明为隐式缓存，建议用超过 8K token 的真实公共前缀观察，
+  `usage.prompt_tokens_details.cached_tokens` 提供命中量；文档的缓存差异计费明确排除
+  GLM Coding Plan 套餐，不据此推算当前订阅费用或人为填充提示词。
+  [上下文缓存](https://docs.bigmodel.cn/cn/guide/capabilities/cache)
+- OpenCode Go 当前 `opencode.ai` 位于项目 `retired_hosts`，恢复需明确模型、账号归属与
+  lane 预算后修改契约。官方要求可靠会话支持，列有客户端兼容性问题，新增适配需保留稳定
+  session 信息、核对 5h/周/月额度及 workspace key 共享范围。`Use balance` 可在额度后继续扣余额，
+  应按用户支出意图配置；隐私/地区/训练与保留设置按具体模型核对。
+  [Go 官方文档](https://opencode.ai/docs/go/)
+- 上游 #9138 报告库默认 UA 触发 WAF 后误冷却，本栈已有 UA 兼容处理，但错误归因仍需区分
+  WAF、quota 与账号限制；#9130 报告重启后会话绑定丢失，维护应避开活跃会话。
+  [#9138](https://github.com/router-for-me/CLIProxyAPI/issues/9138) · [#9130](https://github.com/router-for-me/CLIProxyAPI/issues/9130)
+
+
 ## 2026-12-17 复核：多账号前的已验证事实与剩余缺口
 
 本节只补充取证结果，不改变下文 2026-12-14 的结论与核对清单。取证时间为 2026-12-17 12:30Z，双机
