@@ -192,9 +192,9 @@ OpenAI 单账号，本段仅作参考。**
    路由清单、风险状态四个数据面已可读；channels 视图还差管理密钥明文：浏览器 DevTools →
    `fq.sciman.top:28317` → localStorage 复制 `cli-proxy-auth` →
    `HG03-work/decode-cpamc-key.py` 存入 `%LOCALAPPDATA%\Temp\cpamc-key.txt` → 跑
-   `HG03-work/cpa-multi-account-review-20261217-r2/push-cpa-management-key-aliyun.py`
-   （写 `/root/.cpa-management-key` 0600，只回显 mode+指纹）。两机 bcrypt 哈希串比较无意义
-   （盐不同）；若不同钥，status 页报 "core management API rejected the key"，删文件即回滚。
+   `HG03-work/cpa-multi-account-review-20261217-r2/push-cpa-management-key-aliyun.py`。
+   脚本先取 Aliyun 的 bcrypt 哈希做**离线校验**：MISMATCH 拒绝并退出（exit 3，零远端写入），
+   MATCH 才写 `/root/.cpa-management-key`（0600，只回显 mode+指纹）。
 6. Antigravity 令牌刷新已核（v8.1.29 `internal/auth/antigravity/oauth_grant.go`
    `ParseTerminalOAuthGrantError`）：泛型 `invalid_grant` 不当吊销处理，仅 Google 明说
    "token expired/revoked" 或 `invalid_client`/`unauthorized_client` 等才判终态——多账号下
