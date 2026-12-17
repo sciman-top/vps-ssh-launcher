@@ -1,6 +1,6 @@
 # 2026-12-18 双机 CPA 多渠道深度审查加固与串行部署留证
 
-**性质**：真实远端写入留证（redaction-first）。时间均为 UTC（北京时间 +8h）。严格按 `aliyun -> bwg` 串行部署，零并行写两台，未发送额外供应商生成探针。
+**性质**：真实远端写入与受控实战验收留证（redaction-first）。时间均为 UTC（北京时间 +8h）。严格按 `aliyun -> bwg` 串行部署，零并行写两台；受控实战仅发 2 发零重试最小探针。
 **授权**：用户指令（2026-12-18）明确授权按本轮深度审查推荐方案自动执行全部修复、优化与双机投影至收口。
 
 ## 代码与配置变更摘要（提交 `93266a7d`）
@@ -26,7 +26,7 @@
 | `repo_verified` | Full 并行门禁 `scripts/run_gates.ps1 -RunParallel` 一次全绿：`CATALOG_CHECK=PASS`、`build`、`bandit`、`ruff`、`ruff format`、`mypy`（181 files）、**`2204 passed, 32 skipped, 987 subtests passed`**（`exit=0`） |
 | `filesystem_projected` | Aliyun 5/5 投影 `MATCH`；BWG 代际换代 `ADMISSION_SWAP_OK` + 17/17 投影 `PROJECTION_HASH_VERIFIED`、`config-mount-bytes=MATCH` |
 | `host_loaded` | Aliyun `ALIYUN_CPA_OBSERVE=OK`（`admission_cn_integrity=OK`、`config_hardening=OK`、`models_count=8`、4/4 WorkBuddy `assumed_alive`）；BWG `runtime_binary_hash=MATCH`、`HEALTH_OK`、`READY_STATUS=200`、`admission-integrity=OK`、`admission-health=OK`、`POLICY_OK`、`semantic-policy=OK`（唯一既有 FAIL 为刻意保留的 `antigravity-oauth:account_restricted` 人工复核锁） |
-| `controlled-live` | 本次未发送供应商生成探针，不额外消耗额度；自然流量长期缓存与质量留待后续观察 |
+| `controlled-live` | 经用户确认执行 2 发零重试跨机单发实测（BWG `8318` → Aliyun CN）：`glm-5.3-flash-wb` HTTP `200` / `finish_reason=stop` / `body_match=true` / `2830ms`（`waited_ms=3`）；`deepseek-v4.1-flash-trae` HTTP `200` / `finish_reason=stop` / `body_match=true` / `1118ms`（`waited_ms=3`）— 均为 **`LIVE_ACCEPTED`**。自然流量长期缓存与质量留待后续观察 |
 
 ## 串行部署记录与回滚入口
 
