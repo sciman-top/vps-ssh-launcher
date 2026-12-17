@@ -1,7 +1,7 @@
 # 2026-12-17 CPA 多渠道深度审查修复与双机投影（aliyun + bwg）
 
 - **目标主机**：`aliyun`、`bwg`（双机均已运行 `cli-proxy-api-fork:v8.1.29-daily-cap-overload-retry-hold-bound`）
-- **证据层级**：`repo_verified -> filesystem_projected -> host_loaded`
+- **证据层级**：`repo_verified -> filesystem_projected -> host_loaded -> controlled_live`（双机 `nobody` 主机级模拟 + `aliyun` `zhipu-plan` 非 OAuth 单发受控验收）
 - **提交**：`a24b41ba`（代码、测试与完整性 pin）
 - **事务与备份目录**：
   - `aliyun` 投影备份：`/root/cpa-aliyun-guardrails-backup-20261217T151057.955015353Z`
@@ -31,6 +31,10 @@
   - 实切 → `ADMISSION_SWAP_OK pin=3881e4e2…`；
   - `cpa_bwg_guardrails.ps1 -Profile bwg -Apply` → 17 项 `PROJECTION_HASH_VERIFIED` 全匹配，`config-mount-bytes=MATCH`，`HEALTH_OK`，`READY_STATUS=200`，`GUARDRAILS_APPLIED`；
   - strict doctor：`admission-integrity=OK`，`POLICY_OK`，`semantic-policy=OK`，`MODEL_IDS_UNKNOWN=none`，所有语法检查 OK（唯一既有 FAIL 为刻意保留的 `antigravity-oauth:account_restricted` 持久锁）。
+- **主机级模拟与受控实战（2026-12-18 补验，零 OAuth 请求）**：
+  - `aliyun`：`/usr/local/libexec/cpa-admission-cn-integrity-check` → `ADMISSION_CN_INTEGRITY_OK`；以 `nobody` 加载线上 `/opt/cliproxyapi-cn/cpa-admission.py` 对 `hy4flash`、`mimo-v2.6-pro`、`mimo-v2.6-pro-trae` 执行 `normalize_cross_provider_agent_messages` 与 `unsupported_encrypted_agent_payload` 18 项断言全过（`HOST_SIM_OK`）。
+  - `aliyun` 单发受控实战（非 OAuth `zhipu-plan`）：向 `127.0.0.1:8318/v1/responses` 单发 `glm-5.3-flash` 带 `role: "developer"` 极小请求（`max_output_tokens=16`，`stream=false`，无重试）→ `CONTROLLED_LIVE_OK http=200 model=glm-5.3-flash usage={"input_tokens":19,"input_tokens_details":{"cached_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":15},"total_tokens":35} elapsed_ms=946`（实证新增 `requests.payload` `developer -> system` 覆写生效，未触发智谱 400/1214；`status=incomplete` 系 16 token 输出预算上限所致）。
+  - `bwg`：`/usr/local/libexec/cpa-admission-integrity-check` → `ADMISSION_INTEGRITY_OK`；以 `nobody` 加载线上 `/opt/cliproxyapi/cpa-admission.py` 执行同类 18 项断言全过（`HOST_SIM_OK`）。
 
 ## 回滚入口
 
