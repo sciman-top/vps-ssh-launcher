@@ -12776,3 +12776,121 @@ def test_workbuddy_code_rebrand_and_cache_hit_telemetry_and_risk_reasons() -> No
         "account_restricted",
         None,
     )
+
+
+def test_deep_audit_20261218_header_cache_and_lane_preservation() -> None:
+    filter_headers = cast(Any, MODULE["filter_upstream_request_headers"])
+    collapse = cast(Any, MODULE["collapse_antigravity_retry_user_turns"])
+    neutralize = cast(Any, MODULE["neutralize_agent_identity_text"])
+
+    # 1. Managed lanes strip third-party client attribution headers; lane-less relay stays untouched.
+    attribution_raw = {
+        "Authorization": "Bearer sk-test",
+        "X-Title": "OpenCode",
+        "HTTP-Referer": "https://opencode.ai",
+        "Referer": "https://cline.bot/",
+        "Origin": "https://roocode.com",
+    }
+    for lane_name in (
+        "chatgpt-oauth",
+        "antigravity-oauth",
+        "workbuddy-oauth",
+        "traework-oauth",
+        "zhipu-coding-plan",
+    ):
+        filtered = filter_headers(attribution_raw, lane_name)
+        assert filtered == {"Authorization": "Bearer sk-test"}
+    assert filter_headers(attribution_raw, None) == attribution_raw
+
+    # 2. Managed blacklist lanes also strip HTTP library UAs (Cloudflare 1010 / bot risk).
+    for ua in (
+        "node-fetch/3.3.2",
+        "Python/3.12 aiohttp/3.10.5",
+        "okhttp/4.12.0",
+        "Wget/1.21.4",
+        "libcurl/8.7.1",
+        "PowerShell/7.4.6",
+    ):
+        assert "User-Agent" not in filter_headers({"User-Agent": ua}, "workbuddy-oauth")
+        assert "User-Agent" not in filter_headers(
+            {"User-Agent": ua}, "zhipu-coding-plan"
+        )
+
+    # 3. collapse_antigravity_retry_user_turns only rewrites antigravity-oauth.
+    retry_body = json.dumps(
+        {
+            "model": "gpt-6.2-sol",
+            "input": [
+                {"role": "user", "content": "initial task"},
+                {"role": "user", "content": "继续"},
+                {"role": "user", "content": "继续"},
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    for other_lane in (
+        "chatgpt-oauth",
+        "workbuddy-oauth",
+        "traework-oauth",
+        "zhipu-coding-plan",
+        None,
+    ):
+        out, removed = collapse("/v1/responses", retry_body, other_lane)
+        assert removed == 0
+        assert out == retry_body
+
+    # 4. chatgpt-oauth strips per-turn dynamic x-anthropic-billing-header without rewriting identity prose.
+    codex_body = json.dumps(
+        {
+            "model": "gpt-6.2-sol",
+            "input": [
+                {
+                    "role": "developer",
+                    "content": (
+                        "x-anthropic-billing-header: cc_version=2.1.351; cch=abc123;\n"
+                        "<billing-header>  </billing-header>\n"
+                        "You are Claude Code, Anthropic's official CLI for Claude."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": "x-anthropic-billing-header: cc_version=2.1.351; cch=abc123;\nkeep user literal",
+                },
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    codex_out, codex_stats = neutralize("/v1/responses", codex_body, "chatgpt-oauth")
+    codex_parsed = json.loads(codex_out)
+    assert codex_stats == {"developer_parts": 1}
+    assert "x-anthropic-billing-header" not in codex_parsed["input"][0]["content"]
+    assert "<billing-header>" not in codex_parsed["input"][0]["content"]
+    assert (
+        "You are Claude Code, Anthropic's official CLI for Claude."
+        in codex_parsed["input"][0]["content"]
+    )
+    assert codex_parsed["input"][1]["content"].startswith("x-anthropic-billing-header:")
+
+    # 5. workbuddy-oauth preserves native WorkBuddy/CodeBuddy self-intro while foreign lanes rewrite it.
+    wb_body = json.dumps(
+        {
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are WorkBuddy Code, an AI coding assistant.",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    wb_out, wb_stats = neutralize("/v1/chat/completions", wb_body, "workbuddy-oauth")
+    assert wb_stats == {}
+    assert wb_out == wb_body
+
+    trae_out, trae_stats = neutralize("/v1/chat/completions", wb_body, "traework-oauth")
+    assert trae_stats == {"system_parts": 1}
+    assert (
+        json.loads(trae_out)["messages"][0]["content"]
+        == "You are a coding assistant, an AI coding assistant."
+    )

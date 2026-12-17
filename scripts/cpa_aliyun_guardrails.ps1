@@ -411,6 +411,10 @@ wb_settings = cfg.get("oauth", {}).get("settings", {}).get("workbuddy-provider",
 want_wb_settings = routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
 if wb_settings != want_wb_settings:
     issues.append("workbuddy-provider.settings")
+trae_settings = cfg.get("oauth", {}).get("settings", {}).get("traework-provider", [])
+want_trae_settings = routes_manifest.get("oauth_settings", {}).get("traework-provider", [])
+if trae_settings != want_trae_settings:
+    issues.append("traework-provider.settings")
 # Reported, not enforced (observe before enforce): a retired lane's model settings
 # that still sit on the host. -Apply projects these two keys from the manifest.
 settings_drift = [
@@ -854,6 +858,9 @@ alias_cfg["traework-provider"] = list(
 settings_cfg = oauth_cfg.setdefault("settings", {})
 settings_cfg["workbuddy-provider"] = list(
     routes_manifest.get("oauth_settings", {}).get("workbuddy-provider", [])
+)
+settings_cfg["traework-provider"] = list(
+    routes_manifest.get("oauth_settings", {}).get("traework-provider", [])
 )
 # The manifest is the only source of per-provider model settings, so a lane retired
 # there (2026-12-12: chatgpt-oauth, antigravity) keeps no host-side pin on the CN

@@ -924,7 +924,31 @@ def _route_manifest_issues(manifest: Any) -> list[str]:
                 f"{label}.request-scoped-errors must be a non-empty list of "
                 "valid request-scoped error rules when present"
             )
-    if set(raw_apply_patch_filter_models) - provider_model_names:
+    plugin_filter_names: set[str] = set()
+    raw_plugin_aliases = manifest.get("oauth_model_aliases")
+    for route in manifest.get("plugin_routes", []):
+        if not isinstance(route, dict):
+            continue
+        provider_name = route.get("provider")
+        alias_by_source: dict[str, str] = {}
+        if isinstance(provider_name, str) and isinstance(raw_plugin_aliases, dict):
+            for entry in raw_plugin_aliases.get(provider_name, []):
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("name"), str)
+                    and isinstance(entry.get("alias"), str)
+                    and entry["name"].strip()
+                    and entry["alias"].strip()
+                ):
+                    alias_by_source[entry["name"].strip()] = entry["alias"].strip()
+        for model_name in route.get("models", []):
+            if isinstance(model_name, str) and model_name.strip():
+                plugin_filter_names.add(
+                    alias_by_source.get(model_name.strip(), model_name.strip())
+                )
+    if set(raw_apply_patch_filter_models) - (
+        provider_model_names | plugin_filter_names
+    ):
         issues.append(
             "route manifest apply_patch_filter_models must be declared provider names"
         )

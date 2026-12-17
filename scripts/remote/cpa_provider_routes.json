@@ -6,7 +6,9 @@
     "E9"
   ],
   "apply_patch_filter_models": [
-    "glm-5.3-flash"
+    "glm-5.3-flash",
+    "glm-5.3-flash-trae",
+    "glm-5.3-flash-wb"
   ],
   "zhipu_developer_role_override": {
     "from_protocol": "responses",
@@ -163,6 +165,20 @@
       },
       {
         "name": "hy4flash",
+        "max-context-length": 1000000
+      },
+      {
+        "name": "mimo-v2.6-pro",
+        "max-context-length": 1000000
+      }
+    ],
+    "traework-provider": [
+      {
+        "name": "deepseek-v4.1-flash",
+        "max-context-length": 1000000
+      },
+      {
+        "name": "glm-5.3-flash",
         "max-context-length": 1000000
       },
       {

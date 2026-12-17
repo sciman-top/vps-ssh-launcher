@@ -119,6 +119,14 @@ _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS = frozenset(
         "x-app",
     }
 )
+_CLIENT_ATTRIBUTION_HEADERS = frozenset(
+    {
+        "http-referer",
+        "origin",
+        "referer",
+        "x-title",
+    }
+)
 _NON_CODEX_CROSS_ECOSYSTEM_PREFIXES = (
     "x-codex-",
     "x-openai-internal-",
@@ -190,7 +198,9 @@ def _is_official_traework_header_value(value: str) -> bool:
 
 def _is_foreign_agent_header_value(value: str) -> bool:
     lowered = value.lower()
-    return any(token in lowered for token in _FOREIGN_AGENT_HEADER_TOKENS)
+    return any(token in lowered for token in _FOREIGN_AGENT_HEADER_TOKENS) or any(
+        token in lowered for token in _LIBRARY_CLIENT_HEADER_TOKENS
+    )
 
 
 def _is_library_client_header_value(value: str) -> bool:
@@ -238,6 +248,7 @@ def filter_upstream_request_headers(
             or lower in CPA_TRACE_HEADERS
             or lower in STRIPPED_REQUEST_HEADERS
             or lower in {"host", "content-length"}
+            or (lane_name is not None and lower in _CLIENT_ATTRIBUTION_HEADERS)
         ):
             continue
         if lane_name == "chatgpt-oauth":
@@ -3589,7 +3600,8 @@ def collapse_antigravity_retry_user_turns(
     Once another item intervenes, the same short instruction can be a distinct
     turn. Keep it even if the later turn repeats the exact wording.
     """
-    _ = lane_name
+    if lane_name != "antigravity-oauth":
+        return body, 0
     if not urlsplit(path).path.rstrip("/").endswith("/responses"):
         return body, 0
     payload = parsed_json_body(body)
@@ -3963,8 +3975,7 @@ AGENT_IDENTITY_SENTENCES = (
     ),
     (
         re.compile(
-            r"(?m)^[ \t]*you are (?:an? )?"
-            r"(?:zcode|(?:codebuddy|workbuddy)(?:[ \t]+code)?|opencode)\b",
+            r"(?m)^[ \t]*you are (?:an? )?(?:zcode|opencode)\b",
             re.IGNORECASE,
         ),
         "You are a coding assistant",
@@ -4056,9 +4067,19 @@ _CLAUDE_BILLING_HEADER_LINE = re.compile(
 _ZERO_WIDTH_INVISIBLE_CHARS = re.compile(r"[\u034f\u200b-\u200d\u2060\ufeff\u00ad]+")
 _NON_ASCII_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 _ANTIGRAVITY_HANDOFF_PREAMBLE = "another language model started to solve this problem"
+_WORKBUDDY_SELF_INTRO_SENTENCES = (
+    (
+        re.compile(
+            r"(?m)^[ \t]*you are (?:an? )?(?:codebuddy|workbuddy)(?:[ \t]+code)?\b",
+            re.IGNORECASE,
+        ),
+        "You are a coding assistant",
+    ),
+)
 # Lane -> message roles whose text gets the identity sentence rewritten.
 _AGENT_IDENTITY_TEXT_ROLES = {
     "antigravity-oauth": frozenset({"system", "developer", "user"}),
+    "chatgpt-oauth": frozenset({"system", "developer"}),
     "traework-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-oauth": frozenset({"system", "developer", "user"}),
     "workbuddy-intl-oauth": frozenset({"system", "developer", "user"}),
@@ -4184,10 +4205,14 @@ def neutralize_agent_identity_sentences(text: str) -> str:
 def _neutralize_plain_identity_text(text: str, lane_name: str) -> str:
     text = _replace_normalized_matches(text, ((_CLAUDE_BILLING_HEADER_LINE, ""),))
     text = _strip_empty_metadata_tag_shells(text)
+    if lane_name == "chatgpt-oauth":
+        return text
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
     if lane_name != "traework-oauth":
         text = _replace_normalized_matches(text, _TRAE_SELF_INTRO_SENTENCES)
+    if lane_name not in WORKBUDDY_LANES:
+        text = _replace_normalized_matches(text, _WORKBUDDY_SELF_INTRO_SENTENCES)
     if lane_name == "antigravity-oauth":
         text = _replace_normalized_matches(
             text, _ANTIGRAVITY_CODEX_SECOND_IDENTITY_SENTENCES

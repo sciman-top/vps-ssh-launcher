@@ -1244,11 +1244,15 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
             )
         )
         filter_models = [rule["models"][0]["name"] for rule in payload["filter"]]
-        self.assertEqual(filter_models, ["glm-5.3-flash"])
+        self.assertEqual(
+            filter_models,
+            ["glm-5.3-flash", "glm-5.3-flash-trae", "glm-5.3-flash-wb"],
+        )
         self.assertEqual(payload["replace"], [])
 
         # Observe checks requests.payload, workbuddy-oauth persistence, and CN integrity gate.
         self.assertIn('issues.append("requests.payload")', source)
+        self.assertIn('issues.append("traework-provider.settings")', source)
         self.assertIn('issues.append("workbuddy-oauth.state_persisted")', source)
         self.assertIn("admission_cn_integrity=OK", source)
         self.assertIn("traework_keepalive_observe=", source)

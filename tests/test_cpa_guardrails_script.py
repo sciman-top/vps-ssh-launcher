@@ -2698,7 +2698,7 @@ except Exception as exc:
         )
         self.assertEqual(
             route_manifest["apply_patch_filter_models"],
-            ["glm-5.3-flash"],
+            ["glm-5.3-flash", "glm-5.3-flash-trae", "glm-5.3-flash-wb"],
         )
         import runpy
 
@@ -2706,16 +2706,17 @@ except Exception as exc:
             str(Path(__file__).parents[1] / "scripts/remote/cpa_policy.py")
         )
         self.assertEqual(
-            policy["EXPECTED_PAYLOAD_TOOL_RULES"]["filter"][-1:],
+            policy["EXPECTED_PAYLOAD_TOOL_RULES"]["filter"][-3:],
             [
                 {
-                    "models": [{"name": "glm-5.3-flash"}],
+                    "models": [{"name": name}],
                     "params": [
                         'tools.#(type=="custom")',
                         'input.#(type=="additional_tools")#.tools.#(name=="functions")#'
                         '.tools.#(name=="apply_patch")#',
                     ],
-                },
+                }
+                for name in ("glm-5.3-flash", "glm-5.3-flash-trae", "glm-5.3-flash-wb")
             ],
         )
         apply_source = (

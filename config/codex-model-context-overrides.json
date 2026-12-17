@@ -68,6 +68,24 @@
       "auto_compact_token_limit": 320000
     },
     {
+      "slug": "deepseek-v4.1-flash-trae",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
+      "slug": "glm-5.3-flash-trae",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
+      "slug": "mimo-v2.6-pro-trae",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
       "slug": "codex-auto-review",
       "context_window": 272000,
       "max_context_window": 272000,
