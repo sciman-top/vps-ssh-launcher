@@ -85,7 +85,8 @@ Codex 原有 `overload-retry` 同凭据 4 秒后重发一次的例外已在本�
 
 本节与下节"23:32 续审"是同日并行的两次取证，结论一致；这里只写它没有覆盖的部分：
 各车道从 1 个账号扩到 N 个时的源码事实、7 天观察、新增外部证据、上游在途与状态视图。
-此前三轮复核都以"ChatGPT 单账号、Antigravity 归零"为前提。取证时间 2026-12-17
+此前三轮复核都以"ChatGPT 单账号、Antigravity 归零"为前提（用户 2026-12-18 追加确认：
+**OpenAI 没有多账号**，故 Codex 行仅作参考，不构成接入场景）。取证时间 2026-12-17
 15:30–16:10Z，双机只读，未部署、未发生成探针。上游 refs 已刷新：tag 仍为 `v8.1.29`
 （`origin/main=b2b8f863` 仅多 1 个无关的 Grok 图片修复），`origin/dev` 领先 13 个提交。
 
@@ -121,21 +122,30 @@ Codex 原有 `overload-retry` 同凭据 4 秒后重发一次的例外已在本�
 
 Codex 这一行的含义：多凭据下，"配额耗尽自动换号"会把同一客户端的会话标识带到另一个账号
 下，这正是条款"规避限制"的字面形状。它是上游行为，fork 目前没有叠层处理；在出现实际执法
-证据之前不预做（R5），但加第 2 个 Codex 账号前应当知道这一点。
+证据之前不预做（R5），但加第 2 个 Codex 账号前应当知道这一点。**用户 2026-12-18 确认
+OpenAI 单账号，本段仅作参考。**
 
 ### 7 天现网观察（自然流量，样本薄）
 
 - **BWG 15:32–15:40Z 的 52 次 503 全部是网关本地快速失败**（`upstream_header_ms` 30–42ms，
-  `gpt-6.2-astra` 中继车道）：上游一次拒绝后冷却在挡客户端的固定 4 秒重试，对中继零放大。
-  属冷却正常工作；需要改的是客户端对 `Retry-After` 的遵从，不是网关。
+  `gpt-6.2-astra` 中继车道）。追认定性（后续只读取证收口）：客户端=**本机 Codex 桌面端**
+  （`X-Client-Request-Id` 会话稳定头、nginx 源 IP=BWG 出口=代理车道）；链路=中继真 503 一次
+  → CPA 核心模型冷却 → Codex **agent 层**回合重试（2–9s 间隔；本机 provider 段已钉
+  `request_max_retries=0` + `stream_max_retries=0`，HTTP 层无重试）→ 每发被核心 30ms 本地
+  挡掉，**中继全程只被真打了 1 次，零放大**。`upstream_result ... status=503` 且
+  header<50ms 是核心侧冷却镜像，不是 admission 拒绝（拒绝记 `lane_reject` 行）。改核心 503
+  文本=fork 补丁仪式，不做；服务端同凭据重发例外已由"过载退避"一节（2026-12-18 授权执行）
+  关闭。
 - **缓存**：`glm-5.3-flash-wb` 0.98、`gpt-6.2-astra` 0.80（同模型 0.86）、`gpt-6-astra` 长提示
   0.49（18 发，低于 0.50 审查线，沿用"gpt-6.2-astra 渠道缓存 miss=渠道自身上限"的既有定性，
   样本不足以归因）、zhipu 0.27（多为小请求）、Trae 不上报缓存字段（不可观测）。多账号本身
   不改变这些比例：每账号各有一份缓存，会话亲和是唯一杠杆；`rebind-on=quota` 换号后的第一发
   必然全量 prefill，这是多账号固有代价，不能靠改写前缀追回。
 - **fail-closed 生效**：Aliyun 本地拒绝 `trae-solo-undefined`×5、`minimax-m4-highspeed`、
-  `doubao-seed-2.2-turbo` 等 undeclared 名字，零上游接触。`trae-solo-undefined` 是某个客户端
-  的模型名拼接缺陷，值得在客户端侧修掉。
+  `doubao-seed-2.2-turbo` 等 undeclared 名字，零上游接触。`trae-solo-undefined` 已溯源收口：
+  12-13 00:13–01:11Z 五发（含 13ms 三连发端点探测），无客户端特征头、不走 Caddy、BWG 无痕
+  → 来自另一台机器经隧道直连的某工具（模型名 `-undefined` 为拼接缺陷）；fail-closed 兜住、
+  之后零复发，复发也会被 undeclared 绊线拦住；若那台机器仍留 `trae-solo` pin 删掉即可。
 - **身份句覆盖是枚举式的**：`scripts/remote/cpa-admission.py` `AGENT_IDENTITY_SENTENCES` 只列
   已见过的客户端（Claude Code/Agent SDK、DeepSeek Harness、ZCode、CodeBuddy/WorkBuddy、
   OpenCode、Codex CLI 非 GPT 模板）。新客户端接入时先经 admission 发一次受控请求、看
@@ -179,8 +189,17 @@ Codex 这一行的含义：多凭据下，"配额耗尽自动换号"会把同一
 4. 新客户端先过身份句覆盖核对；OpenCode Go 重开走目录变更清单。
 5. Aliyun 的逐模型状态：`scripts/cpa_status.py --profile aliyun`（本次新增主机布局支持，
    `--profile aliyun` 自动选 CN 布局，输出头标 `layout=`）。配置、admission `/healthz`、
-   路由清单、风险状态四个数据面已可读；channels 视图还需在该主机把管理密钥明文写到
-   `/root/.cpa-management-key`（chmod 600），配置里只有 bcrypt 哈希。
+   路由清单、风险状态四个数据面已可读；channels 视图还差管理密钥明文：浏览器 DevTools →
+   `fq.sciman.top:28317` → localStorage 复制 `cli-proxy-auth` →
+   `HG03-work/decode-cpamc-key.py` 存入 `%LOCALAPPDATA%\Temp\cpamc-key.txt` → 跑
+   `HG03-work/cpa-multi-account-review-20261217-r2/push-cpa-management-key-aliyun.py`
+   （写 `/root/.cpa-management-key` 0600，只回显 mode+指纹）。两机 bcrypt 哈希串比较无意义
+   （盐不同）；若不同钥，status 页报 "core management API rejected the key"，删文件即回滚。
+6. Antigravity 令牌刷新已核（v8.1.29 `internal/auth/antigravity/oauth_grant.go`
+   `ParseTerminalOAuthGrantError`）：泛型 `invalid_grant` 不当吊销处理，仅 Google 明说
+   "token expired/revoked" 或 `invalid_client`/`unauthorized_client` 等才判终态——多账号下
+   瞬时刷新失败不会误杀凭据。刷新无错峰抖动（按各自 expiry+lead 调度），同批导入的账号会
+   同窗刷新：观察项，不改现役。
 
 ## 2026-12-17 23:32 北京时间续审
 
