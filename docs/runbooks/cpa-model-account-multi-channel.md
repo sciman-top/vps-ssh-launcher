@@ -1,5 +1,64 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-17 复核：多账号前的已验证事实与剩余缺口
+
+本节只补充取证结果，不改变下文 2026-12-14 的结论与核对清单。取证时间为 2026-12-17 12:30Z，
+双机只读，未发生成探针、未 `-Apply`、未部署 admission。上游 tag 仍为 `v8.1.29`，无新风控面。
+
+**凭据快照**：BWG = WorkBuddy INTL 7 枚（全部 disabled）、Codex 0（当日用户删除）、Antigravity 0；
+Aliyun = WorkBuddy CN 4 枚 + Trae CN 2 枚（全部 active）、zhipu 1 把 key。近 48h 双机几乎全是验收
+探针，零上游错误、零封号信号；5 次 `model_undeclared` 本地 404 属 fail-closed 生效。
+
+**已验证的源码与实测事实**
+
+1. **插件跨号重放已关死**：WorkBuddy / Trae 插件的 `retry_on_4xx` 上游默认 **10**（账号级 4xx 时同一
+   请求最多换号重试 10 次）。本栈两件均为 `0`，并由 `cpa_aliyun_guardrails.ps1 -Observe` 强制。
+   新接任何 OAuth 插件，第一件事是核对这个值。
+2. **两个插件自带 `developer → system` 归一并自建上游请求头**（不转发客户端指纹头），Aliyun 直连
+   路径不依赖 BWG 的 `requests.payload.override`。Trae 上游拒绝 developer 角色时返回
+   **HTTP 200 + 0 token 空响应**，会触发客户端重试风暴，所以这层归一不能省。
+3. **多账号不会把同一会话轮询打散**：核心会话键有 12 级回退，最终落到按首条消息内容派生的
+   稳定哈希（`sdk/cliproxy/auth/selector.go` `ExtractSessionID`）。插件侧同理由宿主派生的会话
+   身份兜底。缓存不会因多账号本身而碎。
+4. **Codex 会话态头是跨账号关联面**：`codex_executor_request.go` `applyCodexHeadersWithSIWC`
+   原样转发 `X-Codex-Turn-State` / `X-Codex-Window-Id` / `Thread-Id` / `Session-Id`，而
+   `Chatgpt-Account-Id` 取自当前被选中的凭据。单账号无害；多凭据 Codex 车道下，会话一旦被调度到
+   另一凭据（配额换绑，或原凭据不可用），同一台客户端的会话标识就会出现在另一个 account-id 下
+   （对应下文核对清单第 6 条）。
+5. **openai-compatibility 上游会收到客户端 `User-Agent`**（`openai_compat_executor.go`
+   `ensureOpenAICompatUserAgent`，未带时补 `cli-proxy-openai-compat`）。上游
+   [#9138](https://github.com/router-for-me/CLIProxyAPI/issues/9138)（2026-12-17，open）：Cloudflare
+   对 `Python-urllib/*` 回 403/1010，v8.1.29 把它改写成 `insufficient_quota` 并让该模型对所有客户端
+   冷却 20 分钟以上。**admission 的 UA 过滤只作用于有车道的请求**；`gpt-6-astra` /
+   `gpt-6.2-astra` 是无车道 passthrough，不过滤。当日实测 input.codes 在 Cloudflare 后，但对
+   `Python-urllib/3.12` 回 401（要 key）而非 1010，链路暂不可触发。仓内
+   `cpa_single_shot_probe.py` 原先带 stdlib 默认 UA，已显式钉 `cli-proxy-openai-compat`（与
+   `cpa-health.py` 一致）。
+6. **官方口径当次原文**：[OpenAI Terms of Use](https://openai.com/policies/terms-of-use/)
+   （Effective 2026-01-01）禁止共享凭据与“circumvent any rate limits or restrictions”，**未限制
+   账号数量**；[OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)
+   GPT-5.6+ 最小 1024 token、30 分钟读取续期、GPT-6.2+ 顶层 `instructions` 排在 input 之后并按
+   未缓存计费、缓存 token 仍计 TPM、**缓存不跨组织共享**。多账号意味着每个账号各自一份冷缓存。
+7. **Antigravity 的字面替换（`sensitive-words-replace`）为空是有意为之**：`b2419b5`（2026-11-21）
+   摘除了有损的全量替换，改由 `sensitive-patterns-replace` + admission
+   `neutralize_agent_identity_text()` 两层处理身份句。重开 Antigravity 车道时**不要恢复**。
+
+**上游 2026-12-13 后的新 issue 中与本栈相关的**：[#9130](https://github.com/router-for-me/CLIProxyAPI/issues/9130)
+（open）插件会话绑定在代理重启后丢失、会话被重新分配——每次容器重建，活跃的 WorkBuddy / Trae
+会话都会冷一轮缓存，重建尽量避开活跃会话；[#9055](https://github.com/router-for-me/CLIProxyAPI/issues/9055)
+单凭据 `excluded_models` 会静默覆盖全局排除表——新账号登录后照核对清单第 5 条跑 `-Observe`。
+
+**本轮未动的剩余缺口**（无现行触发证据，按 R5 不预做）
+
+- admission 对无车道 passthrough 不过滤 `User-Agent`。建议下次 admission 换代时顺带纳入：仅剥离
+  库类 UA（`Python-urllib`、`curl/`、`python-requests` 等），保留官方客户端 UA，因为 astra 主路径
+  依赖 Codex 桌面端的原样 UA。
+- 凭据登错主机只有 `-Observe` 事后拦截（`credential_placement`），没有运行时防线；上游也没有整类
+  provider 的禁用开关。
+- Trae 车道自接入以来的请求全是 `pong` 级探针，真实 agent 形状（长 system、工具定义、多轮）尚未
+  经自然流量验证；首次真实使用后用 `cpa_natural_traffic_audit.py` 按
+  [cpa-failure-triage](cpa-failure-triage.md) 复查。
+
 ## 2026-12-14 双机复审：当前结论与未来接入
 
 本节优先于下文历史基线。取证时间为北京时间 2026-12-14 凌晨，远端只读，未发生成探针、未解锁账号、未部署本轮修复。同日午后续审里经用户授权部署的插件叠层，见下文核对清单第 5 条与 [WorkBuddy 插件 runbook](cpa-workbuddy-plugin.md) 末节。

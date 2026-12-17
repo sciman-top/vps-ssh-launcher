@@ -83,12 +83,17 @@ body = json.dumps(
         "stream": False,
     }
 ).encode("utf-8")
+# urllib's default `Python-urllib/x.y` User-Agent is forwarded verbatim by CPA
+# to openai-compatibility providers, and admission only filters User-Agent on
+# lane-bearing requests, so a lane-less relay model would receive it. Name the
+# proxy's own default explicitly, the value cpa-health.py already sends.
 request = urllib.request.Request(
     endpoint.rstrip("/") + "/v1/chat/completions",
     data=body,
     headers={
         "Authorization": "Bearer " + keys[0],
         "Content-Type": "application/json",
+        "User-Agent": "cli-proxy-openai-compat",
     },
     method="POST",
 )

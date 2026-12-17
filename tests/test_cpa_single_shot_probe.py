@@ -7,7 +7,12 @@ import importlib.util
 import io
 import json
 import shlex
+import subprocess
+import sys
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -285,6 +290,87 @@ class CpaSingleShotProbeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(seen, ["Reply with exactly: OK"])
         self.assertTrue(client.closed)
+
+    def test_remote_request_names_a_neutral_user_agent(self) -> None:
+        """The host-side request must not reach an upstream as `Python-urllib`.
+
+        CPA forwards the client's User-Agent to openai-compatibility providers
+        and admission filters that header only on lane-bearing requests, so a
+        lane-less relay model sees whatever the probe sends (upstream #9138:
+        a Cloudflare 1010 on the stdlib UA parks the model for every client).
+        The payload runs here as it does on the host: a script on stdin.
+        """
+        seen: dict[str, str | None] = {}
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen["user_agent"] = self.headers.get("User-Agent")
+                seen["authorization"] = self.headers.get("Authorization")
+                reply = json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"content": "pong"}, "finish_reason": "stop"}
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *_args: Any) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                config_path = Path(tmp) / "config.yaml"
+                config_path.write_text(
+                    "access:\n  api-keys:\n    - fixture-client-key\n",
+                    encoding="utf-8",
+                )
+                done = subprocess.run(
+                    [
+                        sys.executable,
+                        "-u",
+                        "-",
+                        str(config_path),
+                        f"http://127.0.0.1:{server.server_address[1]}",
+                        "fixture-model",
+                        "Reply with exactly: pong",
+                        "64",
+                        "200",
+                        "pong",
+                        "0",
+                        "30",
+                        "cpa-admission",
+                    ],
+                    input=probe._REMOTE_PAYLOAD.encode("utf-8"),
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+        output = done.stdout.decode("utf-8", "replace")
+        self.assertIn(
+            "PROBE_RESULT ",
+            output,
+            done.stderr.decode("utf-8", "replace")[-400:],
+        )
+        result = json.loads(
+            next(
+                line for line in output.splitlines() if line.startswith("PROBE_RESULT ")
+            ).removeprefix("PROBE_RESULT ")
+        )
+        self.assertEqual(result["status"], 200)
+        self.assertIs(result["body_match"], True)
+        self.assertEqual(seen["authorization"], "Bearer fixture-client-key")
+        self.assertEqual(seen["user_agent"], "cli-proxy-openai-compat")
 
 
 if __name__ == "__main__":
