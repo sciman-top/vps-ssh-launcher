@@ -147,6 +147,24 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "kilo-code",
     "aider",
 )
+# Default User-Agent values of HTTP libraries and CLI tools, as distinct from
+# coding-agent products. Judged only on lane-less requests: there, no lane can
+# say which client is native, and the agent list above reads the official
+# Codex desktop client as "codex".
+_LIBRARY_CLIENT_HEADER_TOKENS = (
+    "curl/",
+    "wget",
+    "python-",
+    "go-http-client",
+    "axios/",
+    "okhttp",
+    "java/",
+    "java-http",
+    "aiohttp",
+    "node-fetch",
+    "libcurl",
+    "powershell",
+)
 
 
 def _is_official_codex_header_value(value: str) -> bool:
@@ -173,6 +191,11 @@ def _is_official_traework_header_value(value: str) -> bool:
 def _is_foreign_agent_header_value(value: str) -> bool:
     lowered = value.lower()
     return any(token in lowered for token in _FOREIGN_AGENT_HEADER_TOKENS)
+
+
+def _is_library_client_header_value(value: str) -> bool:
+    lowered = value.lower()
+    return any(token in lowered for token in _LIBRARY_CLIENT_HEADER_TOKENS)
 
 
 def _is_non_claude_anthropic_fingerprint_header(lower_name: str) -> bool:
@@ -203,6 +226,9 @@ def filter_upstream_request_headers(
     `workbuddy-oauth`, `workbuddy-intl-oauth`, `zcode-start-plan`) likewise
     strip foreign SDK/client fingerprint headers while preserving protocol
     headers (`anthropic-version`) and each lane's own native headers.
+
+    A lane-less request (a declared relay model) keeps its client identity:
+    only a library-default `User-Agent` is dropped there.
     """
     headers: dict[str, str] = {}
     for key, value in raw_headers.items():
@@ -296,6 +322,18 @@ def filter_upstream_request_headers(
                 "user-agent",
                 "originator",
             } and not _is_official_traework_header_value(value):
+                continue
+        elif lane_name is None:
+            # No lane owns the request (a declared relay model such as the
+            # astra bridge). CPA forwards the client User-Agent to
+            # openai-compatibility providers, and on v8.1.29 a Cloudflare 1010
+            # on a library default is rewritten to `insufficient_quota` and
+            # parks the model for every client (upstream #9138). Only such a
+            # default is dropped: the agent list must not apply here, because
+            # the official Codex desktop UA reads as "codex" to it and this
+            # relay path depends on that client passing unchanged. CPA then
+            # substitutes its own `cli-proxy-openai-compat`.
+            if lower == "user-agent" and _is_library_client_header_value(value):
                 continue
         headers[key] = value
     return headers

@@ -4,6 +4,7 @@ import ast
 import base64
 import datetime
 import http.server
+import ipaddress
 import json
 import hashlib
 import os
@@ -6093,6 +6094,71 @@ class CpaAliyunCredentialPlacementTests(unittest.TestCase):
         self.assertLess(heredoc.index(report), heredoc.index(flag))
         self.assertLess(heredoc.index(flag), heredoc.index(gate))
         self.assertIn("credential_placement foreign_enabled=", heredoc)
+
+
+def _aliyun_jail_heredoc(marker: str) -> str:
+    """Return one heredoc body the Aliyun guardrails write for the CN jail."""
+    raw = (Path(__file__).parents[1] / "scripts/cpa_aliyun_guardrails.ps1").read_bytes()
+    script = raw.decode("utf-8").replace("\r\n", "\n")
+    opener = "<<" + "'" + marker + "'" + "\n"
+    return script.split(opener, 1)[1].split("\n" + marker + "\n", 1)[0]
+
+
+class CpaAliyunGatewayJailTests(unittest.TestCase):
+    """The CN jail must count scanners and never the delegation host.
+
+    The Caddy site answers unknown paths with a plain 404, so the jail counts
+    404 as well as 401 to evict path scanners. The BWG host is the only
+    legitimate source (its `aliyun-cn-cpa` delegation produced every 200 in
+    the 11 days to 2026-12-17) and it also carries the operator's own
+    fail-closed verification requests: 56 of them were counted against the
+    line of 15 per 600s, peak 4. One sweep of tombstoned-model probes would
+    have banned the delegation host for an hour, and every CN lane behind it.
+    """
+
+    DELEGATION_HOST = "144.34.229.116"
+
+    def setUp(self) -> None:
+        jail = _aliyun_jail_heredoc("F2BJ")
+        flt = _aliyun_jail_heredoc("F2BF")
+        ignore_line = next(
+            line for line in jail.splitlines() if line.startswith("ignoreip")
+        )
+        self.ignored: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
+            # fail2ban accepts a host address inside the mask (`127.0.0.1/8`).
+            ipaddress.ip_network(item.strip(), strict=False)
+            for item in ignore_line.split("=", 1)[1].split()
+        ]
+        fail_line = next(
+            line for line in flt.splitlines() if line.startswith("failregex")
+        )
+        pattern = (
+            fail_line.split("=", 1)[1].strip().replace("<HOST>", r'(?P<host>[^"]+)')
+        )
+        self.failregex = re.compile(pattern)
+
+    def _counted(self, remote_ip: str, status: int) -> bool:
+        # fail2ban evaluates ignoreip before the filter; the record is the
+        # compact JSON Caddy writes.
+        if any(ipaddress.ip_address(remote_ip) in network for network in self.ignored):
+            return False
+        line = json.dumps(
+            {"request": {"remote_ip": remote_ip, "method": "GET"}, "status": status},
+            separators=(",", ":"),
+        )
+        return self.failregex.match(line) is not None
+
+    def test_delegation_host_is_exempt_and_scanners_are_still_counted(self) -> None:
+        # The delegation's 404s (fail-closed verification, model retrieve) and
+        # even an auth mismatch after a key rotation are an operator incident
+        # to fix, never a source to evict.
+        self.assertFalse(self._counted(self.DELEGATION_HOST, 404))
+        self.assertFalse(self._counted(self.DELEGATION_HOST, 401))
+        self.assertFalse(self._counted("127.0.0.1", 401))
+        for scanner in ("121.237.36.31", "34.17.126.228", "146.70.134.158"):
+            self.assertTrue(self._counted(scanner, 404))
+            self.assertTrue(self._counted(scanner, 401))
+            self.assertFalse(self._counted(scanner, 200))
 
 
 def _ban_ledger_text(relative: str) -> str:

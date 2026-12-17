@@ -6264,6 +6264,68 @@ def test_traework_oauth_risk_signal_latches_account_restriction_and_ignores_edge
     assert risk_signal("traework-oauth", 403, edge_html) == (None, None)
 
 
+def test_lane_less_requests_drop_only_library_default_user_agents() -> None:
+    """A declared relay model has no lane, so the agent denylist must not apply.
+
+    The official Codex desktop UA reads as "codex" to that list and the astra
+    relay path depends on it passing unchanged. Only a library default is
+    dropped: CPA forwards the client User-Agent to openai-compatibility
+    providers, and a Cloudflare 1010 on `Python-urllib` parks the model for
+    every client for 20+ minutes on v8.1.29 (upstream #9138).
+    """
+    filter_headers = MODULE["filter_upstream_request_headers"]
+    for library_ua in (
+        "Python-urllib/3.12",
+        "curl/8.5.0",
+        "Wget/1.21.4",
+        "python-requests/2.32.3",
+        "Go-http-client/2.0",
+        "axios/1.7.9",
+        "okhttp/4.12.0",
+        "Java/17.0.2",
+        "Python/3.12 aiohttp/3.9.5",
+        "node-fetch/1.0 (+https://github.com/bitinn/node-fetch)",
+    ):
+        assert filter_headers(
+            {"User-Agent": library_ua, "Authorization": "Bearer local-cpa-key"},
+            None,
+        ) == {"Authorization": "Bearer local-cpa-key"}
+
+    for client_ua in (
+        "Codex Desktop/0.174.0-alpha.17 (Windows 10.0.26300; x86_64)",
+        "codex_cli_rs/0.171.0 (Windows 10.0.26300; x86_64)",
+        "cli-proxy-openai-compat",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        # Agent products are not judged on a lane-less request.
+        "claude-cli/2.1.321 (external, cli)",
+    ):
+        assert filter_headers({"User-Agent": client_ua}, None) == {
+            "User-Agent": client_ua
+        }
+
+    # Only User-Agent is judged; Originator and session headers pass untouched.
+    assert filter_headers(
+        {
+            "Originator": "codex_cli_rs",
+            "Session_id": "019a0000-0000-7000-8000-000000000001",
+            "User-Agent": "Python-urllib/3.12",
+        },
+        None,
+    ) == {
+        "Originator": "codex_cli_rs",
+        "Session_id": "019a0000-0000-7000-8000-000000000001",
+    }
+
+    # Lanes keep their own policy: the same library UA is already stripped on
+    # zhipu-coding-plan, and a Codex UA still passes on chatgpt-oauth.
+    assert (
+        filter_headers({"User-Agent": "Python-urllib/3.12"}, "zhipu-coding-plan") == {}
+    )
+    assert filter_headers({"User-Agent": "codex_cli_rs/0.171.0"}, "chatgpt-oauth") == {
+        "User-Agent": "codex_cli_rs/0.171.0"
+    }
+
+
 def test_chatgpt_oauth_strips_foreign_client_headers_and_preserves_codex_headers() -> (
     None
 ):

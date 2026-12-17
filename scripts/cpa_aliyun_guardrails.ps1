@@ -856,6 +856,15 @@ failregex = ^.*"remote_ip":"<HOST>".*"status":(401|404)\b.*$
 ignoreregex =
 F2BF
 
+# The BWG host reaches this gateway as the cross-ocean delegation
+# (`aliyun-cn-cpa`): every 200 in the Caddy access log comes from it. This
+# jail counts 404 as well as 401, and the delegation carries the operator's own
+# fail-closed verification requests, so without an exemption a sweep of 15
+# tombstoned-model probes inside ten minutes would ban the delegation host for
+# an hour and take every CN lane behind it down. 2026-12-17: 56 counted 404s
+# from that source over 11 days, peak 4 per 600s against the line of 15.
+# The host is ours and authenticated; its auth failures are an operator
+# incident to fix, never a source to ban.
 cat > /etc/fail2ban/jail.d/cpa-cn-gateway.conf <<'F2BJ'
 [cpa-cn-gateway]
 enabled = true
@@ -866,7 +875,7 @@ backend = auto
 maxretry = 15
 findtime = 600
 bantime = 3600
-ignoreip = 127.0.0.1/8 ::1
+ignoreip = 127.0.0.1/8 ::1 144.34.229.116/32
 F2BJ
 
 fail2ban-client reload

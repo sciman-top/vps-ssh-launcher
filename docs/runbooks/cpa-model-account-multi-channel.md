@@ -2,8 +2,9 @@
 
 ## 2026-12-17 复核：多账号前的已验证事实与剩余缺口
 
-本节只补充取证结果，不改变下文 2026-12-14 的结论与核对清单。取证时间为 2026-12-17 12:30Z，
-双机只读，未发生成探针、未 `-Apply`、未部署 admission。上游 tag 仍为 `v8.1.29`，无新风控面。
+本节只补充取证结果，不改变下文 2026-12-14 的结论与核对清单。取证时间为 2026-12-17 12:30Z，双机
+只读；同日经用户授权落地的两项修复见下文「同日已修」。全程未发生成探针。上游 tag 仍为
+`v8.1.29`，无新风控面。
 
 **凭据快照**：BWG = WorkBuddy INTL 7 枚（全部 disabled）、Codex 0（当日用户删除）、Antigravity 0；
 Aliyun = WorkBuddy CN 4 枚 + Trae CN 2 枚（全部 active）、zhipu 1 把 key。近 48h 双机几乎全是验收
@@ -29,11 +30,10 @@ Aliyun = WorkBuddy CN 4 枚 + Trae CN 2 枚（全部 active）、zhipu 1 把 key
    `ensureOpenAICompatUserAgent`，未带时补 `cli-proxy-openai-compat`）。上游
    [#9138](https://github.com/router-for-me/CLIProxyAPI/issues/9138)（2026-12-17，open）：Cloudflare
    对 `Python-urllib/*` 回 403/1010，v8.1.29 把它改写成 `insufficient_quota` 并让该模型对所有客户端
-   冷却 20 分钟以上。**admission 的 UA 过滤只作用于有车道的请求**；`gpt-6-astra` /
-   `gpt-6.2-astra` 是无车道 passthrough，不过滤。当日实测 input.codes 在 Cloudflare 后，但对
-   `Python-urllib/3.12` 回 401（要 key）而非 1010，链路暂不可触发。仓内
-   `cpa_single_shot_probe.py` 原先带 stdlib 默认 UA，已显式钉 `cli-proxy-openai-compat`（与
-   `cpa-health.py` 一致）。
+   冷却 20 分钟以上。当日实测 input.codes 在 Cloudflare 后，但对 `Python-urllib/3.12` 回 401（要
+   key）而非 1010，链路暂不可触发。仓内 `cpa_single_shot_probe.py` 原先带 stdlib 默认 UA，已显式钉
+   `cli-proxy-openai-compat`（与 `cpa-health.py` 一致）；admission 对无车道请求的处理见下文
+   「同日已修」。
 6. **官方口径当次原文**：[OpenAI Terms of Use](https://openai.com/policies/terms-of-use/)
    （Effective 2026-01-01）禁止共享凭据与“circumvent any rate limits or restrictions”，**未限制
    账号数量**；[OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)
@@ -48,11 +48,26 @@ Aliyun = WorkBuddy CN 4 枚 + Trae CN 2 枚（全部 active）、zhipu 1 把 key
 会话都会冷一轮缓存，重建尽量避开活跃会话；[#9055](https://github.com/router-for-me/CLIProxyAPI/issues/9055)
 单凭据 `excluded_models` 会静默覆盖全局排除表——新账号登录后照核对清单第 5 条跑 `-Observe`。
 
-**本轮未动的剩余缺口**（无现行触发证据，按 R5 不预做）
+**同日已修（用户授权后连续执行，留证见 change-evidence 当日记录）**
 
-- admission 对无车道 passthrough 不过滤 `User-Agent`。建议下次 admission 换代时顺带纳入：仅剥离
-  库类 UA（`Python-urllib`、`curl/`、`python-requests` 等），保留官方客户端 UA，因为 astra 主路径
-  依赖 Codex 桌面端的原样 UA。
+- **admission 对无车道请求剥离库类 `User-Agent`**（`gpt-6-astra` / `gpt-6.2-astra` 这类无车道
+  passthrough 此前原样透传）。只剥库与命令行工具的默认 UA（`_LIBRARY_CLIENT_HEADER_TOKENS`：
+  `Python-urllib`、`curl/`、`Wget`、`python-requests`、`Go-http-client`、`axios/`、`okhttp`、
+  `Java/`、`aiohttp`、`node-fetch`、`libcurl`、`PowerShell`），由 CPA 补
+  `cli-proxy-openai-compat`。**代理产品清单不适用于无车道请求**：官方 Codex 桌面端 UA 在那份清单里
+  算 "codex"，而 astra 中继路径依赖它原样通过；`Originator` 与会话头也不动。
+- **Aliyun `cpa-cn-gateway` jail 把 BWG 委派主机加入 `ignoreip`**（`144.34.229.116/32`）。这个 jail
+  把 Caddy 访问日志里的 **404 也算失败**（为了驱逐路径扫描器），而委派主机承载运维自己的 fail-closed
+  验证请求：11 天被计数 56 次、任意 600 秒窗口峰值 4 次（封禁线 15）。一次对已摘名模型的批量验证
+  扫描，或委派 key 两边不同步造成的全量 401，都会让 BWG 被封 1 小时、其后的全部 CN 车道一起断。
+  委派主机的认证失败是要修的运维事件，不是该封的来源。
+- **读数口径**：`fail2ban-client status` 的 `Total failed` / `Total banned` 只累计到 fail2ban 上次
+  重启；2026-12-17 的 `269 / 5` 对应日志里的约 611 次匹配 / 12 次封禁（jail 建于 2026-12-06）。
+  同期边缘 401/403 为 **0**——全部失败都是 404，来自 244 个扫描器 IP，Caddy 对未知路径直接回 404，
+  到不了 CPA 和账号。
+
+**仍未动的剩余缺口**（无现行触发证据，按 R5 不预做）
+
 - 凭据登错主机只有 `-Observe` 事后拦截（`credential_placement`），没有运行时防线；上游也没有整类
   provider 的禁用开关。
 - Trae 车道自接入以来的请求全是 `pong` 级探针，真实 agent 形状（长 system、工具定义、多轮）尚未
