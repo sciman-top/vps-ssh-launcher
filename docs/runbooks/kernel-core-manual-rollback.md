@@ -17,7 +17,7 @@ wrapper 的自动回滚只覆盖升级事务内检测到的失败（版本/SHA-2
   `system_maintenance_cron.ps1 -PreserveAutoReboot` 精确迁移并保留。
 - 找到上次 `-Apply` 输出的 `APPLY_BACKUP_DIR`（默认
   `/var/backups/v2ray-agent-core-update.<10位随机>`，目录内是升级前二进制）。
-- 逐台纪律：单机执行、第二条 SSH 复验、确认联网正常后才动下一台。
+- 逐台纪律（仅 `zz` / `bwg` 代理栈）：单机执行、第二条 SSH 复验、通过脚本自动验收外网畅通（`scripts/proxy_lane_acceptance.ps1 -Profile <bwg|zz>` 返回 `ACCEPTANCE_RESULT=PASS`）后即可自动推进下一台，无需人工确认网络。
 
 ## xray 回滚步骤
 

@@ -6,7 +6,7 @@ sing-box 二进制，不修改代理配置，也不主动重启代理服务。
 
 ## 边界
 
-- 适用于 `bwg` 与 `zz`；真实 Apply 必须逐台执行并在第一台完成复验后再处理下一台。
+- 适用于 `bwg` 与 `zz`；真实 Apply 必须逐台执行，并在第一台通过自动复验（第二条 SSH 服务/端口检查及 `scripts/proxy_lane_acceptance.ps1 -Profile <bwg|zz>` 返回 `ACCEPTANCE_RESULT=PASS`）后自动处理下一台，无需人工确认网络。
 - 源仓库固定为 `https://github.com/mack-a/v2ray-agent`，commit 和
   `install.sh` SHA-256 由 `scripts/remote/v2ray-agent-source-pin.json` 管理；远端 URL
   使用该 commit 的 raw 路径，不跟随可变 `master`。

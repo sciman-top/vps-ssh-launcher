@@ -11,7 +11,7 @@
   `/run/vps-ssh-launcher-maintenance.lock`（`flock -n`，拿不到锁就改时间窗，
   不排队）。
 - 回滚到旧镜像 = 恢复旧 compose（digest 钉死）+ `--pull never`，绝不 `latest`。
-- 逐台纪律不变：单机执行、第二条 SSH 复验、确认联网正常。
+- 人工确认与逐台纪律：`aliyun` 与 `bwg` 的 CPA 升级/降级/回滚必须先获人工确认，逐台单机执行并通过第二条 SSH 及 CPA 健康/单发探针复验（`aliyun` 与 `bwg` 之间的 CPA 变更不做并行）。
 
 ## 场景 A：升级后验收失败，手动退回旧版本
 

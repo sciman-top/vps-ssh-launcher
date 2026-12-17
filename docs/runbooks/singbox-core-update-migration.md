@@ -53,8 +53,9 @@ SHA-256 验证已通过时仍回滚，说明是配置不兼容而非下载问题
    升级；wrapper 会安装新二进制、重启并按版本 + 已安装二进制 SHA-256 + 源片段、
    merged config 和 `check` 复验。
 5. 复验：第二条 SSH 命令确认服务 active（systemd 用 `systemctl is-active sing-box`，
-   OpenRC 用 `rc-service sing-box status`）、监听端口（`ss -ltn`）与代理连通性；
-   只有确认联网正常后才处理下一台。
+   OpenRC 用 `rc-service sing-box status`）、监听端口（`ss -ltn`），并运行
+   `scripts/proxy_lane_acceptance.ps1 -Profile <bwg|zz>` 自动验证代理与外网畅通
+   （`ACCEPTANCE_RESULT=PASS`）；自动验收通过后即可继续处理下一台，无需人工确认网络。
 
 ## 禁止
 
