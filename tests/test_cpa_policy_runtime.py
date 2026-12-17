@@ -457,7 +457,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
     def test_codex_handshake_overload_retry_is_a_reviewed_policy_setting(
         self,
     ) -> None:
-        """The fork's handshake overload retry is on, as a deliberate and bounded policy.
+        """The fork's handshake overload retry is explicitly off by reviewed policy.
 
         It is narrower than the bootstrap replay disabled above (it holds handshake frames
         only and never replays after output), but it still resends a request the upstream
@@ -469,7 +469,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         policy = runpy.run_path(str(repo_root / "scripts" / "remote" / "cpa_policy.py"))
         expected = policy["EXPECTED_CODEX"]["overload-retry"]
-        self.assertIs(expected["enabled"], True)
+        self.assertIs(expected["enabled"], False)
         self.assertEqual(expected["max-attempts"], 1)
         self.assertEqual(expected["initial-delay"], "4s")
         apply_source = (

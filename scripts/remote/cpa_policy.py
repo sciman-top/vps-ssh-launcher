@@ -415,14 +415,12 @@ EXPECTED_CODEX = {
     # cooling the model for the upstream's ~5 minute retry-after. The hold covers handshake
     # frames only, so it is not the bootstrap-buffering that was disabled above. A spent
     # budget reports the same overload, so admission's cooldown mirror is unchanged.
-    # Enabled on 2026-12-07 with the user's authorisation: 72h of journal showed 33% of
-    # subscription-GPT attempts refused per request with no safe window in the day, and the
-    # retry is bounded and never replays after output. Tightened on 2026-12-07 to one resend
-    # after 4s (was 2 resends, 2s then 4s) to keep ~2/3 of the recovery gain while halving
-    # extra upstream contacts against the upstream ~5m retry-after hint. Changing `enabled`
-    # or the budget is a reviewed guardrails change made in the same commit as its expectation.
+    # Disabled on 2026-12-18 under the user's multi-account risk-hardening authorisation:
+    # the prior one-resend/4s exception could contact upstream before its Retry-After.
+    # Preserve the inert bounded budget for rollback; admission owns the wait and callers
+    # receive the original overload. The fork overlay remains installed but inactive.
     "overload-retry": {
-        "enabled": True,
+        "enabled": False,
         "max-attempts": 1,
         "initial-delay": "4s",
     },
