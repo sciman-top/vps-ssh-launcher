@@ -1,5 +1,69 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-18 补充审查：证据边界与接入决策
+
+本节纠正下文过强的推论，优先于历史建议。此次只读现场回执时间为
+`2026-12-17T16:16Z`（北京时间 12 月 18 日 00:16），未发送生成探针或部署。
+Aliyun `ALIYUN_CPA_OBSERVE=OK`、五项投影 MATCH、8 模型目录一致；BWG 二进制与
+17 项投影 MATCH，但 Antigravity `account_restricted` 持久锁导致
+`DOCTOR_CONTRACT_OBSERVE_FAILED`。车道 OPEN 不等于存在有效凭据，BWG Codex、
+Antigravity 当前均无凭据。一次通过或零错误不能证明未来多账号安全。
+
+48h journal：BWG 中继 `gpt-6.2-astra` 227 条记录、163 completed，长提示缓存
+0.88、同模型 0.90；`gpt-6-astra` 16 条、14 completed，分别 0.72/0.90。
+这不是订阅 OAuth 指标。Aliyun WorkBuddy 当前名 4 条、旧名 1 条，Trae 4 条，
+多为极短请求；无长前缀候选，Trae 未上报 cached usage，不能推断缓存故障。
+审计器仅排除显式 probe 标记，统计可能含未标记验收请求和历史版本记录。
+BWG 55 次 HTTP 503 多为快速失败，客户端间隔中位数 3 秒；须关联冷却原因，
+客户端遵从 Retry-After，不能把这些数目当成 55 次供应商容量拒绝。
+
+### 授权、账号与缓存的边界
+
+- [Antigravity 条款](https://antigravity.google/terms/) 明确限制 OAuth token 在
+  官方 runtime 外直接使用及 raw model proxy。单活跃号、低 RPM、独立出口和身份句
+  替换均不改变授权范围，也没有免封证明。未来接入优先采用原版 harness 的受支持
+  接口，或有独立权益的 Gemini API；现有持久锁不自动释放。
+- [OpenAI 条款](https://openai.com/policies/terms-of-use/) 禁止共享账号凭据与规避
+  限制，但不能仅据此断言一切自用多账号代理均被禁止。客户端会话标识跨凭据复用
+  是源码事实，不能直接定性为执法信号。按用户、组织及真实额度归属隔离；额度耗尽
+  不以换号、换 key 或清冷却绕过。插件开源许可证不授予供应商服务使用权。
+- [CodeBuddy 协议](https://www.codebuddy.cn/agreement) 与
+  [Trae 当前协议](https://docs.trae.cn/ide_terms-of-service) 均有限制第三方软件或
+  自动化接入的条款；WorkBuddy 须核对实际产品合同，不能仅凭同源关系认定适用。
+- [GLM FAQ](https://docs.bigmodel.cn/cn/coding-plan/faq) 限定 Coding Plan 的支持
+  工具和产品环境；自建应用集成应核对标准 API 权益。多个 key 不等于多份套餐额度。
+- [OpenCode Go](https://opencode.ai/docs/console/go/) 明确支持符合要求的其他编码
+  客户端，要求真实客户端 UA、稳定 `x-opencode-session`；workspace keys 共享
+  订阅覆盖范围。恢复前决定 `Use balance` 是否允许超额扣余额。Go 与 GLM Coding
+  Plan 授权范围不同，不把两者合并为“仅限官方客户端”。
+- 多账号缓存隔离取决于供应商组织、区域及实现；“换号后必然全冷”和“会话亲和是
+  唯一杠杆”均过强。保持亲和可减少冷启动，但不保证命中。上游 #9130 是重启亲和
+  丢失的线索，须核对生产插件，不能由 issue 直接认定本栈存在同样缺陷。
+- [OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)
+  要求完整渲染前缀一致；15 RPM 是缓存机器溢出路由描述，不是账号安全限额。
+  文档称 GPT-5.6 及以后自动处理缓存路由，无需靠 key 优化。
+  对文档所述官方 API GPT-6.2（含 Astra/Sol），顶层 `instructions` 位于可缓存
+  断点之后、每次按 uncached 计费；可复用内容应放初始 developer 消息。此行为须
+  按实际模型和接口验证，不能静默重排现有 OAuth/中继对话或全车道改写角色。
+- [GLM 缓存文档](https://docs.bigmodel.cn/cn/guide/capabilities/cache) 的 >8K 公共
+  前缀是测试建议；不填充无用 token，差异计费说明不适用于 Coding Plan。
+- 不把身份词清洗当成防封措施，也不继续扩大替换词表。保留安全指令、技能更新、
+  代码、路径、工具结果与用户原文；日志采用计数与脱敏元数据。确有协议不兼容时
+  先做离线对照与语义回归，不能以缓存命中率代替质量证明。
+
+### 当前最值得落实的措施
+
+保留 `request-retry=0`、插件 `retry_on_4xx=0`、6h 会话亲和与现有限额。
+Codex 已授权的 `overload-retry` 是同凭据 4 秒后重发一次的明确例外；恢复 OAuth
+前须人工复核，不能声称全链路零重试。Admission 没有 TPM/支出准入预算，供应商
+控制台限额与客户端预算须覆盖共享组织/套餐，不能按 key 数量倍增。
+
+质量评估固定模型、渠道、上下文、reasoning、输出预算与工具，检查 SSE 终态、
+截断、任务正确性和约束保持。一个凭据承载全部 served/requested 名称告警，只
+证明当前保留窗口的告警集中，不能证明该账号降智。本轮相应修正 doctor 文案。
+社区 #8942 的 issue 正文不足以支持“20 分钟封号”的精确说法；下文数字不作为
+风险率或接入决策依据。现阶段不新增风控规则、账号轮换或探针频率。
+
 ## 2026-12-18 复核：按"各车道都可能多账号"前提重查
 
 本节与下节"23:32 续审"是同日并行的两次取证，结论一致；这里只写它没有覆盖的部分：

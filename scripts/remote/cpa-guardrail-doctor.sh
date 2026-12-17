@@ -3838,7 +3838,7 @@ SUBST_CREDENTIALS=$(awk '{
 }' "$SUBST_ALL_TMP" | sort -u | wc -l)
 echo "model_substitution_distinct_credentials=$SUBST_CREDENTIALS"
 rm -f "$SUBST_ALL_TMP"
-echo "model_substitution_credential_coverage=retained container logs only (168h); a single distinct credential carrying every substitution means one degraded account, not a pool-wide quality drop"
+echo "model_substitution_credential_coverage=retained container logs only (168h); concentration on one credential identifies the observed warning scope only; aliases, sample size and retained-log coverage must be checked; neither account degradation nor pool-wide quality is established"
 
 echo "==syntax=="
 if bash -n "$DIR/auto-update.sh"; then echo updater=OK; else mark_fail updater; fi
