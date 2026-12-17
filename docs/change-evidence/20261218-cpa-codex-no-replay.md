@@ -27,13 +27,13 @@
 | 层级 | 证据与边界 |
 | --- | --- |
 | repo_verified | Full 门禁 2203 passed、32 skipped、987 subtests passed；配置期望、apply 与 fixture 一致 |
-| filesystem_projected | 部署校验 host/container config SHA 相同，policy 校验通过；提交前 Observe 的 policy 对 HEAD 哈希差异为本次待提交变更，其余 16 项 MATCH |
+| filesystem_projected | 部署校验 host/container config SHA 相同，policy 校验通过；代码提交 084da524 后最终 Observe 的 17 项全部 MATCH |
 | host_loaded | 核心重启后 readiness HEALTH_OK、语义 policy OK、二进制 MATCH；未进行过载重发实测 |
 | controlled-live | 未发送供应商生成请求，避免额外消耗和账号探测 |
 | natural/live acceptance | 未来 OAuth 接入、缓存收益、质量与长期账号健康未验收 |
 
 BWG `DOCTOR_CONTRACT_OBSERVE_FAILED` 中的 Antigravity `account_restricted` 持久锁
-是既有状态，保留。提交前另有上述 HEAD 哈希差异。不得把 readiness 外推为总体 doctor
+是既有状态，保留。提交前 policy 对旧 HEAD 的预期差异已在提交后复验消除。不得把 readiness 外推为总体 doctor
 通过。保留窗口内 invalidated_oauth_token 与 served/requested 告警不证明当前账号封禁或降智。
 
 Aliyun 串行只读复验 `ALIYUN_CPA_OBSERVE=OK`，未写配置、未重启、keepalive dry-run
