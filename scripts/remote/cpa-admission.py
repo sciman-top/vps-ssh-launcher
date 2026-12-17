@@ -136,6 +136,7 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "curl/",
     "python-httpx",
     "python-requests",
+    "python-urllib",
     "undici",
     "go-http-client",
     "axios/",
@@ -714,6 +715,8 @@ STANDING_RESTRICTION_MARKERS = (
 # shape Antigravity returned in the 2026-11-06/07 wave) or in a message body.
 STANDING_RESTRICTION_REASONS = (
     "TOS_VIOLATION",
+    "TOS_VIOLATION_CONTACT_SUPPORT",
+    "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
     "POLICY_VIOLATION",
     "SERVICE_DISABLED",
     "ACCOUNT_DISABLED",
@@ -1377,7 +1380,7 @@ def protocol_errors(body_prefix: bytes, lane_name: str | None = None) -> list[An
                             errors.append(inner["error"])
                         elif inner.get("code") in (3012, 405):
                             errors.append({"code": inner["code"], "message": candidate})
-            elif lane_name == "chatgpt-oauth":
+            elif lane_name in {"chatgpt-oauth", "traework-oauth"}:
                 match = re.search(r"\{.*\}", candidate, re.DOTALL)
                 if match:
                     try:
@@ -1391,6 +1394,10 @@ def protocol_errors(body_prefix: bytes, lane_name: str | None = None) -> list[An
                             errors.append(
                                 {k: inner[k] for k in ("code", "message") if k in inner}
                             )
+                        elif lane_name == "traework-oauth" and isinstance(
+                            inner.get("code"), int
+                        ):
+                            errors.append({"code": inner["code"], "message": candidate})
             if payload is None:
                 continue
         if isinstance(payload, dict):
@@ -2362,6 +2369,7 @@ _USAGE_CACHED_PATHS: tuple[tuple[str, ...], ...] = (
     ("prompt_tokens_details", "cached_tokens"),
     ("cachedContentTokenCount",),
     ("total_cached_tokens",),
+    ("prompt_cache_hit_tokens",),
     ("cached_tokens",),
     ("cache_read_input_tokens",),
     ("cache_read_tokens",),
@@ -2416,10 +2424,22 @@ def usage_numbers(usage: Any) -> tuple[int | None, int | None, int | None]:
         tokens_input = _first_usage_int(
             usage, tuple((key,) for key in _USAGE_INPUT_KEYS)
         )
-        cache_read = _first_usage_int(usage, _USAGE_DISJOINT_CACHE_READ_PATHS)
-        cache_write = _first_usage_int(usage, _USAGE_DISJOINT_CACHE_WRITE_PATHS)
-        if cache_read is not None or cache_write is not None:
-            tokens_input = (tokens_input or 0) + (cache_read or 0) + (cache_write or 0)
+        prompt_total_reported = (
+            _usage_int(usage, ("prompt_tokens",)) is not None
+            and _usage_int(usage, ("prompt_cache_hit_tokens",)) is not None
+        )
+        if not prompt_total_reported:
+            cache_read = _first_usage_int(usage, _USAGE_DISJOINT_CACHE_READ_PATHS)
+            cache_write = _first_usage_int(usage, _USAGE_DISJOINT_CACHE_WRITE_PATHS)
+            if cache_read is not None or cache_write is not None:
+                tokens_input = (
+                    (tokens_input or 0) + (cache_read or 0) + (cache_write or 0)
+                )
+        if tokens_input is None:
+            cache_hit = _usage_int(usage, ("prompt_cache_hit_tokens",))
+            cache_miss = _usage_int(usage, ("prompt_cache_miss_tokens",))
+            if cache_hit is not None and cache_miss is not None:
+                tokens_input = cache_hit + cache_miss
     tokens_output = _first_usage_int(usage, tuple((key,) for key in _USAGE_OUTPUT_KEYS))
     tokens_cached = _first_usage_int(usage, _USAGE_CACHED_PATHS)
     return (tokens_input, tokens_cached, tokens_output)
@@ -3893,7 +3913,8 @@ AGENT_IDENTITY_SENTENCES = (
     ),
     (
         re.compile(
-            r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy|opencode)\b",
+            r"(?m)^[ \t]*you are (?:an? )?"
+            r"(?:zcode|(?:codebuddy|workbuddy)(?:[ \t]+code)?|opencode)\b",
             re.IGNORECASE,
         ),
         "You are a coding assistant",

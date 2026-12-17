@@ -3203,7 +3203,6 @@ expected = {
     ],
     "workbuddy-oauth": [
         "deepseek-v4.1-flash",
-        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash-wb",
         "hy4flash",
         "mimo-v2.6-pro",

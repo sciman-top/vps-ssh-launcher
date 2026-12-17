@@ -292,3 +292,62 @@ def test_upgrade_gate_rejects_unreviewed_shape_change(tmp_path: Path) -> None:
         )
         == 0
     )
+
+
+def test_auditor_covers_traework_zhipu_and_workbuddy_code_rebrand() -> None:
+    payload = {
+        "model": "glm-5.3-flash",
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "x-anthropic-billing-header: cc_version=2.1.321; cch=abc;\n"
+                    "You are WorkBuddy Code, an AI coding assistant.\n"
+                    "You are OpenCode, a CLI assistant.\n"
+                    "You are Trae, an AI IDE."
+                ),
+            },
+            {
+                "role": "user",
+                "content": "Keep `You are WorkBuddy Code` and `You are Trae` intact.",
+            },
+        ],
+    }
+    zhipu_report = simulate_and_audit_request(
+        "/v1/chat/completions",
+        {
+            "User-Agent": "Python-urllib/3.12",
+            "x-trae-session": "s1",
+            "x-opencode-client": "oc1",
+        },
+        payload,
+        "zhipu-coding-plan",
+    )
+    assert zhipu_report["idempotent"] is True
+    assert zhipu_report["leak_count"] == 0
+    assert "Code," not in zhipu_report["output_payload"]["messages"][0]["content"]
+
+    trae_report = simulate_and_audit_request(
+        "/v1/chat/completions",
+        {
+            "User-Agent": "Trae/1.0",
+            "x-workbuddy-trace": "wb1",
+            "x-codebuddy-id": "cb1",
+        },
+        payload,
+        "traework-oauth",
+    )
+    assert trae_report["idempotent"] is True
+    assert trae_report["leak_count"] == 0
+    assert "You are Trae" in trae_report["output_payload"]["messages"][0]["content"]
+    assert "User-Agent" in trae_report["filtered_header_names"]
+
+    # Official WorkBuddy UA must not be misflagged as a foreign_user_agent leak.
+    wb_report = simulate_and_audit_request(
+        "/v1/chat/completions",
+        {"User-Agent": "WorkBuddyCode/5.0"},
+        {"model": "glm-5.3-flash-wb", "messages": [{"role": "user", "content": "hi"}]},
+        "workbuddy-oauth",
+    )
+    assert wb_report["leak_count"] == 0
+    assert "User-Agent" in wb_report["filtered_header_names"]

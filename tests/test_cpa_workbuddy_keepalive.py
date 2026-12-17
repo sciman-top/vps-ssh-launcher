@@ -935,6 +935,74 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn('plugin.get("enabled") is True', observe_part)
         self.assertNotIn('issues.append("plugin_undeclared', observe_part)
 
+    def test_aliyun_observe_reports_cross_plugin_bare_name_ownership_collision(
+        self,
+    ) -> None:
+        """Detect live bare-name collisions (e.g. traework publishing a bare WorkBuddy pin)
+        as observe-before-enforce telemetry without failing existing flat catalog checks."""
+        source = (ROOT / "scripts" / "cpa_aliyun_guardrails.ps1").read_text(
+            encoding="utf-8"
+        )
+        start = source.index("def catalog_contract(")
+        end = source.index("\ncfg = yaml.safe_load(", start)
+        namespace: dict[str, Any] = {}
+        exec(source[start:end], namespace)
+        ownership_drift = namespace["catalog_ownership_drift"]
+
+        observe_part = source.split("$applyScript = @'", 1)[0]
+        report_at = observe_part.index('print(f"catalog_ownership mismatched=')
+        self.assertLess(report_at, observe_part.index("raise SystemExit(1)", report_at))
+        self.assertNotIn('issues.append("catalog_ownership', observe_part)
+
+        manifest: dict[str, Any] = {
+            "pooled_aliases": [],
+            "providers": [
+                {"name": "zhipu-plan", "models": [{"name": "glm-5.3-flash"}]},
+            ],
+            "oauth_model_aliases": {
+                "workbuddy-provider": [
+                    {"name": "glm-5.3-flash", "alias": "glm-5.3-flash-wb"}
+                ],
+                "traework-provider": [
+                    {"name": "deepseek-v4.1-flash", "alias": "deepseek-v4.1-flash-trae"}
+                ],
+            },
+            "plugin_routes": [
+                {
+                    "provider": "workbuddy-provider",
+                    "models": [
+                        "deepseek-v4.1-flash",
+                        "deepseek-v4.1-flash-1214",
+                        "glm-5.3-flash",
+                    ],
+                },
+                {
+                    "provider": "traework-provider",
+                    "models": ["deepseek-v4.1-flash"],
+                },
+            ],
+        }
+        published_entries = [
+            {"id": "glm-5.3-flash", "owned_by": "zhipu-plan"},
+            {"id": "glm-5.3-flash-wb", "owned_by": "workbuddy-provider"},
+            {"id": "deepseek-v4.1-flash", "owned_by": "workbuddy-provider"},
+            {"id": "deepseek-v4.1-flash-trae", "owned_by": "traework-provider"},
+            # Collision: traework dynamically claims bare deepseek-v4.1-flash-1214
+            {"id": "deepseek-v4.1-flash-1214", "owned_by": "traework-provider"},
+        ]
+        self.assertEqual(
+            ownership_drift(manifest, {"zhipu-plan"}, published_entries),
+            [
+                "deepseek-v4.1-flash-1214:owned_by=traework-provider,expected=workbuddy-provider"
+            ],
+        )
+        # Pooled aliases are explicitly allowed to resolve to either owner.
+        manifest["pooled_aliases"] = ["deepseek-v4.1-flash-1214"]
+        self.assertEqual(
+            ownership_drift(manifest, {"zhipu-plan"}, published_entries),
+            [],
+        )
+
     def test_auth_time_does_not_trigger_forced_refresh_when_iat_absent(self) -> None:
         header = (
             base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode("ascii")

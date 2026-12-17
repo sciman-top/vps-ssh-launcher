@@ -12539,3 +12539,101 @@ def test_chatgpt_oauth_reserves_slot_and_prioritizes_primary_models_over_auxilia
     state.release(held_leases["luna_3"], capacity_error=False, retry_after=None)
     assert state.inflight == 0
     assert state.pending == 0
+
+
+def test_workbuddy_code_rebrand_and_cache_hit_telemetry_and_risk_reasons() -> None:
+    """Cover Dec 2026 WorkBuddy Code rebrand, DeepSeek cache telemetry, and v8.1.29 TOS enums."""
+    neutralize_sentences = cast(Any, MODULE["neutralize_agent_identity_sentences"])
+    filter_headers = cast(Any, MODULE["filter_upstream_request_headers"])
+    usage_numbers = cast(Any, MODULE["usage_numbers"])
+    oauth_risk_signal = cast(Any, MODULE["oauth_risk_signal"])
+
+    # 1. WorkBuddy Code / CodeBuddy Code 5.0 rebrand must not leave dangling " Code".
+    assert (
+        neutralize_sentences("You are WorkBuddy Code, an AI coding assistant.")
+        == "You are a coding assistant, an AI coding assistant."
+    )
+    assert (
+        neutralize_sentences("You are CodeBuddy Code, a coding agent.")
+        == "You are a coding assistant, a coding agent."
+    )
+
+    # 2. Python stdlib urllib User-Agent (Cloudflare 1010 bot trigger) is stripped
+    # on foreign lanes while official WorkBuddy UA is preserved on workbuddy-oauth.
+    assert "User-Agent" not in filter_headers(
+        {"User-Agent": "Python-urllib/3.12"},
+        "workbuddy-oauth",
+    )
+    assert "User-Agent" not in filter_headers(
+        {"User-Agent": "Python-urllib/3.12"},
+        "zhipu-coding-plan",
+    )
+    assert (
+        filter_headers(
+            {"User-Agent": "WorkBuddyCode/5.0.0"},
+            "workbuddy-oauth",
+        )["User-Agent"]
+        == "WorkBuddyCode/5.0.0"
+    )
+
+    # 3. DeepSeek / OpenAI-compat prompt_cache_hit_tokens is recorded without
+    # double-counting cache_creation_tokens onto total prompt_tokens.
+    assert usage_numbers(
+        {
+            "prompt_tokens": 1200,
+            "completion_tokens": 50,
+            "prompt_cache_hit_tokens": 900,
+            "prompt_cache_miss_tokens": 300,
+        }
+    ) == (1200, 900, 50)
+    assert usage_numbers(
+        {
+            "prompt_tokens": 1200,
+            "completion_tokens": 50,
+            "prompt_cache_hit_tokens": 900,
+            "prompt_cache_miss_tokens": 300,
+            "cache_creation_tokens": 300,
+        }
+    ) == (1200, 900, 50)
+    assert usage_numbers(
+        {
+            "prompt_cache_hit_tokens": 800,
+            "prompt_cache_miss_tokens": 200,
+            "completion_tokens": 25,
+        }
+    ) == (1000, 800, 25)
+
+    # 4. Antigravity v8.1.29 TOS ErrorInfo reason variants latch account_restricted
+    # instead of downgrading to authentication_required.
+    for reason in (
+        "TOS_VIOLATION_CONTACT_SUPPORT",
+        "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
+    ):
+        agy_body = json.dumps(
+            {
+                "error": {
+                    "code": 403,
+                    "message": "The caller does not have permission",
+                    "status": "PERMISSION_DENIED",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                            "reason": reason,
+                        }
+                    ],
+                }
+            }
+        ).encode("utf-8")
+        assert oauth_risk_signal("antigravity-oauth", 403, agy_body) == (
+            "account_restricted",
+            None,
+        )
+
+    # 5. CPA prose-wrapped JSON error on traework-oauth unwraps structured account restriction.
+    trae_wrapped = (
+        b'upstream 403: {"error":{"code":"account_suspended","message":"banned"}}'
+    )
+    assert oauth_risk_signal("traework-oauth", 403, trae_wrapped) == (
+        "account_restricted",
+        None,
+    )

@@ -141,6 +141,53 @@ def catalog_contract(routes_manifest, host_providers, published):
     return expected, sorted(published - expected), sorted(expected - published)
 
 
+def catalog_ownership_drift(routes_manifest, host_providers, published_entries):
+    """Report declared models whose live /v1/models owned_by differs from manifest owners.
+
+    When two dynamic-catalog plugins both publish the same bare model id (for
+    example workbuddy-provider declaring a bare pin while traework-provider
+    discovers the identical slug without an exclusion or -trae alias), flat id
+    comparison reports undeclared=[], hiding cross-lane quota/risk attribution
+    collisions. Unpooled declared models must map to their declared owner(s).
+    """
+    aliases = {}
+    for provider, entries in (routes_manifest.get("oauth_model_aliases") or {}).items():
+        for entry in entries or []:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                aliases[(provider, entry["name"])] = entry.get("alias") or entry["name"]
+    owners = {}
+    for provider in routes_manifest.get("providers") or []:
+        if isinstance(provider, dict) and provider.get("name") in host_providers:
+            pname = str(provider["name"])
+            for model in provider.get("models") or []:
+                if isinstance(model, dict) and isinstance(model.get("name"), str):
+                    slug = model.get("alias") or model["name"]
+                    owners.setdefault(slug, set()).add(pname)
+    for route in routes_manifest.get("plugin_routes") or []:
+        if isinstance(route, dict) and isinstance(route.get("provider"), str):
+            pname = route["provider"]
+            for name in route.get("models") or []:
+                if isinstance(name, str):
+                    slug = aliases.get((pname, name), name)
+                    owners.setdefault(slug, set()).add(pname)
+    pooled = set(routes_manifest.get("pooled_aliases") or [])
+    mismatched = []
+    for item in published_entries or []:
+        if not isinstance(item, dict):
+            continue
+        slug = item.get("id")
+        actual = item.get("owned_by")
+        if not isinstance(slug, str) or not isinstance(actual, str) or not actual.strip():
+            continue
+        if slug in pooled or slug not in owners:
+            continue
+        expected_owners = owners[slug]
+        if actual not in expected_owners:
+            want = "|".join(sorted(expected_owners))
+            mismatched.append(f"{slug}:owned_by={actual},expected={want}")
+    return sorted(mismatched)
+
+
 # The CN host egresses from mainland China, where the OpenAI and Google OAuth
 # upstreams are region-gated, yet admission still owns the chatgpt-oauth and
 # antigravity-oauth lanes here: a credential imported by mistake is one request
@@ -341,7 +388,8 @@ if isinstance(trae_lane, dict):
 info = json.loads(Path("/opt/cliproxyapi-cn/public-route.json").read_text(encoding="utf-8"))
 req = urllib.request.Request("http://127.0.0.1:8318/v1/models", headers={"Authorization": "Bearer " + info["client_api_key"]})
 with urllib.request.urlopen(req, timeout=10) as r:
-    models = sorted(m["id"] for m in json.loads(r.read())["data"])
+    model_entries = [m for m in (json.loads(r.read()).get("data") or []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+models = sorted(m["id"] for m in model_entries)
 print(f"models_count={len(models)} models={models}")
 expected_models, undeclared, missing = catalog_contract(
     routes_manifest, compat_names, models
@@ -351,6 +399,10 @@ expected_models, undeclared, missing = catalog_contract(
 print(f"catalog_contract expected_count={len(expected_models)} undeclared={undeclared} missing={missing}")
 if undeclared:
     issues.append("catalog_undeclared:" + ",".join(undeclared))
+ownership_mismatches = catalog_ownership_drift(
+    routes_manifest, compat_names, model_entries
+)
+print(f"catalog_ownership mismatched={ownership_mismatches}")
 # Observation, not a gate (new check: observe before enforce): an enabled plugin
 # the manifest does not declare is the state before its first credential lands.
 declared_plugins = {

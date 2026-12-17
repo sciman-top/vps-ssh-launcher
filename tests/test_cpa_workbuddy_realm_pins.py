@@ -49,7 +49,6 @@ def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     wb = cn_by_provider["workbuddy-provider"]
     assert wb["models"] == [
         "deepseek-v4.1-flash",
-        "deepseek-v4.1-flash-1214",
         "glm-5.3-flash",
         "hy4flash",
         "mimo-v2.6-pro",

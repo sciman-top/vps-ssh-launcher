@@ -199,11 +199,16 @@ _COMMON_DEEPSEEK_HARNESS_LEAK = re.compile(
     r"(?m)^[ \t]*you are deepseek harness\b", re.IGNORECASE
 )
 _COMMON_ZCODE_WORKBUDDY_LEAK = re.compile(
-    r"(?m)^[ \t]*you are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+    r"(?m)^[ \t]*(?:you are (?:an? )?(?:zcode|(?:codebuddy|workbuddy)(?:[ \t]+code)?|opencode)"
+    r"|you are a coding assistant[ \t]+code)\b",
     re.IGNORECASE,
 )
 _COMMON_ANTIGRAVITY_IDENTITY_LEAK = re.compile(
     r"(?m)^[ \t]*you are antigravity,\s*a powerful agentic ai",
+    re.IGNORECASE,
+)
+_COMMON_TRAE_IDENTITY_LEAK = re.compile(
+    r"(?m)^[ \t]*you are (?:an? )?trae\b",
     re.IGNORECASE,
 )
 
@@ -218,9 +223,20 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ),
         ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
         ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("trae_identity", _COMMON_TRAE_IDENTITY_LEAK),
         ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
     ),
     "workbuddy-oauth": (
+        ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
+        ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
+        ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
+        ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
+        ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("antigravity_identity", _COMMON_ANTIGRAVITY_IDENTITY_LEAK),
+        ("trae_identity", _COMMON_TRAE_IDENTITY_LEAK),
+        ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
+    ),
+    "traework-oauth": (
         ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
         ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
         ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
@@ -236,6 +252,17 @@ _LEAK_CHECKS_BY_LANE: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
         ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
         ("antigravity_identity", _COMMON_ANTIGRAVITY_IDENTITY_LEAK),
+        ("trae_identity", _COMMON_TRAE_IDENTITY_LEAK),
+        ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
+    ),
+    "zhipu-coding-plan": (
+        ("claude_billing_header", _COMMON_BILLING_HEADER_LEAK),
+        ("claude_code_identity", _COMMON_CLAUDE_CODE_IDENTITY_LEAK),
+        ("codex_cli_identity", _COMMON_CODEX_IDENTITY_LEAK),
+        ("deepseek_harness_phrase", _COMMON_DEEPSEEK_HARNESS_LEAK),
+        ("zcode_workbuddy_identity", _COMMON_ZCODE_WORKBUDDY_LEAK),
+        ("antigravity_identity", _COMMON_ANTIGRAVITY_IDENTITY_LEAK),
+        ("trae_identity", _COMMON_TRAE_IDENTITY_LEAK),
         ("empty_metadata_shell", _COMMON_EMPTY_METADATA_SHELL),
     ),
 }
@@ -250,7 +277,11 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "anthropic-",
         "x-anthropic-",
         "x-claude-",
+        "x-codebuddy-",
+        "x-opencode-",
         "x-stainless-",
+        "x-trae-",
+        "x-workbuddy-",
         "x-zcode-",
         "x-app",
     ),
@@ -258,7 +289,11 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-codebuddy-",
+        "x-opencode-",
         "x-stainless-",
+        "x-trae-",
+        "x-workbuddy-",
         "x-zcode-",
         "x-codex-",
         "x-openai-internal-",
@@ -267,7 +302,9 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-opencode-",
         "x-stainless-",
+        "x-trae-",
         "x-zcode-",
         "x-codex-",
         "x-openai-internal-",
@@ -276,7 +313,21 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-opencode-",
         "x-stainless-",
+        "x-trae-",
+        "x-zcode-",
+        "x-codex-",
+        "x-openai-internal-",
+    ),
+    "traework-oauth": (
+        "x-anthropic-",
+        "x-app",
+        "x-claude-",
+        "x-codebuddy-",
+        "x-opencode-",
+        "x-stainless-",
+        "x-workbuddy-",
         "x-zcode-",
         "x-codex-",
         "x-openai-internal-",
@@ -285,7 +336,24 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-codebuddy-",
+        "x-opencode-",
         "x-stainless-",
+        "x-trae-",
+        "x-workbuddy-",
+        "x-codex-",
+        "x-openai-internal-",
+    ),
+    "zhipu-coding-plan": (
+        "x-anthropic-",
+        "x-app",
+        "x-claude-",
+        "x-codebuddy-",
+        "x-opencode-",
+        "x-stainless-",
+        "x-trae-",
+        "x-workbuddy-",
+        "x-zcode-",
         "x-codex-",
         "x-openai-internal-",
     ),
@@ -767,11 +835,17 @@ def _is_leaked_client_identity_header_value(
     if lane == "antigravity-oauth":
         return not bool(adm["_is_official_antigravity_header_value"](value))
     if lane in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
-        return bool(adm["_is_foreign_agent_header_value"](value))
+        return not bool(adm["_is_official_workbuddy_header_value"](value)) and bool(
+            adm["_is_foreign_agent_header_value"](value)
+        )
+    if lane == "traework-oauth":
+        return not bool(adm["_is_official_traework_header_value"](value))
     if lane == "zcode-start-plan":
         return not bool(adm["_is_official_zcode_header_value"](value)) and bool(
             adm["_is_foreign_agent_header_value"](value)
         )
+    if lane == "zhipu-coding-plan":
+        return bool(adm["_is_foreign_agent_header_value"](value))
     return False
 
 
@@ -1388,7 +1462,9 @@ def capture_loopback_request(
             "antigravity-oauth",
             "workbuddy-oauth",
             "workbuddy-intl-oauth",
+            "traework-oauth",
             "zcode-start-plan",
+            "zhipu-coding-plan",
             "chatgpt-oauth",
             "claude-oauth",
         )
