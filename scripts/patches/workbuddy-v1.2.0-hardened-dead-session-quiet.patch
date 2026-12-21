@@ -1,0 +1,243 @@
+diff --git a/workbuddy/active_ping.go b/workbuddy/active_ping.go
+index fb768fc..a445ee9 100644
+--- a/workbuddy/active_ping.go
++++ b/workbuddy/active_ping.go
+@@ -214,6 +214,9 @@ func doActivePing(authIndex, authID string, sa *storedAuth) error {
+ 	if sa == nil {
+ 		return fmt.Errorf("nil storedAuth")
+ 	}
++	if sessionIsDead(sa) {
++		return nil
++	}
+ 
+ 	key := strings.TrimSpace(authID)
+ 	if key == "" {
+diff --git a/workbuddy/checkin.go b/workbuddy/checkin.go
+index edf5915..e51ebf3 100644
+--- a/workbuddy/checkin.go
++++ b/workbuddy/checkin.go
+@@ -176,6 +176,9 @@ func processAutoCheckinAccount(f pluginapi.HostAuthFileEntry, doCheckin, doGrowt
+ 		if err != nil {
+ 			return
+ 		}
++		if sessionIsDead(sa) {
++			return
++		}
+ 		if isGlobalDomain(sa.Auth.Domain) {
+ 			// Global: never check-in, auto-claim trial. Lifecycle only.
+ 			// Invalidate cache (copy entry, set credits=nil, keep plan/checkin).
+diff --git a/workbuddy/credits_sweep.go b/workbuddy/credits_sweep.go
+index 2e20dfc..a6a78d4 100644
+--- a/workbuddy/credits_sweep.go
++++ b/workbuddy/credits_sweep.go
+@@ -97,6 +97,9 @@ func runCreditSweep() *creditsSweepReport {
+ 			report.Failed++
+ 			continue
+ 		}
++		if sessionIsDead(sa) {
++			continue
++		}
+ 		// 3. 拉积分。失败时保留上一轮快照，不写入「未知」覆盖真实数据。
+ 		cr, errFetch := creditsSweepFetchFn(sa)
+ 		if errFetch != nil || cr == nil {
+diff --git a/workbuddy/models.go b/workbuddy/models.go
+index c60530c..ed6460d 100644
+--- a/workbuddy/models.go
++++ b/workbuddy/models.go
+@@ -367,6 +367,11 @@ func fetchDynamicModelsFromStorage(authID string, storageJSON []byte) []pluginap
+ 	if inDynamicModelsFailWindow(authID) {
+ 		return staleDynamicModels(authID)
+ 	}
++	if len(storageJSON) > 0 {
++		if sa, err := parseStored(storageJSON); err == nil && sessionIsDead(sa) {
++			return staleDynamicModels(authID)
++		}
++	}
+ 	accessToken := ""
+ 	if len(storageJSON) > 0 {
+ 		if tok, ok := extractAccessToken(storageJSON); ok {
+@@ -908,7 +913,7 @@ func fetchDynamicModelsFromAnyAuth() []pluginapi.ModelInfo {
+ 			continue
+ 		}
+ 		sa, err := hostAuthGetFn(f.AuthIndex)
+-		if err != nil || sa == nil || sa.Auth.AccessToken == "" {
++		if err != nil || sa == nil || sa.Auth.AccessToken == "" || sessionIsDead(sa) {
+ 			continue
+ 		}
+ 		attempted++
+@@ -924,7 +929,7 @@ func fetchDynamicModelsFromAnyAuth() []pluginapi.ModelInfo {
+ 			continue
+ 		}
+ 		sa, err := hostAuthGetFn(f.AuthIndex)
+-		if err != nil || sa == nil || sa.Auth.AccessToken == "" {
++		if err != nil || sa == nil || sa.Auth.AccessToken == "" || sessionIsDead(sa) {
+ 			continue
+ 		}
+ 		attempted++
+diff --git a/workbuddy/session_dead_quiet_test.go b/workbuddy/session_dead_quiet_test.go
+new file mode 100644
+index 0000000..03686de
+--- /dev/null
++++ b/workbuddy/session_dead_quiet_test.go
+@@ -0,0 +1,147 @@
++package main
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
++)
++
++func makeDeadStoredAuthForQuietTest(uid, rt string) *storedAuth {
++	sa := &storedAuth{}
++	sa.Account.UID = uid
++	sa.Auth.AccessToken = "dead-access-token"
++	sa.Auth.RefreshToken = rt
++	sa.SessionDeadRefreshSHA256 = refreshTokenDigest(rt)
++	return sa
++}
++
++func TestDeadSessionSkipsCreditSweep(t *testing.T) {
++	deadSA := makeDeadStoredAuthForQuietTest("uid-dead-sweep", "rt-dead-sweep")
++	origList := creditsSweepListFn
++	origGet := creditsSweepGetFn
++	origFetch := creditsSweepFetchFn
++	origGrade := creditsSweepGradeFn
++	origPersist := creditsSweepPersistFn
++	origSleep := creditsSweepSleepFn
++	t.Cleanup(func() {
++		creditsSweepListFn = origList
++		creditsSweepGetFn = origGet
++		creditsSweepFetchFn = origFetch
++		creditsSweepGradeFn = origGrade
++		creditsSweepPersistFn = origPersist
++		creditsSweepSleepFn = origSleep
++	})
++
++	var fetchCalls int32
++	creditsSweepListFn = func() ([]pluginapi.HostAuthFileEntry, error) {
++		return []pluginapi.HostAuthFileEntry{{ID: "wb-dead", AuthIndex: "idx-dead"}}, nil
++	}
++	creditsSweepGetFn = func(authIndex string) (*storedAuth, error) {
++		return deadSA, nil
++	}
++	creditsSweepFetchFn = func(sa *storedAuth) (*creditsSummary, error) {
++		atomic.AddInt32(&fetchCalls, 1)
++		return nil, nil
++	}
++	creditsSweepGradeFn = func(authIndex, authID string, sa *storedAuth, cr *creditsSummary) creditTier {
++		return creditTierNormal
++	}
++	creditsSweepPersistFn = func() error { return nil }
++	creditsSweepSleepFn = func(time.Duration) {}
++
++	report := runCreditSweep()
++	if report == nil {
++		t.Fatal("expected non-nil sweep report")
++	}
++	if got := atomic.LoadInt32(&fetchCalls); got != 0 {
++		t.Fatalf("dead session should skip credits sweep fetch, got %d calls", got)
++	}
++	if report.Failed != 0 || report.Refreshed != 0 {
++		t.Fatalf("expected failed=0 refreshed=0 for dead session, got failed=%d refreshed=%d", report.Failed, report.Refreshed)
++	}
++}
++
++func TestDeadSessionSkipsActivePing(t *testing.T) {
++	deadSA := makeDeadStoredAuthForQuietTest("uid-dead-ping", "rt-dead-ping")
++	origSend := sendActivePingWorkbuddyFn
++	t.Cleanup(func() { sendActivePingWorkbuddyFn = origSend })
++
++	var pingCalls int32
++	sendActivePingWorkbuddyFn = func(sa *storedAuth, model string) error {
++		atomic.AddInt32(&pingCalls, 1)
++		return nil
++	}
++
++	if err := doActivePing("idx-dead-ping", "wb-dead-ping", deadSA); err != nil {
++		t.Fatalf("expected nil error when skipping dead session active ping, got %v", err)
++	}
++	if got := atomic.LoadInt32(&pingCalls); got != 0 {
++		t.Fatalf("dead session should skip active ping, got %d calls", got)
++	}
++}
++
++func TestDeadSessionSkipsAutoCheckin(t *testing.T) {
++	deadSA := makeDeadStoredAuthForQuietTest("uid-dead-ci", "rt-dead-ci")
++	var upstreamHits int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		atomic.AddInt32(&upstreamHits, 1)
++		w.WriteHeader(http.StatusUnauthorized)
++	}))
++	defer srv.Close()
++	deadSA.Auth.Domain = srv.URL
++
++	origGet := hostAuthGetFn
++	t.Cleanup(func() { hostAuthGetFn = origGet })
++	hostAuthGetFn = func(authIndex string) (*storedAuth, error) {
++		return deadSA, nil
++	}
++
++	processAutoCheckinAccount(pluginapi.HostAuthFileEntry{ID: "wb-dead-ci", AuthIndex: "idx-dead-ci"}, true, false)
++	if got := atomic.LoadInt32(&upstreamHits); got != 0 {
++		t.Fatalf("dead session should skip auto checkin, got %d upstream hits", got)
++	}
++}
++
++func TestDeadSessionSkipsDynamicModelDiscovery(t *testing.T) {
++	deadSA := makeDeadStoredAuthForQuietTest("uid-dead-models", "rt-dead-models")
++	raw, err := buildAuthFileJSON(deadSA, false, "Session dead (12153): re-login required", nil)
++	if err != nil {
++		t.Fatalf("buildAuthFileJSON: %v", err)
++	}
++	var doc map[string]any
++	if err := json.Unmarshal(raw, &doc); err != nil {
++		t.Fatalf("unmarshal: %v", err)
++	}
++
++	origCall := callModelsAPIFn
++	origList := hostAuthListFn
++	origGet := hostAuthGetFn
++	t.Cleanup(func() {
++		callModelsAPIFn = origCall
++		hostAuthListFn = origList
++		hostAuthGetFn = origGet
++	})
++
++	var calls int32
++	callModelsAPIFn = func(accessToken string) ([]pluginapi.ModelInfo, error) {
++		atomic.AddInt32(&calls, 1)
++		return nil, nil
++	}
++	hostAuthListFn = func() ([]pluginapi.HostAuthFileEntry, error) {
++		return []pluginapi.HostAuthFileEntry{{ID: "wb-dead-models", AuthIndex: "idx-dead-models"}}, nil
++	}
++	hostAuthGetFn = func(authIndex string) (*storedAuth, error) {
++		return deadSA, nil
++	}
++
++	_ = fetchDynamicModelsFromStorage("wb-dead-models-unique-test", raw)
++	_ = dynamicModelsFromCacheOrAuth()
++	if got := atomic.LoadInt32(&calls); got != 0 {
++		t.Fatalf("dead session should skip dynamic models API, got %d calls", got)
++	}
++}
+diff --git a/workbuddy/watchdog.go b/workbuddy/watchdog.go
+index 4665dd3..074b389 100644
+--- a/workbuddy/watchdog.go
++++ b/workbuddy/watchdog.go
+@@ -129,6 +129,9 @@ func runWatchdogTick() {
+ 		if errGet != nil || sa == nil {
+ 			continue
+ 		}
++		if sessionIsDead(sa) {
++			continue
++		}
+ 		if pingErr := triggerActivePing(f.AuthIndex, f.ID, sa); pingErr != nil {
+ 			log.Printf("[workbuddy] scheduled active ping account %s warning: %v", f.ID, pingErr)
+ 		}

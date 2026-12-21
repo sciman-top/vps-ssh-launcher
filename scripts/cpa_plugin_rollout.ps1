@@ -97,7 +97,7 @@ foreach ($entry in $entries) {
   }
   $localSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash.ToLowerInvariant()
   if ($localSha -ne $entry.candidate_sha256) {
-    throw "REFUSE local candidate hash mismatch for $candidate: $localSha"
+    throw "REFUSE local candidate hash mismatch for ${candidate}: $localSha"
   }
   $entry | Add-Member -NotePropertyName candidate_resolved -NotePropertyValue $candidate -Force
   Write-Host ("==> plan: {0} {1}..->{2}.. version={3}" -f $entry.name, $entry.old_sha256.Substring(0, 8), $entry.candidate_sha256.Substring(0, 8), $entry.version)

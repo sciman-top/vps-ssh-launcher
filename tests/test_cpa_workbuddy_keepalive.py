@@ -416,6 +416,14 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn("--jitter-seconds", text)
         self.assertNotIn("crontab -", text)
 
+    def test_cron_installer_remove_contract_and_mutual_exclusion(self) -> None:
+        text = CRON_SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("[switch]$Remove", text)
+        self.assertIn("Cannot specify both -Apply and -Remove.", text)
+        self.assertIn("WORKBUDDY_KEEPALIVE_CRON_REMOVED", text)
+        self.assertIn("cpa-workbuddy-keepalive-remove-backup-", text)
+        self.assertIn('rm -f "$cron_file" "$logrotate_file" "$install_path"', text)
+
     def test_delay_jitter_randomizes_inter_account_wait(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

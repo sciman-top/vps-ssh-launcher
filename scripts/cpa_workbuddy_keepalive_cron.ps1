@@ -16,17 +16,22 @@ param(
   [int]$DelayJitterSeconds = 20,
   [ValidateRange(0, 3600)]
   [int]$JitterSeconds = 900,
-  [switch]$Apply
+  [switch]$Apply,
+  [switch]$Remove
 )
 
-# Install or audit the low-frequency near-expiry WorkBuddy CN token keepalive
-# cron job on BWG. Keeps plugin `token_keepalive=false` (avoiding 6x/day full
-# pool refreshes) and refreshes only active CN accounts within LeadDays of
-# accessToken expiry via the loopback management API, serialized on the shared
-# fleet lock /run/vps-ssh-launcher-maintenance.lock.
-# Default mode is read-only; -Apply installs with backup and rollback.
+# Install, audit, or remove the low-frequency near-expiry WorkBuddy CN token
+# keepalive cron job on BWG. Keeps plugin `token_keepalive=false` (avoiding
+# 6x/day full pool refreshes) and refreshes only active CN accounts within
+# LeadDays of accessToken expiry via the loopback management API, serialized on
+# the shared fleet lock /run/vps-ssh-launcher-maintenance.lock.
+# Default mode is read-only; -Apply installs and -Remove uninstalls, both with
+# backup and rollback.
 
 $ErrorActionPreference = "Stop"
+if ($Apply -and $Remove) {
+  throw "Cannot specify both -Apply and -Remove."
+}
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "lib\project_environment.ps1")
 
@@ -56,11 +61,13 @@ $keepaliveSha256 = ([Convert]::ToHexString(
 )).ToLowerInvariant()
 
 $applyValue = if ($Apply) { "1" } else { "0" }
+$removeValue = if ($Remove) { "1" } else { "0" }
 
 $remoteCommand = @'
 set -Eeuo pipefail
 umask 077
 apply='__APPLY__'
+remove='__REMOVE__'
 schedule='__SCHEDULE__'
 lead_days='__LEAD_DAYS__'
 max_age_hours='__MAX_AGE_HOURS__'
@@ -107,18 +114,24 @@ if [ -f "$install_path" ]; then
   python3 -I "$install_path" --lead-days "$lead_days" --max-age-hours "$max_age_hours" --max-per-run "$max_per_run" || true
 fi
 
-if [ "$apply" != '1' ]; then
+if [ "$apply" != '1' ] && [ "$remove" != '1' ]; then
   echo 'MODE=OBSERVE_ONLY'
   exit 0
 fi
 
-[ -f "$mgmt_key_file" ] && [ ! -L "$mgmt_key_file" ] || { echo 'REFUSE mgmt_key_missing'; exit 10; }
-[ "$(stat -c '%a' "$mgmt_key_file")" = '600' ] || { echo 'REFUSE mgmt_key_not_600'; exit 10; }
+if [ "$apply" = '1' ]; then
+  [ -f "$mgmt_key_file" ] && [ ! -L "$mgmt_key_file" ] || { echo 'REFUSE mgmt_key_missing'; exit 10; }
+  [ "$(stat -c '%a' "$mgmt_key_file")" = '600' ] || { echo 'REFUSE mgmt_key_not_600'; exit 10; }
+fi
 
 exec 9>"$lock_file"
 flock -w 60 -x 9 || { echo 'LOCK_BUSY'; exit 75; }
 
-backup_dir="/root/cpa-workbuddy-keepalive-backup-$(date -u +%Y%m%dT%H%M%S.%NZ)"
+if [ "$remove" = '1' ]; then
+  backup_dir="/root/cpa-workbuddy-keepalive-remove-backup-$(date -u +%Y%m%dT%H%M%S.%NZ)"
+else
+  backup_dir="/root/cpa-workbuddy-keepalive-backup-$(date -u +%Y%m%dT%H%M%S.%NZ)"
+fi
 mkdir -m 700 -p "$backup_dir"
 
 backup_file() {
@@ -172,6 +185,15 @@ trap 'rollback_apply 129' HUP
 trap 'rollback_apply 130' INT
 trap 'rollback_apply 143' TERM
 
+if [ "$remove" = '1' ]; then
+  rm -f "$cron_file" "$logrotate_file" "$install_path"
+  [ ! -e "$cron_file" ] && [ ! -e "$logrotate_file" ] && [ ! -e "$install_path" ] || { echo 'REMOVE_VERIFY_FAILED'; exit 21; }
+  trap - ERR HUP INT TERM
+  echo "BACKUP_DIR=$backup_dir"
+  echo "WORKBUDDY_KEEPALIVE_CRON_REMOVED"
+  exit 0
+fi
+
 tmp_script=$(mktemp /usr/local/sbin/.cpa-workbuddy-keepalive.XXXXXX)
 printf '%s' "$script_b64" | base64 -d > "$tmp_script"
 chmod 700 "$tmp_script"
@@ -223,6 +245,7 @@ echo "WORKBUDDY_KEEPALIVE_CRON_APPLIED"
 
 $remoteCommand = $remoteCommand.
   Replace("__APPLY__", $applyValue).
+  Replace("__REMOVE__", $removeValue).
   Replace("__SCHEDULE__", $Schedule).
   Replace("__LEAD_DAYS__", [string]$LeadDays).
   Replace("__MAX_AGE_HOURS__", [string]$MaxAgeHours).

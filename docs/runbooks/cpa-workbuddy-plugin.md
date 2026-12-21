@@ -565,3 +565,11 @@ h3 仍不修改人工 `disabled`，但已确认死亡的确切 token 会被调�
 
 - **构建**：`scripts/cpa_plugin_build.ps1`——从钉定 revision 经 `git -c core.autocrlf=false archive` 导出 LF 树（2026-12-15 的 CRLF 字节身份漂移在构造上封死），按序验哈希应用补丁，gofmt 门只查补丁触及文件（上游自带 13 个脏文件基线），`go vet` + `go test -count=1 ./...` 过门后以 `-buildmode=c-shared` 构建并注入 `-X main.version=`；两次构建逐字节可复现。Trae 的 `-race` 基线对照仍是补丁 README 记载的手工步骤，不进此脚本。夹具端到端验证：dry-run → apply → 两次构建同 sha。
 - **换装**：`scripts/cpa_plugin_rollout.ps1`——JSON plan 描述一次换装的全部插件（name / candidate_path / candidate_sha256 / old_sha256 / version），按 `-Action Stage,IsolatedCheck,Swap` 三段执行：字节暂存（远端核 sha 后落位）、生产镜像 `--network none` 隔离注册断言、维护锁+排空锁内一次容器重建换全部插件（任一检查失败自动恢复全部备份件；镜像与配置前后断言不变）。多插件同重建是 12-14 实证的最省窗口做法；历史 outputs/ 脚本保留作逐代台账。
+
+### 死号背景轮询静默：WB `1.2.0-hardened.3`（2026-12-21）
+
+12-18/19 两批 CN 会话因服务端 `12153` 失效后，插件仍每小时对死号打 `get-user-resource`、每 4 小时打 `models` / `active ping` / `checkin`，持续制造无效 401。
+
+- **补丁**：在 `hardened.2` 之上叠加 `scripts/patches/workbuddy-v1.2.0-hardened-dead-session-quiet.patch`（SHA `08490b3a…`），让已标 `session_dead` 的账号跳过 `credits sweep`、`watchdog/active ping`、`auto checkin/growth` 与动态模型发现；同 UID 重登换新 refresh token 后自动恢复。
+- **构建与部署**：WSL Ubuntu-24.04、Go 1.26.10，`go vet` 与全量 `go test -race -count=1 ./...`（166.6s）通过；LF 产物 `1.2.0-hardened.3`（SHA `a4ca85d3…`，8,554,368 字节）经 `scripts/cpa_plugin_rollout.ps1` 完成暂存、生产镜像 `--network none` 隔离加载与维护锁/排空锁内原子替换（备份 `/opt/cliproxyapi-cn/backups/20261221T104804.322046275Z-wb-dead-session-quiet-120h3`），镜像与配置未变。完整台账见 [12-21 变更记录](../change-evidence/20261221-aliyun-wb-dead-session-quiet-and-bwg-cron-cleanup.md)。
+- **回滚**：在维护锁与排空锁内从上述备份原子恢复 `workbuddy-provider.so`（核对 SHA `5594365b1616bc62e457cdae3b9d0284dadce53789d6ee2c3996f804dd8cd6f6`）并 `docker compose -f /opt/cliproxyapi-cn/compose.yml up -d --force-recreate --pull never`，核对注册版本 `1.2.0-hardened.2`。只回退插件，不动认证目录与配置。

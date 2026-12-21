@@ -218,8 +218,8 @@ blob 索引随基底移动。
 
 ## WorkBuddy 插件现役补丁
 
-Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.2`，sha `5594365b1616bc62e457cdae3b9d0284dadce53789d6ee2c3996f804dd8cd6f6`，
-2026-12-14 上线）由下面两层补丁依次叠在纯净 `workbuddy-provider-v1.2.0`（`92eee11`）上构成。
+Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f071c551a537ebc9108e1efeb71e1185ad5a3a23beef8bc35460`，
+2026-12-21 上线）由下面三层补丁依次叠在纯净 `workbuddy-provider-v1.2.0`（`b86e9b03`）上构成。
 
 1. `workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`）
    ——会话代际加固，须先应用（2026-12-13；8 个 diff 头，对纯净 v1.2.0 `git apply --check` 零冲突）。
@@ -238,12 +238,18 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.2`，sha `5594365b1616bc
    窗口自首次分配起固定 1h、命中不续期，多账号池里活跃会话每小时被重新分配、下一轮缓存
    全冷；本层改为自会话最近一次 pick 起算的 6h 滑动窗口（与网关 `routing.session-affinity-ttl: 6h`
    同一契约），并加两条测试钉住"命中续期"与默认值。上游至 v1.2.2 仍是固定 1h、没有配置
-   开关；下次把叠层移到新基底时两层都要带上。
+   开关；下次把叠层移到新基底时三层都要带上。
+3. `workbuddy-v1.2.0-hardened-dead-session-quiet.patch`（sha `08490b3a8f52f6cf9bc5d2b1c8ea5f36cdc8ce4532ee443db3835bf4390d9ab8`）
+   ——已死会话静默，须在第 2 层之后应用（2026-12-21；6 个 diff 头：`credits_sweep.go`、
+   `watchdog.go`、`active_ping.go`、`checkin.go`、`models.go` 及新增竞态回归
+   `session_dead_quiet_test.go`）。已标 `session_dead`（12153）的账号在每小时积分扫描、
+   每 4 小时定时探活、自动签到/成长中心与动态模型发现中均跳过上游调用，避免死会话持续
+   制造无效 401 噪声；同 UID 重登换新 refresh token 后自动恢复正常轮询。
 
-**溯源（2026-12-15 核对）**：从纯净 v1.2.0 起在全新克隆里依次应用两层补丁，用
-`CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -ldflags "-s -w -X main.version=1.2.0-hardened.2"`
-重建得到 `5594365b…`，与部署件逐字节一致；只应用第 1 层时得到的树与 `1.2.0-hardened.1`
-的构建输入逐文件相同。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)
+**溯源（2026-12-21 核对）**：从纯净 v1.2.0（LF `git archive`）依次应用三层补丁，经
+`go vet ./...` 与 `go test -race -timeout 6m -count=1 ./...`（166.6s）后，用
+`CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -ldflags "-s -w -X main.version=1.2.0-hardened.3"`
+构建得 `a4ca85d3…`（8,554,368 字节）。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)
 与 [插件 runbook](../../docs/runbooks/cpa-workbuddy-plugin.md)。
 
 `workbuddy-v1.0.2-hardened-session-generation.patch`（**已被上一项取代，留作溯源对照**）
