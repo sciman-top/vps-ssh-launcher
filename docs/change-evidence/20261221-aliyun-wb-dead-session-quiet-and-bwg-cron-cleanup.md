@@ -68,3 +68,14 @@
   - 3 枚 Trae CN 账号全部持久化 `oauthClientId=en1oxy7wnw8j9n`、`refreshedAt=2026-12-21T11:27:34Z`、假死 `note` 自动清空、JWT 有效期全部续至 `2027-01-04 19:27:34+08`；
   - 同期 3 枚 WorkBuddy CN 账号全部 `active ping success`。
 - **回滚**：在维护锁与排空锁内自 `/opt/cliproxyapi-cn/backups/20261221T112632.803432102Z-trae-keepalive-clientid-108h2` 原子恢复 `traework-provider.so`（核对 SHA `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`）并重建 `cli-proxy-api-cn`，核对注册版本 `1.0.8-hardened.1`。
+
+## 受控实战验收（`live_accepted`，`12:27Z` / 北京 `20:27`）
+
+经 Aliyun 本机回环 admission `127.0.0.1:8318`，各发 1 次零重试最小 `PONG` 请求（间隔 6s）：
+
+| 渠道 / 模型 | HTTP | 耗时 | `served_model` | `finish_reason` | 内容 | Token | 结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| WorkBuddy `deepseek-v4.1-flash` | `200` | `0.50s` | `deepseek-v4.1-flash` | `stop` | `PONG` | `12 / 2` | **`LIVE_ACCEPTED`** |
+| Trae `deepseek-v4.1-flash-trae` | `200` | `1.23s` | `deepseek-v4.1-flash` | `stop` | `PONG` | `38 / 13` | **`LIVE_ACCEPTED`** |
+
+- 验收后 `/healthz`：`status=ok`，全部 6 条车道 `hold_reason=null`、无冷却、无异常。
