@@ -226,11 +226,17 @@ done
 echo "REGISTRATIONS_MATCHED=$registered/$PLUGIN_COUNT"
 echo "FAULT_LINES=$(grep -ciE 'panic:|fatal error|failed to load|exec format error' "$STAGE/start.log" || true)"
 echo "PLUGIN_ERROR_LINES=$(grep -ciE '\[(workbuddy|traework)\].*(error|fatal)' "$STAGE/start.log" || true)"
-grep -iE '\[(workbuddy|traework)\].*(error|fatal)' "$STAGE/start.log" | sed -E 's/(token|key|secret|sid)[=:][^ ,]+/\1=<redacted>/Ig' | cut -c1-200 | head -5
-rm -rf --one-file-system "$STAGE"
+# Diagnostic echo of the (usually empty) plugin error lines: grep exits 1 on
+# zero matches, and pipefail turns that into a script exit on the success
+# path (first hit 2026-12-21 after the dead-session quieting emptied the log).
+grep -iE '\[(workbuddy|traework)\].*(error|fatal)' "$STAGE/start.log" | sed -E 's/(token|key|secret|sid)[=:][^ ,]+/\1=<redacted>/Ig' | cut -c1-200 | head -5 || true
 echo "LEFTOVER_CONTAINERS=$(docker ps -a --filter name="$NAME" -q | wc -l)"
+# All start.log consumers must run BEFORE the stage cleanup below: the
+# deleted-file grep reads as "" under `|| true` and would misreport
+# ISOLATED_FAULT_LINES_PRESENT on the success path (2026-12-21).
 [ "$registered" = "$PLUGIN_COUNT" ] || { echo ISOLATED_REGISTRATION_INCOMPLETE; exit 20; }
 [ "$(grep -ciE 'panic:|fatal error|failed to load|exec format error' "$STAGE/start.log" || true)" = 0 ] || { echo ISOLATED_FAULT_LINES_PRESENT; exit 20; }
+rm -rf --one-file-system "$STAGE"
 echo ISOLATED_CHECK_DONE
 '@
   $isolatedPayload = $isolatedPayload.

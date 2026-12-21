@@ -2,11 +2,28 @@
 
 ## CPA 当前补丁
 
-`cpa-v8.1.31-daily-cap-overload-retry.patch`（sha `6c97f09611e5f5c8f6b55685859c7ad58fd170f3f5a822083b0891dc8e3c5cab`）
-基于上游 `v8.1.31` / `4bcc50d0f164888104a1b64a79bb95dd3a459965`，是这一代 fork
-二进制的**现役构建输入**（2026-12-18 换芯；叠层身份不变：
+`cpa-v8.1.34-daily-cap-overload-retry.patch`（sha `0a515382cd62e3bbb29a963ceee4a02c6f943a2d2a8ff80ae5652314cd324486`）
+基于上游 `v8.1.34` / `d5188c8374c4d56b4981921ce016b9be9680dd3b`，是这一代 fork
+二进制的**现役构建输入**（2026-12-21 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：三路合并零冲突；
+**本代唯一归并适配** = 握手期过载重试的 resend 不再在首次 Do 之后调
+`httpReq.GetBody()`——上游 v8.1.32 起 `helps.StreamRequestClient.Do` 在 Do 返回时
+把 `GetBody` 换成恒返 `io.ErrClosedPipe` 的闭包（buffer-release 优化），首次全量门按
+`MERGED_UNIQUE_FAILURES` 阻断后改为「首次 doCodexRequest 前捕获原始 GetBody 闭包，
+resend 用捕获版并统一走 `StreamRequestClient`」。`REPRO_IDENTICAL`（tracked 内容）
+与 `OVERLAY_VET_OK` 通过；合并树独有失败为零（`cmd/server` 并行窗 bind 抖动
+`FLAKY_ISOLATED_OK`，两树串行全绿）。本地 WSL（`go1.26.10 linux/amd64`）编译二进制
+`9b58dc612547a1187bcf91cf7d2724fa2d387857b64a8a0af998ad7241e29a85`，派生镜像
+`cli-proxy-api-fork:v8.1.34-daily-cap-overload-retry-hold-bound`
+（`sha256:95addeeadef12214c46abf01bfbda30559978868cf6c8b287c4be3483b8fe640`，
+base `eceasy/cli-proxy-api:v8.1.34@sha256:f5b2697c…`）。台账见
+[2026-12-21 换芯回执](../../docs/change-evidence/20261221-bwg-aliyun-cpa-v8134-swap-and-wb-v122-hardened1.md)。
+
+`cpa-v8.1.31-daily-cap-overload-retry.patch`（sha `6c97f09611e5f5c8f6b55685859c7ad58fd170f3f5a822083b0891dc8e3c5cab`）
+基于上游 `v8.1.31` / `4bcc50d0f164888104a1b64a79bb95dd3a459965`（**已被 v8.1.34
+版取代，留作溯源对照**；2026-12-17/18 换芯；叠层身份不变）。
 移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`：零冲突，`REPRO_IDENTICAL`
 与 `OVERLAY_VET_OK` 一次通过；合并树仅 `internal/cmd` 并行时序抖动，隔离串行复跑
 `FLAKY_ISOLATED_OK`；纯净树基线 `PRISTINE_GATE_DONE rc=1 fails=1 baseline_only=true`，
@@ -218,11 +235,21 @@ blob 索引随基底移动。
 
 ## WorkBuddy 插件现役补丁
 
-Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f071c551a537ebc9108e1efeb71e1185ad5a3a23beef8bc35460`，
-2026-12-21 上线）由下面三层补丁依次叠在纯净 `workbuddy-provider-v1.2.0`（`b86e9b03`）上构成。
+Aliyun 现役 `workbuddy-provider.so`（`1.2.2-hardened.1`，sha `6d8c1aa4707c201af4ceb8a38c157dbf91d40f9f2d09f5e45763f6ea5fd5424e`，
+2026-12-21 上线）由下面三层补丁依次叠在纯净 `workbuddy-provider-v1.2.2`（`d0f9f046`）上构成。
+上游 v1.2.1/1.2.2 delta = keepalive 统一为每 8h 主动续期 + 24h 临期兜底（与 Trae
+1.0.8 采纳的续期语义同源）。`-race` 在纯净 v1.2.2 即有既有竞态族（`TestPruneGrowthLocksRemovesStale` /
+`TestSlowConfigUnchangedStaysQuiet` 逐次不定，栈均为上游代码 × 上游测试捕获缓冲，
+与我方叠层零交集）——阻塞门 = `go vet` + 非 race 全量（Trae 1.0.8 先例）。
 
-1. `workbuddy-v1.2.0-hardened-session-generation.patch`（sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`）
-   ——会话代际加固，须先应用（2026-12-13；8 个 diff 头，对纯净 v1.2.0 `git apply --check` 零冲突）。
+1. `workbuddy-v1.2.2-hardened-session-generation.patch`（sha `96a468f738d0c7031f5e704ba4ad058f6ebcd8a7286223a3a6aded0a447cfaee`）
+   ——会话代际加固，须先应用（2026-12-21 自 v1.2.0 版三路合并移植；8 个 diff 头不变）。
+   三个冲突文件的裁决：`authfile.go` 两侧新增字段全保留（我方 session_dead digest 记账
+   × 上游 refreshedAt 顶层透传）、`keepalive.go` 保留我方 3 参 `persistAuthTokens`
+   防陈旧写并吸收上游 `sa.RefreshedAt` 记录行、`main.go` storedAuth 结构体两字段全保留；
+   其余 5 文件 hunk 与 v1.2.0 版逐字节一致。
+   上一代移植（v1.2.0 基底，sha `5d26c2973a431f0b16663da5a039a05cb0e5df41676555b9fba9c8153fa4c0f8`，2026-12-13）
+   单独应用得到 `1.2.0-hardened.1`（sha `6e238fb4…`）。
    单独应用得到上一代生产件 `1.2.0-hardened.1`（sha `6e238fb4…`）。
    内容是 12-08 的会话代际加固原样移植：已确认死亡（12153）的会话按 refresh token 的
    SHA-256 登记，scheduler、换号、执行入口与刷新单飞一并拦截，同 UID 重登换 token 后
@@ -238,7 +265,7 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f0
    窗口自首次分配起固定 1h、命中不续期，多账号池里活跃会话每小时被重新分配、下一轮缓存
    全冷；本层改为自会话最近一次 pick 起算的 6h 滑动窗口（与网关 `routing.session-affinity-ttl: 6h`
    同一契约），并加两条测试钉住"命中续期"与默认值。上游至 v1.2.2 仍是固定 1h、没有配置
-   开关；下次把叠层移到新基底时三层都要带上。
+   开关；2026-12-21 叠层移到 v1.2.2 基底时本层三层已随迁（第 2/3 层对 v1.2.2 原样零冲突）。
 3. `workbuddy-v1.2.0-hardened-dead-session-quiet.patch`（sha `08490b3a8f52f6cf9bc5d2b1c8ea5f36cdc8ce4532ee443db3835bf4390d9ab8`）
    ——已死会话静默，须在第 2 层之后应用（2026-12-21；6 个 diff 头：`credits_sweep.go`、
    `watchdog.go`、`active_ping.go`、`checkin.go`、`models.go` 及新增竞态回归
@@ -246,10 +273,12 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f0
    每 4 小时定时探活、自动签到/成长中心与动态模型发现中均跳过上游调用，避免死会话持续
    制造无效 401 噪声；同 UID 重登换新 refresh token 后自动恢复正常轮询。
 
-**溯源（2026-12-21 核对）**：从纯净 v1.2.0（LF `git archive`）依次应用三层补丁，经
+**溯源（上一代 2026-12-21 核对）**：从纯净 v1.2.0（LF `git archive`）依次应用三层补丁，经
 `go vet ./...` 与 `go test -race -timeout 6m -count=1 ./...`（166.6s）后，用
 `CGO_ENABLED=1 go build -trimpath -buildmode=c-shared -ldflags "-s -w -X main.version=1.2.0-hardened.3"`
-构建得 `a4ca85d3…`（8,554,368 字节）。构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)
+构建得 `a4ca85d3…`（8,554,368 字节）。现役 1.2.2-hardened.1 的溯源与门禁差异
+（-race 基线判）见 [2026-12-21 换芯回执](../../docs/change-evidence/20261221-bwg-aliyun-cpa-v8134-swap-and-wb-v122-hardened1.md)。
+构建、隔离加载与部署见 [fork 构建 runbook](../../docs/runbooks/cpa-fork-image-derivation-rfc.md)
 与 [插件 runbook](../../docs/runbooks/cpa-workbuddy-plugin.md)。
 
 `workbuddy-v1.0.2-hardened-session-generation.patch`（**已被上一项取代，留作溯源对照**）
