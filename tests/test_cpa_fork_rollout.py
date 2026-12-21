@@ -377,7 +377,7 @@ class CpaForkRolloutScriptTests(unittest.TestCase):
             "SWAP_OK",
             "PROVENANCE_OK",
             "[int]$MinModels = 5",
-            "plugin registered plugin_id=workbuddy-provider .*version=1\\.2\\.0-hardened\\.2",
+            "plugin registered plugin_id=workbuddy-provider .*version=1\\.2\\.2-hardened\\.1",
             "SAME_TAG_REBUILD",
             "BASE_DIGEST_DRIFT",
             "BASE_DIGEST_MISMATCH",
