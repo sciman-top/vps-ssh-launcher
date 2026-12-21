@@ -42,3 +42,16 @@
 ## 新发现（待用户裁决，未改动）
 
 - `-Observe` 报 `ALIYUN_CPA_OBSERVE=DRIFT`，唯一漂移项为 `catalog_contract expected_count=8 undeclared=['qwen4-max'] missing=[]`（上游 WorkBuddy CN 动态目录新增模型）。准入层已按 fail-closed 拦截，本次未改动模型目录，留待用户裁决摘名（入 `plugin_exclusions`）或开名。
+
+### 3. Aliyun Trae CN 插件升级 `1.0.8-hardened.1` 与 `-Observe` 健康监测补齐（`11:10Z`）
+
+- **背景**：只读核对发现 Aliyun 上原有 2 枚 Trae CN 账号（`traework-2126930776959564`、`traework-3884995503728436`）在 12-21 `00:00:44`（UTC+8）同时被标记 `Session expired (refresh token dead): re-login required`；现役 `1.0.6-hardened.1` 仅在临期 24h 且按天去重刷新，导致 6–7 天未刷新而错过续期窗口；且 `-Observe` 原无 Trae 会话健康监测。
+- **构建与测试**（WSL Ubuntu-24.04、Go `1.26.10`、纯净 LF `traework-provider-v1.0.8` `9b81b59e` + 既有 `traework-v1.0.6-hardened-session-affinity.patch` 零冲突）：
+  - 引入上游 `v1.0.7`/`v1.0.8` 的 7–8 小时主动续期（每小时检查网格 + `refreshedAt` 落盘 + 429 分类 + 手动强制刷新），同时保留 6h 滑动会话粘性；
+  - `go vet ./...`、`go test -count=1 ./...`（4.58s）通过；
+  - LF 产物 `traework-provider-1.0.8-hardened.1.so` SHA-256 `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`（8,690,752 字节）。
+- **暂存、隔离加载与换装**（Aliyun，`11:10Z`）：
+  - 隔离加载（生产镜像、`--network none`、空凭据）：`version=1.0.8-hardened.1`、`REGISTRATIONS_MATCHED=1/1`、`FAULT_LINES=0`。
+  - Swap 预演 & `-Apply`：维护锁与 admission 排空锁内 `ALL_LANES_IDLE`；旧件备份 `/opt/cliproxyapi-cn/backups/20261221T111049.219575727Z-trae-keepalive-108h1`（旧 SHA `8bf89183…`）；`PLUGINS_PARAMETERIZED_DEPLOYED … config_unchanged=1 image_unchanged=1`。已清理 `/root/cpa-plugins-trae-20261221` 暂存目录。
+- **观测补齐与部署后复核**：`scripts/cpa_aliyun_guardrails.ps1 -Observe` 新增 `==trae-session-health==` 段落，区分 `access_alive`（Access Token 未过期）、`refresh_dead`（被插件标了 refresh 失败）与 `needs_relogin`（Access Token 已过期或文件损坏）。部署后实测发现：3 枚 Trae CN 账号（含 `19:03` 刚登录仅 8 分钟的新号 `1738751214367913`）在 `19:13:29` 均通过 `active ping`（`doubao-seed-2.2-turbo`）且积分/签到正常，但在 `19:11:51` 的 `[keepalive]` 均报 `refresh token expired`。这证实 3 枚号在 14 天 Access Token 有效期内（12-27 / 12-28 / 01-04）均正常可用，但插件当前对 Trae CN 的上游 refresh 接口调用失败，需待上游修复 refresh 链路或在 14 天到期前人工重登。
+- **回滚**：在维护锁与排空锁内自 `/opt/cliproxyapi-cn/backups/20261221T111049.219575727Z-trae-keepalive-108h1` 原子恢复 `traework-provider.so`（核对 SHA `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`）并重建 `cli-proxy-api-cn`，核对注册版本 `1.0.6-hardened.1`。

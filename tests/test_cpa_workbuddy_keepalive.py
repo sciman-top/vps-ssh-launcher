@@ -662,6 +662,9 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         # -Observe: a pending re-login is surfaced loudly but stays an observation.
         self.assertIn("grep -E '^WORKBUDDY_SESSION_HEALTH '", ps1)
         self.assertIn("WORKBUDDY_RELOGIN_REQUIRED count=", ps1)
+        self.assertIn("==trae-session-health==", ps1)
+        self.assertIn("trae_session_health=total:", ps1)
+        self.assertIn("TRAE_RELOGIN_REQUIRED count=", ps1)
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"', ps1)
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=DRIFT${WB_RELOGIN}"', ps1)
 

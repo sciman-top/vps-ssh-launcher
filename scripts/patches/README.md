@@ -258,22 +258,13 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f0
 ## Trae 插件现役补丁
 
 `traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
-基于同一仓库的 `traework-provider-v1.0.6`，是 Aliyun 现役 `traework-provider.so`
-（`1.0.6-hardened.1`）的构建输入（2026-12-14 上线；2 个 diff 头，对纯净 v1.0.6
-`git apply --check` 零冲突）。内容与 WorkBuddy 第 2 层逐函数对应：粘性窗口改为自最近一次
-pick 起算的 6h 滑动。Trae 多一条既有的"账号超过并发软上限时改绑到更空闲账号"分支，续期
-加在两处命中返回之前。基底选现役的 v1.0.6（单变量：只改粘性），不混入上游 v1.0.7 / v1.0.8
-的内置令牌续期改动；上游至 v1.0.8 仍是固定 1h。Trae 模块的竞态门只能按"相对基线零新增"
-判：上游自身带 `-race` 有 6 个既有失败（测试 Cleanup 改写全局变量，与包级 watchdog
-goroutine 读竞争），候选的失败集与竞态点集合同纯净基线，会话路由测试单独带竞态干净。
-
-**产物字节身份**：现役件 sha `25239f84755562170896e4f89ff2882487e1881c1e7f1368bdc7e63af84f31f9`
-由一份 Windows CRLF 检出的源码树构建（两次构建相同）。对纯净树应用本补丁后按 LF 构建
-得到 `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`（同样确定性）。
-两者差异仅限 cgo 生成符号名里的源码哈希、`//go:embed panel.html` 的行尾与由此派生的
-build ID；`.text` 与数据段逐字节相同。以后从本补丁重建时按 LF 构建并换上 `8bf89183…`，
-在那之前现役件以 `25239f84…` 为准。源码检出须用 LF（`core.autocrlf=false` 或
-`git archive`），否则重建件的哈希会随行尾漂移。
+对 `traework-provider-v1.0.6` 与 `traework-provider-v1.0.8`（`9b81b59e`）均 `git apply --check` 零冲突。
+Aliyun 现役 `traework-provider.so`（`1.0.8-hardened.1`，2026-12-21 上线）由该补丁叠在纯净 LF `traework-provider-v1.0.8`
+上构建，引入上游 1.0.7/1.0.8 的 7–8 小时主动令牌续期并保留 6h 滑动会话粘性：
+- LF 产物 sha `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`（8,690,752 字节）；
+- 上一代现役 `1.0.6-hardened.1` LF 产物 sha `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`（已备份）。
+Trae 模块的竞态门仍按"相对基线零新增"判（上游自身带 `-race` 有 6 个既有失败，见 12-14 复核）；`go vet ./...`
+与 `go test -count=1 ./...` 须全通过。源码检出须用 LF（`core.autocrlf=false` 或 `git archive`），否则重建件的哈希会随行尾漂移。
 
 ## WorkBuddy 插件历史补丁归档索引
 

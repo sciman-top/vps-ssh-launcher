@@ -563,6 +563,54 @@ else
   echo "wb_sweep=NO_DATA"
 fi
 
+echo "==trae-session-health=="
+python3 - <<'PY'
+import base64, glob, json, os, time
+
+auth_dir = "/opt/cliproxyapi-cn/auth"
+refresh_dead_markers = ("session expired", "refresh token dead", "re-login required")
+now = time.time()
+total = alive = dead = disabled = refresh_dead = 0
+relogin_ids = []
+
+def jwt_expired(tok):
+    if not isinstance(tok, str) or tok.count(".") < 2:
+        return False
+    try:
+        p = tok.split(".")[1]
+        p += "=" * (-len(p) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(p.encode()).decode("utf-8", "ignore")).get("exp")
+        return isinstance(exp, (int, float)) and exp > 0 and exp <= now
+    except Exception:
+        return False
+
+for path in sorted(glob.glob(os.path.join(auth_dir, "traework-*.json"))):
+    total += 1
+    short_id = os.path.basename(path)[:-5]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        dead += 1
+        relogin_ids.append(short_id)
+        continue
+    if data.get("disabled") is True:
+        disabled += 1
+        continue
+    note = str(data.get("note") or "").lower()
+    if jwt_expired(data.get("token")):
+        dead += 1
+        relogin_ids.append(short_id)
+    else:
+        alive += 1
+        if any(m in note for m in refresh_dead_markers):
+            refresh_dead += 1
+
+print(f"trae_session_health=total:{total} access_alive:{alive} refresh_dead:{refresh_dead} needs_relogin:{dead} disabled:{disabled}")
+if dead > 0:
+    print(f"TRAE_RELOGIN_REQUIRED count={dead} ids={','.join(relogin_ids)} action=re-login_on_aliyun_management_plane")
+PY
+
 echo "==credential-ban-signals=="
 # The same evidence the BWG doctor reads: the live container log plus
 # whatever the recreate paths harvested before discarding a container.
