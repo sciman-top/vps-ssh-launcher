@@ -257,12 +257,15 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.0-hardened.3`，sha `a4ca85d3bc77f0
 
 ## Trae 插件现役补丁
 
-`traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
-对 `traework-provider-v1.0.6` 与 `traework-provider-v1.0.8`（`9b81b59e`）均 `git apply --check` 零冲突。
-Aliyun 现役 `traework-provider.so`（`1.0.8-hardened.1`，2026-12-21 上线）由该补丁叠在纯净 LF `traework-provider-v1.0.8`
-上构建，引入上游 1.0.7/1.0.8 的 7–8 小时主动令牌续期并保留 6h 滑动会话粘性：
-- LF 产物 sha `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`（8,690,752 字节）；
-- 上一代现役 `1.0.6-hardened.1` LF 产物 sha `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`（已备份）。
+Aliyun 现役 `traework-provider.so`（`1.0.8-hardened.2`，2026-12-21 上线）由下面两层补丁依次叠在纯净 LF `traework-provider-v1.0.8`（`9b81b59e`）上构成：
+
+1. `traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
+   ——6h 滑动会话粘性（对 `v1.0.6` 与 `v1.0.8` 均 `git apply --check` 零冲突）。
+2. `traework-v1.0.8-hardened-keepalive-client-id.patch`（sha `0f85207da5c0cb7cdb7956dc053122deb261a02d07bf044994fd46c36ecc6f1e`）
+   ——修复面板浏览器登录账号（`ClientID = en1oxy7wnw8j9n`）在保活刷新时因写死旧 IDE `ClientID = ono9krqynydwx5` 被拒为 `refresh token is not matched to the client` 的根因；命中后持久化 `oauthClientId` 实现单包直达，并自动清除残留的 `Session expired (refresh token dead)` 假死 `note`（不碰自定义 `note`，对 401/403/429 零重试）。
+
+- 现役 LF 产物 sha `9799601eda52e047d7a87e85fb438762bbbe0a76f855191404e68f90ebea9223`（8,690,752 字节）；
+- 上一代 `1.0.8-hardened.1` sha `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`（已备份）。
 Trae 模块的竞态门仍按"相对基线零新增"判（上游自身带 `-race` 有 6 个既有失败，见 12-14 复核）；`go vet ./...`
 与 `go test -count=1 ./...` 须全通过。源码检出须用 LF（`core.autocrlf=false` 或 `git archive`），否则重建件的哈希会随行尾漂移。
 

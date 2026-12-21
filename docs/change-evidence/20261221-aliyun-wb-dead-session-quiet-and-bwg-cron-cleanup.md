@@ -55,3 +55,16 @@
   - Swap 预演 & `-Apply`：维护锁与 admission 排空锁内 `ALL_LANES_IDLE`；旧件备份 `/opt/cliproxyapi-cn/backups/20261221T111049.219575727Z-trae-keepalive-108h1`（旧 SHA `8bf89183…`）；`PLUGINS_PARAMETERIZED_DEPLOYED … config_unchanged=1 image_unchanged=1`。已清理 `/root/cpa-plugins-trae-20261221` 暂存目录。
 - **观测补齐与部署后复核**：`scripts/cpa_aliyun_guardrails.ps1 -Observe` 新增 `==trae-session-health==` 段落，区分 `access_alive`（Access Token 未过期）、`refresh_dead`（被插件标了 refresh 失败）与 `needs_relogin`（Access Token 已过期或文件损坏）。部署后实测发现：3 枚 Trae CN 账号（含 `19:03` 刚登录仅 8 分钟的新号 `1738751214367913`）在 `19:13:29` 均通过 `active ping`（`doubao-seed-2.2-turbo`）且积分/签到正常，但在 `19:11:51` 的 `[keepalive]` 均报 `refresh token expired`。这证实 3 枚号在 14 天 Access Token 有效期内（12-27 / 12-28 / 01-04）均正常可用，但插件当前对 Trae CN 的上游 refresh 接口调用失败，需待上游修复 refresh 链路或在 14 天到期前人工重登。
 - **回滚**：在维护锁与排空锁内自 `/opt/cliproxyapi-cn/backups/20261221T111049.219575727Z-trae-keepalive-108h1` 原子恢复 `traework-provider.so`（核对 SHA `8bf89183172aeacbde27d027839f0673b161a2d6297e9e9baa17db880b9099dd`）并重建 `cli-proxy-api-cn`，核对注册版本 `1.0.6-hardened.1`。
+
+### 4. Aliyun Trae CN 续期 `ClientID` 错配根因修复 `1.0.8-hardened.2`（`11:26Z`）
+
+- **根因定位**：`browserlogin.go` 浏览器授权登录使用 `browserLoginClientID = "en1oxy7wnw8j9n"`（TRAE SOLO），而 `keepalive.go` 写死了旧 Trae IDE 的 `oauthClientID = "ono9krqynydwx5"`，导致上游 `ExchangeToken` 返回 `refresh token is not matched to the client`，插件随后把所有浏览器登录的 Trae CN 账号误标为 `session-dead`。
+- **补丁与测试**：新增第 2 层叠层补丁 `scripts/patches/traework-v1.0.8-hardened-keepalive-client-id.patch`（SHA-256 `0f85207da5c0cb7cdb7956dc053122deb261a02d07bf044994fd46c36ecc6f1e`）：`keepaliveExchange` 在明确收到 `refresh token is not matched to the client` 时自动切换备用 ClientID（仅此错误触发，对 401/403/429 零重试），命中后持久化 `oauthClientId` 供后续单包直达，并自动清除残留的假死 `note`。`go vet ./...`、`go test -count=1 ./...`（4.71s）与定向 `-race`（1.06s）全通过；LF 产物 `1.0.8-hardened.2` SHA-256 `9799601eda52e047d7a87e85fb438762bbbe0a76f855191404e68f90ebea9223`（8,690,752 字节）。
+- **隔离加载与换装**（Aliyun，`11:26Z`）：
+  - 隔离加载（生产镜像、`--network none`、空凭据）：`version=1.0.8-hardened.2`、`REGISTRATIONS_MATCHED=1/1`、`FAULT_LINES=0`。
+  - Swap 预演 & `-Apply`：备份 `/opt/cliproxyapi-cn/backups/20261221T112632.803432102Z-trae-keepalive-clientid-108h2`（旧 SHA `f4bf7c51…`）；`PLUGINS_PARAMETERIZED_DEPLOYED … config_unchanged=1 image_unchanged=1`。已清理暂存目录。
+- **实机续期验收**（`11:27:34Z` / 北京 `19:27:34`）：
+  - 启动首轮自动保活输出 `[keepalive] daily run: refreshed=3 failed=0 session_dead=0 total=3`；
+  - 3 枚 Trae CN 账号全部持久化 `oauthClientId=en1oxy7wnw8j9n`、`refreshedAt=2026-12-21T11:27:34Z`、假死 `note` 自动清空、JWT 有效期全部续至 `2027-01-04 19:27:34+08`；
+  - 同期 3 枚 WorkBuddy CN 账号全部 `active ping success`。
+- **回滚**：在维护锁与排空锁内自 `/opt/cliproxyapi-cn/backups/20261221T112632.803432102Z-trae-keepalive-clientid-108h2` 原子恢复 `traework-provider.so`（核对 SHA `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`）并重建 `cli-proxy-api-cn`，核对注册版本 `1.0.8-hardened.1`。

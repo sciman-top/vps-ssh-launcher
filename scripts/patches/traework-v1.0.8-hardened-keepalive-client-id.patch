@@ -1,0 +1,205 @@
+diff --git a/traework/credential.go b/traework/credential.go
+index 9e4c1ab..1b747c3 100644
+--- a/traework/credential.go
++++ b/traework/credential.go
+@@ -92,10 +92,11 @@ type traeAuth struct {
+ 	// Name 承接第三方账号导出格式的展示名（{"name":"用户..."}）。
+ 	// 这类格式没有 nickname/uid，解析后 Name 提升为 Nickname，uid 由
+ 	// JWT 兜底；原样保留该键便于导出回灌与回溯。
+-	Name      string `json:"name,omitempty"`
+-	Host      string `json:"host,omitempty"`
+-	DeviceID  string `json:"deviceId,omitempty"`
+-	MachineID string `json:"machineId,omitempty"`
++	Name          string `json:"name,omitempty"`
++	Host          string `json:"host,omitempty"`
++	DeviceID      string `json:"deviceId,omitempty"`
++	MachineID     string `json:"machineId,omitempty"`
++	OAuthClientID string `json:"oauthClientId,omitempty"`
+ }
+ 
+ // hasToken reports whether the auth carries a usable access token.
+diff --git a/traework/keepalive.go b/traework/keepalive.go
+index f1bceb8..14b7c9e 100644
+--- a/traework/keepalive.go
++++ b/traework/keepalive.go
+@@ -243,9 +243,34 @@ var hostHTTPDoFn = hostHTTPDo
+ // token — expired accounts then failed chat calls with 401. Parsing mirrors
+ // browserLoginExchange (browserlogin.go:794-822).
+ func keepaliveExchange(sa *traeAuth) (*traeCredential, error) {
++	primary := strings.TrimSpace(sa.OAuthClientID)
++	if primary == "" {
++		primary = oauthClientID
++	}
++	cred, err := keepaliveExchangeWithClientID(sa, primary)
++	if err == nil {
++		sa.OAuthClientID = primary
++		return cred, nil
++	}
++	if !strings.Contains(err.Error(), "refresh token is not matched to the client") {
++		return nil, err
++	}
++	fallback := browserLoginClientID
++	if primary == browserLoginClientID {
++		fallback = oauthClientID
++	}
++	cred, err2 := keepaliveExchangeWithClientID(sa, fallback)
++	if err2 != nil {
++		return nil, err2
++	}
++	sa.OAuthClientID = fallback
++	return cred, nil
++}
++
++func keepaliveExchangeWithClientID(sa *traeAuth, clientID string) (*traeCredential, error) {
+ 	host := defaultAPIHost
+ 	body, _ := json.Marshal(map[string]string{
+-		"ClientID":     oauthClientID,
++		"ClientID":     clientID,
+ 		"RefreshToken": strings.TrimSpace(sa.RefreshToken),
+ 		"ClientSecret": oauthClientSecret,
+ 		"UserID":       strings.TrimSpace(sa.UserID),
+@@ -461,6 +486,15 @@ func foldKeepaliveIntoDoc(base []byte, sa *traeAuth) []byte {
+ 		if sa.RefreshedAt != "" {
+ 			doc["refreshedAt"] = sa.RefreshedAt
+ 		}
++		if strings.TrimSpace(sa.OAuthClientID) != "" {
++			doc["oauthClientId"] = strings.TrimSpace(sa.OAuthClientID)
++		}
++		if note, ok := doc["note"].(string); ok {
++			low := strings.ToLower(note)
++			if strings.Contains(low, "refresh token dead") || strings.Contains(low, "session expired") {
++				delete(doc, "note")
++			}
++		}
+ 	}
+ 	raw, err := json.Marshal(doc)
+ 	if err != nil {
+diff --git a/traework/keepalive_client_id_test.go b/traework/keepalive_client_id_test.go
+new file mode 100644
+index 0000000..f171a81
+--- /dev/null
++++ b/traework/keepalive_client_id_test.go
+@@ -0,0 +1,123 @@
++package main
++
++import (
++	"encoding/json"
++	"io"
++	"net/http"
++	"testing"
++)
++
++func TestKeepaliveExchangeFallsBackToBrowserClientIDOnMismatch(t *testing.T) {
++	origDo := hostHTTPDoFn
++	t.Cleanup(func() { hostHTTPDoFn = origDo })
++
++	var seenClientIDs []string
++	hostHTTPDoFn = func(req *http.Request) (*hostHTTPResponse, error) {
++		raw, _ := io.ReadAll(req.Body)
++		var payload map[string]string
++		_ = json.Unmarshal(raw, &payload)
++		cid := payload["ClientID"]
++		seenClientIDs = append(seenClientIDs, cid)
++		if cid == oauthClientID {
++			return &hostHTTPResponse{
++				StatusCode: http.StatusBadRequest,
++				Body:       []byte(`{"ResponseMetadata":{"Error":{"Code":"10101","Data":{"__Message.error":"refresh token is not matched to the client"}}}}`),
++			}, nil
++		}
++		return &hostHTTPResponse{
++			StatusCode: http.StatusOK,
++			Body:       []byte(`{"Result":{"Token":"new-access-tok","RefreshToken":"new-refresh-tok","TokenExpireAt":1800000000000}}`),
++		}, nil
++	}
++
++	sa := &traeAuth{RefreshToken: "rt-browser", UserID: "u-1"}
++	cred, err := keepaliveExchange(sa)
++	if err != nil {
++		t.Fatalf("expected fallback to succeed, got err=%v", err)
++	}
++	if cred.Token != "new-access-tok" {
++		t.Fatalf("unexpected token %q", cred.Token)
++	}
++	if sa.OAuthClientID != browserLoginClientID {
++		t.Fatalf("expected OAuthClientID=%q, got %q", browserLoginClientID, sa.OAuthClientID)
++	}
++	if len(seenClientIDs) != 2 || seenClientIDs[0] != oauthClientID || seenClientIDs[1] != browserLoginClientID {
++		t.Fatalf("unexpected ClientID sequence: %v", seenClientIDs)
++	}
++}
++
++func TestKeepaliveExchangeUsesPersistedClientIDDirectly(t *testing.T) {
++	origDo := hostHTTPDoFn
++	t.Cleanup(func() { hostHTTPDoFn = origDo })
++
++	var calls int
++	hostHTTPDoFn = func(req *http.Request) (*hostHTTPResponse, error) {
++		calls++
++		raw, _ := io.ReadAll(req.Body)
++		var payload map[string]string
++		_ = json.Unmarshal(raw, &payload)
++		if payload["ClientID"] != browserLoginClientID {
++			t.Fatalf("expected persisted ClientID %q, got %q", browserLoginClientID, payload["ClientID"])
++		}
++		return &hostHTTPResponse{
++			StatusCode: http.StatusOK,
++			Body:       []byte(`{"Result":{"Token":"direct-tok","RefreshToken":"direct-rt"}}`),
++		}, nil
++	}
++
++	sa := &traeAuth{RefreshToken: "rt-browser", UserID: "u-1", OAuthClientID: browserLoginClientID}
++	if _, err := keepaliveExchange(sa); err != nil {
++		t.Fatalf("unexpected err: %v", err)
++	}
++	if calls != 1 {
++		t.Fatalf("expected 1 call, got %d", calls)
++	}
++}
++
++func TestKeepaliveExchangeDoesNotFallbackOn401Or429(t *testing.T) {
++	for _, code := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
++		origDo := hostHTTPDoFn
++		var calls int
++		hostHTTPDoFn = func(req *http.Request) (*hostHTTPResponse, error) {
++			calls++
++			return &hostHTTPResponse{StatusCode: code, Body: []byte(`{"error":"rejected"}`)}, nil
++		}
++		_, err := keepaliveExchange(&traeAuth{RefreshToken: "rt", UserID: "u-1"})
++		hostHTTPDoFn = origDo
++		if err == nil {
++			t.Fatalf("status %d: expected error", code)
++		}
++		if calls != 1 {
++			t.Fatalf("status %d: expected 1 call without fallback, got %d", code, calls)
++		}
++	}
++}
++
++func TestFoldKeepaliveIntoDocPersistsClientIDAndClearsStaleDeadNote(t *testing.T) {
++	base := []byte(`{"token":"old","note":"Session expired (refresh token dead): re-login required","disabled":false}`)
++	sa := &traeAuth{
++		Token:         "new",
++		RefreshToken:  "rt-new",
++		RefreshedAt:   "2026-12-21T11:25:00Z",
++		OAuthClientID: browserLoginClientID,
++	}
++	out := foldKeepaliveIntoDoc(base, sa)
++	var doc map[string]any
++	if err := json.Unmarshal(out, &doc); err != nil {
++		t.Fatalf("unmarshal: %v", err)
++	}
++	if doc["oauthClientId"] != browserLoginClientID {
++		t.Fatalf("expected oauthClientId=%q, got %v", browserLoginClientID, doc["oauthClientId"])
++	}
++	if _, exists := doc["note"]; exists {
++		t.Fatalf("expected stale dead note to be cleared, got %v", doc["note"])
++	}
++
++	customBase := []byte(`{"token":"old","note":"my custom operator note"}`)
++	out2 := foldKeepaliveIntoDoc(customBase, sa)
++	var doc2 map[string]any
++	_ = json.Unmarshal(out2, &doc2)
++	if doc2["note"] != "my custom operator note" {
++		t.Fatalf("expected custom note preserved, got %v", doc2["note"])
++	}
++}
