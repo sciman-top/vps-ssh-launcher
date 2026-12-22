@@ -230,7 +230,8 @@
       "qwen4-max",
       "space-bunny",
       "step-5",
-      "step-5-preview"
+      "step-5-preview",
+      "kimi-k3.2-flash"
     ],
     "traework-provider": [
       "DeepSeek-V4-Pro-Official",
@@ -254,7 +255,8 @@
       "qwen3.8-flash",
       "qwen3.8-max",
       "qwen4-max",
-      "step-5-preview"
+      "step-5-preview",
+      "kimi-k3.2-flash"
     ]
   },
   "codex_api_key_routes": [],

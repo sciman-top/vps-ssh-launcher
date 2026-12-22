@@ -55,6 +55,14 @@ param(
   [ValidatePattern("^golang:([0-9]+\.[0-9]+\.[0-9]+)-bookworm$")]
   [string]$BuildImage = 'golang:1.26.10-bookworm',
 
+  # Optional module subdirectory inside the archived tree. The luode0320
+  # multi-plugin repo keeps each plugin as its own Go module under
+  # `traework/` / `workbuddy/`, so go vet/test/build must run there while the
+  # archive, patch application and the gofmt gate stay at the tree root
+  # (patch paths keep the `traework/` prefix). Empty = module at tree root.
+  [ValidatePattern("^[A-Za-z0-9._/-]+$")]
+  [string]$ModuleSubdir = '',
+
   [Parameter(Mandatory = $true)]
   [ValidatePattern("^/(?:root|var/tmp)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")]
   [string]$StageDir,
@@ -133,6 +141,7 @@ GO_VERSION='__GOVERSION__'
 STAGE='__STAGE__'
 OUT='__OUTPATH__'
 PATCH_COUNT='__PATCHCOUNT__'
+MODULE_SUBDIR='__MODULESUBDIR__'
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -151,6 +160,15 @@ log "BASE_REVISION_OK $BASE_REV=$GOT_REV"
 TREE="$STAGE/src"
 mkdir -m 700 -p "$TREE"
 git -C "$REPO" -c core.autocrlf=false archive "$GOT_REV" | tar -x -C "$TREE"
+
+# Go module root: tree root, or the plugin's module subdirectory inside the
+# multi-plugin repo (patches still apply from the tree root with their
+# `traework/`-prefixed paths).
+MODDIR="$TREE"
+if [ -n "$MODULE_SUBDIR" ]; then
+  MODDIR="$TREE/$MODULE_SUBDIR"
+  [ -f "$MODDIR/go.mod" ] || { log "MODULE_SUBDIR_NO_GOMOD dir=$MODULE_SUBDIR"; exit 20; }
+fi
 
 __PATCHBLOCK__
 
@@ -188,12 +206,12 @@ mkdir -m 700 -p "$CACHE_BASE/gomodcache" "$CACHE_BASE/gocache"
 export GOMODCACHE="$CACHE_BASE/gomodcache" GOCACHE="$CACHE_BASE/gocache"
 export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 
-(cd "$TREE" && go vet ./...) || { log 'PLUGIN_VET_FAILED'; exit 20; }
+(cd "$MODDIR" && go vet ./...) || { log 'PLUGIN_VET_FAILED'; exit 20; }
 log 'PLUGIN_VET_OK'
-(cd "$TREE" && go test -count=1 ./...) || { log 'PLUGIN_TEST_FAILED'; exit 20; }
+(cd "$MODDIR" && go test -count=1 ./...) || { log 'PLUGIN_TEST_FAILED'; exit 20; }
 log 'PLUGIN_TEST_OK'
 
-(cd "$TREE" && CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
+(cd "$MODDIR" && CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
   -ldflags "-s -w -X ${VERSION_VAR}=${VERSION}" -o "$STAGE/out.so" .) \
   || { log 'PLUGIN_BUILD_FAILED'; exit 20; }
 mkdir -p "$(dirname "$OUT")"
@@ -214,6 +232,7 @@ $command = $command.
   Replace('__STAGE__', $StageDir).
   Replace('__OUTPATH__', $outWsl).
   Replace('__PATCHCOUNT__', [string]$PatchPaths.Count).
+  Replace('__MODULESUBDIR__', $ModuleSubdir).
   Replace('__PATCHBLOCK__', $patchBlock)
 if ($command -match '__[A-Z0-9_]{3,}__') {
   throw 'Unfilled template placeholder in plugin build payload.'

@@ -648,6 +648,25 @@ fi
 echo "workbuddy_failover_probe_401_7d=${WB_PROBE_401_7D}"
 echo "workbuddy_failover_probe_401_auths_7d=${WB_PROBE_401_AUTHS}"
 
+# Trae lane log health: the 2026-12-22 19h unnoticed outage was visible only
+# as [traework] active-ping WARN lines carrying upstream 4011 in-stream
+# rejections ("exceeded the rate limit" copy on HTTP 200). Trae 4011 on the
+# old llm_utils_chat endpoint is endpoint-level enforcement, NOT account
+# quota/revocation — classification matters for the fix path (plugin
+# v1.0.9+ llm_raw_chat), so it is reported here and never fails observe
+# (same posture as the ban-signal block above). Zero upstream requests.
+TRAwerke_RATELIMIT_PATTERN='exceeded the rate limit|error code=4011|4011'
+TRA_RATELIMIT_LINES="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -i 'traework' | grep -iE "$TRAwerke_RATELIMIT_PATTERN" || true)"
+if [ -n "$TRA_RATELIMIT_LINES" ]; then
+  TRAE_RATELIMIT_7D="$(printf '%s\n' "$TRA_RATELIMIT_LINES" | wc -l | tr -d '[:space:]')"
+  TRAE_RATELIMIT_LAST="$(printf '%s\n' "$TRA_RATELIMIT_LINES" | grep -oE '^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|\[2026-[0-9-]+ [0-9:]+\]' | tail -1)"
+  echo "trae_ratelimit_4011_lines_7d=${TRAE_RATELIMIT_7D}"
+  echo "trae_ratelimit_4011_last=${TRAE_RATELIMIT_LAST:-unknown}"
+  echo "TRAE_LANE_4011_RATE_LIMITED lines=${TRAE_RATELIMIT_7D} classification=endpoint-enforcement fix=traework-plugin>=v1.0.9"
+else
+  echo "trae_ratelimit_4011_lines_7d=0"
+fi
+
 echo "==fail2ban=="
 if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
   fail2ban-client status cpa-cn-gateway | tr '\n' ' '; echo ""

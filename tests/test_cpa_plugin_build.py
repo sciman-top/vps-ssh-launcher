@@ -64,6 +64,17 @@ class CpaPluginBuildScriptTests(unittest.TestCase):
         # The artifact must not land inside the repo (private-workdir rule).
         self.assertIn("REFUSE -OutPath must stay outside the repository", text)
         self.assertIn("cpa-plugin-go", text)
+        # Multi-plugin repo layout: go steps run at the module root, which is
+        # the tree root by default or -ModuleSubdir inside the tree; patches
+        # and the gofmt gate stay at the tree root (2026-12-22, the luode0320
+        # repo keeps traework/ as its own module and the manual 12-21 builds
+        # predate this script's first real-repo run).
+        self.assertIn("MODULE_SUBDIR='__MODULESUBDIR__'", text)
+        self.assertIn('MODULE_SUBDIR_NO_GOMOD', text)
+        self.assertIn('(cd "$MODDIR" && go vet ./...)', text)
+        self.assertIn('(cd "$MODDIR" && go test -count=1 ./...)', text)
+        self.assertIn('(cd "$MODDIR" && CGO_ENABLED=1 go build', text)
+        self.assertIn('MODDIR="$TREE/$MODULE_SUBDIR"', text)
 
     def test_gofmt_patch_touched_gate_replays_on_real_bash(self) -> None:
         """Only files the overlay changed must be gofmt-clean (upstream drift ok)."""
