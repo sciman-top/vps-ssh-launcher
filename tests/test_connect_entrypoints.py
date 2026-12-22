@@ -45,14 +45,67 @@ class ConnectEntrypointTests(ScriptValidationMixin, unittest.TestCase):
         connect_ps1 = (repo_root / "connect.ps1").read_text(encoding="utf-8")
         self.assertIn("initialise_user_config", connect_ps1)
 
-    def test_connect_cmd_preserves_pipes_in_command_arguments(self) -> None:
+    def test_connect_cmd_uses_file_passthrough_not_command_appending(self) -> None:
+        # 2026-12-22 regression: the wrapper used to invoke pwsh with
+        # -Command "...; exit $LASTEXITCODE" followed by %*. PowerShell 7
+        # appends CLI arguments that trail a -Command string back into the
+        # command text, so `-Profile aliyun` never reached $args and every
+        # run.cmd call died with a parse error before connect.ps1 ran.
+        # The wrapper must pass arguments through -File and must never use
+        # -Command again.
         text = (Path(__file__).resolve().parents[1] / "connect.cmd").read_text(
             encoding="utf-8"
         )
-        self.assertIn("& $script @scriptArgs", text)
-        self.assertIn("exit $LASTEXITCODE", text)
+        self.assertIn('-File "%CONNECT_SCRIPT%" %*', text)
+        self.assertNotIn("-Command", text)
         self.assertIn("if defined ProgramFiles(x86)", text)
-        self.assertNotIn('-File "%~dp0connect.ps1" %*', text)
+
+    def test_connect_cmd_wrapper_forwards_quoted_args_behaviorally(self) -> None:
+        powershell = shutil.which("pwsh")
+        if powershell is None:
+            self.skipTest("PowerShell 7 is not available")
+
+        # Behavioral companion for the string assertions above: reproduce the
+        # user-facing invocation through cmd.exe exactly as typed on a console
+        # (`run.cmd -Profile x -Command "a && b"`). The quoted `&&` must survive
+        # cmd -> pwsh -File as a single argument, and the script exit code must
+        # propagate through `exit /b %errorlevel%`.
+        wrapper_source = (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            'set "CONNECT_SCRIPT=%~dp0connect.ps1"\r\n'
+            f'"{powershell}" -NoProfile -ExecutionPolicy Bypass '
+            '-File "%CONNECT_SCRIPT%" %*\r\n'
+            "exit /b %errorlevel%\r\n"
+        )
+        target_source = (
+            "param([string]$Profile, [string]$Command)\n"
+            "[Console]::Out.WriteLine('profile=' + $Profile)\n"
+            "[Console]::Out.WriteLine('command=' + $Command)\n"
+            "exit 7\n"
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "connect.ps1").write_text(target_source, encoding="utf-8")
+            wrapper = root / "connect.cmd"
+            wrapper.write_text(wrapper_source, encoding="ascii")
+
+            completed = subprocess.run(
+                f'"{wrapper}" -Profile aliyun -Command "hostname && uptime"',
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+
+            self.assertEqual(
+                completed.returncode,
+                7,
+                completed.stdout + completed.stderr,
+            )
+            self.assertIn("profile=aliyun", completed.stdout)
+            self.assertIn("command=hostname && uptime", completed.stdout)
 
     def test_connect_cmd_requires_powershell_7(self) -> None:
         text = (Path(__file__).resolve().parents[1] / "connect.cmd").read_text(

@@ -14,5 +14,5 @@ if not defined POWERSHELL_EXE (
 
 :run
 set "CONNECT_SCRIPT=%~dp0connect.ps1"
-"%POWERSHELL_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "$script = $env:CONNECT_SCRIPT; $scriptArgs = $args; & $script @scriptArgs; exit $LASTEXITCODE" %*
+"%POWERSHELL_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%CONNECT_SCRIPT%" %*
 exit /b %errorlevel%
