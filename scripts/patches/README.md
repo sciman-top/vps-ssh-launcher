@@ -286,17 +286,17 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.2-hardened.1`，sha `6d8c1aa4707c20
 
 ## Trae 插件现役补丁
 
-Aliyun 现役 `traework-provider.so`（`1.0.8-hardened.2`，2026-12-21 上线）由下面两层补丁依次叠在纯净 LF `traework-provider-v1.0.8`（`9b81b59e`）上构成：
+Aliyun 现役 `traework-provider.so`（`1.0.9-hardened.1`，2026-12-22 上线）由**单层补丁**叠在纯净 LF `traework-provider-v1.0.9`（`7320ef9e`，上游 4011 修复=改走 `/api/ide/v2/llm_raw_chat` + `__dev` 模型名映射）上构成：
 
 1. `traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
-   ——6h 滑动会话粘性（对 `v1.0.6` 与 `v1.0.8` 均 `git apply --check` 零冲突）。
-2. `traework-v1.0.8-hardened-keepalive-client-id.patch`（sha `0f85207da5c0cb7cdb7956dc053122deb261a02d07bf044994fd46c36ecc6f1e`）
-   ——修复面板浏览器登录账号（`ClientID = en1oxy7wnw8j9n`）在保活刷新时因写死旧 IDE `ClientID = ono9krqynydwx5` 被拒为 `refresh token is not matched to the client` 的根因；命中后持久化 `oauthClientId` 实现单包直达，并自动清除残留的 `Session expired (refresh token dead)` 假死 `note`（不碰自定义 `note`，对 401/403/429 零重试）。
+   ——6h 滑动会话粘性（对 `v1.0.6`/`v1.0.8`/`v1.0.9` 均 `git apply --check` 零冲突）。
 
-- 现役 LF 产物 sha `9799601eda52e047d7a87e85fb438762bbbe0a76f855191404e68f90ebea9223`（8,690,752 字节）；
+- **`traework-v1.0.8-hardened-keepalive-client-id.patch`（sha `0f85207d…`）已退役（2026-12-22）**：其全部语义（`OAuthClientID` 持久化、browser ClientID 回退、假死 note 清理、测试文件 blob `f171a81` 逐字节同源）已随上游 PR #6 进入 `v1.0.9`，重建勿再叠加。
+- 现役 LF 产物 sha `2c2214e31cd47b82d0edbe260c314be1c60c67d762c4d9fb29066bae5dc927c4`（8,702,912 字节）；
+- 上一代 `1.0.8-hardened.2` sha `9799601eda52e047d7a87e85fb438762bbbe0a76f855191404e68f90ebea9223`（8,690,752 字节，已备份于 `backups/20261222T112016.024712975Z-trae-v109-hardened1-4011fix`）；
 - 上一代 `1.0.8-hardened.1` sha `f4bf7c51dde20730a48421f6160e4cc21b3f40540bcf3166ed699f5a2fa62335`（已备份）。
-Trae 模块的竞态门仍按"相对基线零新增"判（上游自身带 `-race` 有 6 个既有失败，见 12-14 复核）；`go vet ./...`
-与 `go test -count=1 ./...` 须全通过。源码检出须用 LF（`core.autocrlf=false` 或 `git archive`），否则重建件的哈希会随行尾漂移。
+Trae 模块的竞态门仍按"相对基线零新增"判（上游自身带 `-race` 有 6 个既有失败，见 12-14 复核；12-22 复测基线 8 个 DATA RACE、叠层 7 个、归一化后零新增——**包级 FAIL 行含耗时，comm 比较前须剥离时长**）；`go vet ./...`
+与 `go test -count=1 ./...` 须全通过。源码检出须用 LF（`core.autocrlf=false` 或 `git archive`），否则重建件的哈希会随行尾漂移。luode0320 多插件仓的模块根在 `traework/` 子目录，`cpa_plugin_build.ps1` 须传 `-ModuleSubdir traework`（go 步骤在模块根跑，archive/补丁/gofmt 门在树根）。
 
 ## WorkBuddy 插件历史补丁归档索引
 

@@ -70,7 +70,7 @@ class CpaPluginBuildScriptTests(unittest.TestCase):
         # repo keeps traework/ as its own module and the manual 12-21 builds
         # predate this script's first real-repo run).
         self.assertIn("MODULE_SUBDIR='__MODULESUBDIR__'", text)
-        self.assertIn('MODULE_SUBDIR_NO_GOMOD', text)
+        self.assertIn("MODULE_SUBDIR_NO_GOMOD", text)
         self.assertIn('(cd "$MODDIR" && go vet ./...)', text)
         self.assertIn('(cd "$MODDIR" && go test -count=1 ./...)', text)
         self.assertIn('(cd "$MODDIR" && CGO_ENABLED=1 go build', text)
