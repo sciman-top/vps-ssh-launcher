@@ -44,3 +44,8 @@ trae 侧流内证据：`model=minimax-m3.1-flash … finish=stop`（别名下游
 - 目录：`git revert fb925f37 36986ace` 反向重投影（两台 -Apply）；墓碑摘除/恢复走用户裁决。
 - BWG admission：`backups/20261222T124011.380405911Z-admission-20261222-catalog` 三件套恢复+restart+integrity-check。
 - aliyun：`backups/20261222T123702.554261188Z` 护栏备份。
+- QQ bot 下游：备份 `/opt/qq-codex-bot/data/qqbot-deepseek-rename-bak-20261222T134942Z`（cmd_config.json + 插件 py），恢复后重启 astrbot 容器。
+
+## 下游涟漪处置：aliyun QQ bot（astrbot）随更名修复（13:49Z）
+
+更名使裸 `deepseek-v4.1-flash` 在网关侧 fail-closed，而 aliyun QQ bot 活体配置仍在引用：`cmd_config.json` 2 处 + 分级路由插件 `text_tier_routing.py` 5 处（备份件与本仓无关，未动）。处置：备份→精确令牌替换（`deepseek-v4.1-flash` 不后跟 `-wb/-trae/-oc/...` 变体才替换）→ JSON/py 语法编译验证 → `docker restart astrbot` → 启动日志零 error、适配器正常装载。`hy4flash`/`mimo` 在活体配置零引用（仅备份件残留），摘名对 bot 无影响。
