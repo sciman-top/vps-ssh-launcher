@@ -61,6 +61,12 @@ class ConnectEntrypointTests(ScriptValidationMixin, unittest.TestCase):
         self.assertIn("if defined ProgramFiles(x86)", text)
 
     def test_connect_cmd_wrapper_forwards_quoted_args_behaviorally(self) -> None:
+        if os.name != "nt":
+            # The wrapper reproduces cmd.exe -> pwsh -File argv semantics via a
+            # .cmd batch file; no non-Windows runner can execute that (the
+            # ubuntu CI red on 58383999 was this missing guard, not a logic
+            # regression — the string assertions above cover cross-platform).
+            self.skipTest("cmd.exe wrapper semantics are Windows-only")
         powershell = shutil.which("pwsh")
         if powershell is None:
             self.skipTest("PowerShell 7 is not available")
