@@ -13,7 +13,7 @@
 
 - ECS 终态使用 `/opt/frp/frps`、`/opt/frp/frps.toml` 与 `frps.service`：控制端口 27000，映射端口 52443，TLS 强制与 token 认证，允许端口严格限定为 52443。
 - BWG 使用 `/opt/frp-bwg/frpc`、`/opt/frp-bwg/frpc.toml` 与 `frpc-relay.service`：`User=nobody`、配置文件仅 `root:nogroup` 读写、保护系统目录，`Restart=on-failure`。
-- frpc 映射只能是 `127.0.0.1:443 → ECS:52443`，不做通配转发。ECS 安全组对 27000 只放行 BWG 来源；52443 只放行实际受控客户端来源，7000/5200 死规则已删除。
+- frpc 映射只能是 `127.0.0.1:443 → ECS:52443`，不做通配转发。ECS 安全组对 27000 只放行 BWG 来源（144.34.229.116/32）；52443 放行 Office 电信出口池两条 /16（183.6.0.0/16 + 183.236.0.0/16，2026-12-22 双池并存——Office 出口按目的地多池漂移，收窄回 /32 会在漂移日复发 12-21 式静默中断）；SSH 22 已收紧为 Office 两池 + bwg + zz 四来源（全网 System 规则已废弃），3389 已删除，7000/5200 死规则已删除。
 - TCP 模式下数据实际经过 ECS；ECS 3Mbps 是共同带宽上限。它不是零中间节点方案，长期无 ECS 依赖的形态仍是独立宽带与 WireGuard。
 
 ## 首次或修复部署
@@ -67,4 +67,4 @@ Unregister-ScheduledTask -TaskName vps-ssh-launcher-frpc
 
 - 当 Office 主机恢复直连 `bwg-reality-vision`（`fq.sciman.top:443`）时，日常主用建议切回直连，以避开 ECS 3Mbps 带宽上限并减少中转延迟。
 - **建议保留双线共存**：BWG `frpc-relay.service` 与 ECS `frps.service` 在无中转流量时仅维持一条空闲控制连接，不干扰直连；保留中转服务与客户端备用别名，可在 Office 网络再次波动时秒切兜底。
-- 双线共存期间仅需留意两项维护：若 BWG 轮换 REALITY ShortId，需同步更新 Office 侧中转别名节点；若 Office 公网出口 IP 变动且备用节点不通，需同步更新 ECS `52443` 安全组 `/32` 放行规则。
+- 双线共存期间仅需留意两项维护：若 BWG 轮换 REALITY ShortId，需同步更新 Office 侧中转别名节点；若 Office 公网出口漂出 `183.6.0.0/16` + `183.236.0.0/16` 两池且备用节点不通，需在控制台为 ECS `52443` 增补新池 `/16`（ensure-split 自 2026-12-22 起内置热备 TCP 探针，中断会红牌告警）。
