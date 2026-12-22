@@ -289,6 +289,68 @@ def connect_profile(profile: str) -> _SshClientLike:
         raise SystemExit(
             f"HOST_KEY_NOT_PINNED for {profile} ({host}:{port}) in any known_hosts store"
         )
+    jump_name = entry.get("jump")
+    if isinstance(jump_name, str) and jump_name.strip():
+        # Honor the same profile-level jump the launcher CLI consumes
+        # (connection.py): connect the jump profile first, then reach the
+        # target over a direct-tcpip channel. Needed when SG allowlists only
+        # accept the jump host's egress for the target's SSH port.
+        jump_entry = profiles.get(jump_name.strip())
+        if not isinstance(jump_entry, dict):
+            raise SystemExit(f"UNKNOWN_JUMP_PROFILE: {jump_name}")
+        jump_password, jump_key = launcher_config.resolve_auth_for_entry(
+            jump_entry, _AuthArgs(), config_dir=launcher_config.app_config_dir()
+        )
+        jump_host = str(jump_entry["host"]).strip()
+        jump_port = int(jump_entry.get("port", 22))
+        jump_user = str(jump_entry["user"]).strip()
+        jump_client = paramiko.SSHClient()
+        jump_client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        jump_pinned = False
+        for store in known_hosts_candidates:
+            if not store.exists():
+                continue
+            probe = paramiko.SSHClient()
+            probe.load_host_keys(str(store))
+            found = probe.get_host_keys().lookup(
+                f"[{jump_host}]:{jump_port}"
+            ) or probe.get_host_keys().lookup(jump_host)
+            if found is not None:
+                jump_client.load_host_keys(str(store))
+                jump_pinned = True
+                break
+        if not jump_pinned:
+            raise SystemExit(
+                f"HOST_KEY_NOT_PINNED for jump {jump_name} ({jump_host}:{jump_port})"
+            )
+        jump_client.connect(
+            jump_host,
+            port=jump_port,
+            username=jump_user,
+            password=jump_password,
+            pkey=(
+                paramiko.RSAKey.from_private_key_file(jump_key) if jump_key else None
+            ),
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        transport = jump_client.get_transport()
+        if transport is None or not transport.is_active():
+            raise SystemExit("JUMP_CONNECTION_FAILED no active transport")
+        channel = transport.open_channel("direct-tcpip", (host, port), ("127.0.0.1", 0))
+        if channel is None:
+            raise SystemExit("JUMP_CHANNEL_REFUSED direct-tcpip denied")
+        client.connect(
+            host,
+            port=port,
+            username=user,
+            password=password,
+            pkey=paramiko.RSAKey.from_private_key_file(key) if key else None,
+            sock=channel,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        return cast(_SshClientLike, client)
     client.connect(
         host,
         port=port,
