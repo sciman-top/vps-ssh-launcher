@@ -2837,14 +2837,14 @@ def validate_config(
     else:
         aliyun_cn_hosts = {"qq.sciman.top", "num01ren.top", "cpa.num01ren.top"}
         aliyun_cn_models = {
-            "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-trae",
+            "deepseek-v4.1-flash-wb",
             "glm-5.3-flash",
             "glm-5.3-flash-trae",
             "glm-5.3-flash-wb",
-            "hy4flash",
-            "mimo-v2.6-pro",
-            "mimo-v2.6-pro-trae",
+            "kimi-k3.2-flash-trae",
+            "minimax-m3.1-flash-trae",
+            "minimax-m3.1-flash-wb",
         }
         has_aliyun_cn = False
         by_host: dict[str, list[dict[str, Any]]] = {}
