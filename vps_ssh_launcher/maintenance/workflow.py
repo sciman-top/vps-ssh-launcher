@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, cast
 
 from .. import config as target_config, connection, execution
 from .adapters import MaintenanceBusy, execute_action
@@ -69,6 +69,7 @@ def execute_remote_plan(
         entry,
         target_config=target,
         policy=policy,
+        profiles=cast("dict[str, Any]", profiles),
     )
     client = connection.connect_with_retry(connection_args)
     # This plan was freshly loaded and has not yet acquired a refundable

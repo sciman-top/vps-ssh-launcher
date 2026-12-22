@@ -115,6 +115,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable any profile-configured SOCKS5 proxy for a direct connection",
     )
+    jump_group = parser.add_mutually_exclusive_group()
+    jump_group.add_argument(
+        "--jump",
+        help=(
+            "Route the connection through another config profile as an SSH jump host"
+        ),
+    )
+    jump_group.add_argument(
+        "--no-jump",
+        action="store_true",
+        help="Disable any profile-configured jump host for a direct connection",
+    )
 
     sub = parser.add_subparsers(dest="action", required=True)
 

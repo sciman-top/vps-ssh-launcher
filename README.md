@@ -299,6 +299,7 @@ printf '%s\n' "quoted" | grep quoted && echo 'done'
 - **多重认证支持**：支持环境变量 `password_env`、本地 `password`、私钥路径 `key`、运行时 `-Key` 及 `-AllowAgent`（SSH Agent 代理）。运行时指定参数优先级高于配置文件。相对密钥路径按配置文件所在目录解析。
 - **管道安全输入**：支持 `--password-stdin`，从 stdin 读取一行密码，彻底避免明文密码出现在系统进程列表中。
 - **SOCKS5 隧道集成**：支持 `socks5` 字段（如 `"127.0.0.1:10808"` 或 `{"host": "::1", "port": 1080}`）。配置后 SSH 连接底层通过 SOCKS5 代理打通，主机密钥比对与 `known_hosts` 仍严格绑定真实目的地址。Python CLI 支持 `--socks5 <host:port>` 与 `--no-socks5` 互斥参数，可在单次命令中覆盖 profile 的代理设置或临时强制直连。
+- **SSH 跳板（jump host）**：profile 支持 `jump` 字段，值必须是同一 `target.json` 内的另一个 profile 名（如 `"jump": "bwg"`）。配置后该 profile 的 SSH 连接经跳板 profile 的 `direct-tcpip` 通道转发，跳板腿使用跳板 profile 自己的凭据与严格主机密钥校验，目标腿仍绑定目标自己的身份与凭据；`jump` 与 `socks5` 互斥，跳板链禁止成环（`a→b→a` 拒绝）。Python CLI 支持 `--jump <profile>` 与 `--no-jump` 互斥参数，可在单次命令中换跳板或临时强制直连；`--run-all`（batch）与 `vps-maint` inventory/apply 自动继承 profile 的 `jump` 设置。逐机差异（如某台机器对同一 profile 需要跳板、另一台直连）落在各自的运行态 `target.json`，仓库不保存该文件。
 - **主机密钥校验**：CLI 与 `connect.ps1` 默认采用严格校验，拒绝未知或已变更的主机密钥；只有显式使用 `--allow-unknown-host-key` / `-AllowUnknownHostKey` 才启用 TOFU，首次接受的密钥写入用户目录的 `known_hosts`，以后密钥变动仍 Fail-Closed 拒连。
 - **本机配置私密性**：加载用户目录或旧版仓库中的 `target.json` 时会核验本机读取权限；Windows 上必要时收敛父目录继承的宽读 ACL，仍不能安全私密化时拒绝加载。非默认端口的主机密钥使用标准 `[host]:port` 形式持久化，旧的 host-only 记录仍可继承，但不会静默放宽已固定的主机身份。
 

@@ -14,6 +14,7 @@
 - ECS 终态使用 `/opt/frp/frps`、`/opt/frp/frps.toml` 与 `frps.service`：控制端口 27000，映射端口 52443，TLS 强制与 token 认证，允许端口严格限定为 52443。
 - BWG 使用 `/opt/frp-bwg/frpc`、`/opt/frp-bwg/frpc.toml` 与 `frpc-relay.service`：`User=nobody`、配置文件仅 `root:nogroup` 读写、保护系统目录，`Restart=on-failure`。
 - frpc 映射只能是 `127.0.0.1:443 → ECS:52443`，不做通配转发。ECS 安全组对 27000 只放行 BWG 来源（144.34.229.116/32）；52443 放行 Office 电信出口池两条 /16（183.6.0.0/16 + 183.236.0.0/16，2026-12-22 双池并存——Office 出口按目的地多池漂移，收窄回 /32 会在漂移日复发 12-21 式静默中断）；SSH 22 已收紧为 Office 两池 + bwg + zz 四来源（全网 System 规则已废弃），3389 已删除，7000/5200 死规则已删除。
+- 家宽 home（sciman-home，广东移动池，2026-12-22 实测出口 `120.230.x`）不在 SSH 22 与 52443 的任何放行池内：52443 中继本就与 home 无关；home 对 ECS 的 SSH 运维经 launcher `jump` 跳板打通——home 运行态 `target.json` 的 aliyun profile 配 `"jump": "bwg"`（`ssh_tool.py --profile aliyun` 自动经 bwg `direct-tcpip` 通道进入；2026-12-22 live_accepted：ECS sshd 所见来源 = 144.34.229.116）。Office 侧 `target.json` 不配 `jump`、保持直连——两侧差异落在各自运行态配置，仓库代码只提供能力。home 出口池要直连属控制台加池决策，最小暴露口径下默认不加。
 - TCP 模式下数据实际经过 ECS；ECS 3Mbps 是共同带宽上限。它不是零中间节点方案，长期无 ECS 依赖的形态仍是独立宽带与 WireGuard。
 
 ## 首次或修复部署
@@ -51,7 +52,7 @@ Unregister-ScheduledTask -TaskName vps-ssh-launcher-frpc
 
 ## 安全组与可回读性
 
-27000 仅允许 BWG 当前出口 `/32`；52443 仅允许 Office 当前出口 `/32`。规则的新增和修改都要在控制台或已认证 API 读取确认；未认证 SDK 调用不能作为读取成功的证据。禁止整体覆写安全组，避免误删 SSH 或其他服务入口。
+27000 仅允许 BWG 当前出口 `/32`；52443 允许 Office 双池两条 `/16`（183.6.0.0/16 + 183.236.0.0/16，2026-12-22 起）。SSH 22 为 Office 两池 + bwg `/32` + zz `/32` 四来源（2026-12-22 收紧，全网规则已废弃）；家宽 home 不在列表，其运维走 `jump` 跳板。规则的新增和修改都要在控制台或已认证 API 读取确认；未认证 SDK 调用不能作为读取成功的证据。禁止整体覆写安全组，避免误删 SSH 或其他服务入口。
 
 ## 停止与回滚
 

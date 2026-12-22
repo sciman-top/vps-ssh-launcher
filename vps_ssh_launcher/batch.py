@@ -95,6 +95,7 @@ class ProfileRunContext:
     command: str
     command_timeout: int
     command_hard_timeout: int
+    profiles: dict[str, Any] | None = None
 
 
 def _safe_command_error(exc: BaseException) -> str:
@@ -222,6 +223,7 @@ def _run_profile_command(
             strict_host_key_checking=getattr(
                 context.args, "strict_host_key_checking", True
             ),
+            profiles=context.profiles,
         )
         client = connect_with_retry(ns)
     except Exception as exc:
@@ -446,6 +448,7 @@ def run_on_all(args: argparse.Namespace, command: str) -> int:
         command=command,
         command_timeout=command_timeout,
         command_hard_timeout=command_hard_timeout,
+        profiles=validated_profiles,
     )
     pool = ThreadPoolExecutor(max_workers=max_workers)
     future_to_name: dict[Future[ProfileRunResult], str] = {}

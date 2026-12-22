@@ -9,6 +9,7 @@ import socket
 import stat
 import threading
 import time
+import weakref
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -418,10 +419,34 @@ def connect_client(args: Any) -> paramiko.SSHClient:
         known_hosts_path=known_hosts_path,
     )
     paramiko_module = _load_paramiko()
-    # Optional profile-level SOCKS5 tunnel; without it the socket is a direct
-    # TCP connection, so existing profiles keep their exact previous behavior.
+    # Optional profile-level SOCKS5 tunnel or SSH jump session; without
+    # either, the socket is a direct TCP connection, so existing profiles
+    # keep their exact previous behavior. Both produce a pre-connected
+    # socket handed to Paramiko, so the SSH handshake below is identical.
     proxy = getattr(args, "socks5", None)
-    if proxy is not None:
+    jump_namespace = getattr(args, "jump", None)
+    if proxy is not None and jump_namespace is not None:
+        raise ValueError(
+            "socks5 and jump tunnels cannot be combined on one connection."
+        )
+    jump_client: Any | None = None
+    if jump_namespace is not None:
+        jump_client = connect_client(jump_namespace)
+        try:
+            transport = jump_client.get_transport()
+            if transport is None:
+                raise OSError("jump connection has no active transport")
+            sock: Any = transport.open_channel(
+                "direct-tcpip",
+                (host, port),
+                ("127.0.0.1", 0),
+                timeout=CONNECT_TIMEOUT,
+            )
+        except Exception:
+            with suppress(Exception):
+                jump_client.close()
+            raise
+    elif proxy is not None:
         sock = _socks5_tunnel(proxy, host, port, CONNECT_TIMEOUT)
     else:
         # socket.create_connection supports both IPv4 and IPv6
@@ -430,7 +455,12 @@ def connect_client(args: Any) -> paramiko.SSHClient:
     client: Any | None = None
     try:
         client = paramiko_module.SSHClient()
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # A jump-forwarded channel is not a raw socket and carries no
+        # setsockopt; TCP_NODELAY is already applied to the jump leg's own
+        # TCP stream, so nodelay here is a direct/socks5-only refinement.
+        set_sock_opt = getattr(sock, "setsockopt", None)
+        if set_sock_opt is not None:
+            set_sock_opt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
         # Known hosts are always checked. Strict verification is the default;
         # compatibility TOFU must be an explicit opt-out at the CLI boundary.
@@ -473,12 +503,22 @@ def connect_client(args: Any) -> paramiko.SSHClient:
             transport = client.get_transport()
             if transport:
                 transport.set_keepalive(KEEPALIVE_INTERVAL)
+        if jump_client is not None:
+            # The jump session must outlive this function but never outlive
+            # the target client: the finalizer tears it down when the target
+            # client is garbage-collected (or at interpreter exit).
+            weakref.finalize(client, jump_client.close)
     except Exception:
         if client is not None:
             with suppress(Exception):
                 client.close()
-        with suppress(OSError):
+        # A jump-forwarded channel can raise Paramiko exceptions on close,
+        # not just OSError; never let cleanup mask the original failure.
+        with suppress(Exception):
             sock.close()
+        if jump_client is not None:
+            with suppress(Exception):
+                jump_client.close()
         raise
 
     logger.debug("Connected to %s@%s:%d", user, host, port)

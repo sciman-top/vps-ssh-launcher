@@ -35,6 +35,7 @@ def profile_args(
     *,
     target_config: Path,
     policy: MaintenancePolicy,
+    profiles: dict[str, Any] | None = None,
 ) -> argparse.Namespace:
     # Maintenance inventory never reuses CLI auth overrides; it resolves each
     # profile's own credentials against the target config directory.
@@ -43,12 +44,18 @@ def profile_args(
         key=None,
         allow_agent=False,
     )
+    if (
+        profiles is None
+        and target_config_module.resolve_jump_name(entry, profile_name=name) is not None
+    ):
+        profiles = _target_profiles(target_config)
     return target_config_module.build_connect_namespace(
         entry,
         profile_name=name,
         base_args=base_args,
         config_dir=target_config.parent,
         strict_host_key_checking=policy.strict_host_key_checking,
+        profiles=profiles,
     )
 
 
@@ -61,12 +68,14 @@ def _default_connector(
     *,
     target_config: Path,
     policy: MaintenancePolicy,
+    profiles: dict[str, Any] | None = None,
 ) -> tuple[int, str, str]:
     args = profile_args(
         name,
         entry,
         target_config=target_config,
         policy=policy,
+        profiles=profiles,
     )
     client = connection.connect_with_retry(args)
     try:
@@ -122,6 +131,7 @@ def collect_inventory(
                     cast(dict[str, Any], entry),
                     target_config=target_config,
                     policy=policy,
+                    profiles=cast(dict[str, Any], profiles),
                 )
             else:
                 result = connector(name, cast(dict[str, Any], entry))

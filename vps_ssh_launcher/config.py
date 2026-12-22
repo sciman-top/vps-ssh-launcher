@@ -156,6 +156,42 @@ def resolve_cli_socks5_override(
     return False, None
 
 
+def resolve_jump_name(
+    entry: dict[str, Any],
+    *,
+    profile_name: str,
+) -> str | None:
+    """Resolve the optional profile ``jump`` SSH jump-host profile reference."""
+    jump = entry.get("jump")
+    if jump is None:
+        return None
+    if not isinstance(jump, str) or not jump.strip():
+        raise ValueError(
+            f"Profile '{profile_name}': 'jump' must be a non-empty string."
+        )
+    jump_name = jump.strip()
+    if jump_name == profile_name:
+        raise ValueError(
+            f"Profile '{profile_name}': 'jump' must not reference its own profile."
+        )
+    return jump_name
+
+
+def resolve_cli_jump_override(args: Any) -> tuple[bool, str | None]:
+    """Resolve an explicit CLI ``--jump`` or ``--no-jump`` override."""
+    no_jump = bool(getattr(args, "no_jump", False))
+    raw_jump = getattr(args, "jump", None)
+    if no_jump:
+        if isinstance(raw_jump, str):
+            raise ValueError("CLI --jump and --no-jump cannot be used together.")
+        return True, None
+    if isinstance(raw_jump, str):
+        if not raw_jump.strip():
+            raise ValueError("CLI --jump must not be an empty string.")
+        return True, raw_jump.strip()
+    return False, None
+
+
 def has_cli_auth_override(args: Any) -> bool:
     return has_direct_auth_arg(args)
 
@@ -379,12 +415,20 @@ def build_connect_namespace(
     base_args: argparse.Namespace,
     config_dir: Path,
     strict_host_key_checking: bool,
+    profiles: dict[str, Any] | None = None,
+    jump_chain: tuple[str, ...] = (),
 ) -> argparse.Namespace:
     """Build the ``connect_with_retry()`` argument namespace for one entry.
 
     ``base_args`` carries the caller's auth overrides (password/key/agent);
     the single-host CLI passes its parsed args, batch fans out per profile,
     and the maintenance inventory uses a no-override base namespace.
+
+    ``profiles`` is the config's profile table and is required to resolve a
+    ``jump`` reference into a fully built nested connect namespace; the
+    connection layer then opens the target through that jump session. The
+    jump leg always authenticates with the jump profile's own credentials,
+    so target-leg CLI auth overrides never leak into it.
     """
     password, key = resolve_auth_for_entry(entry, base_args, config_dir=config_dir)
     # A profile may only TIGHTEN the caller's policy. The field used to be
@@ -400,6 +444,37 @@ def build_connect_namespace(
         if has_socks5_override
         else resolve_socks5_proxy(entry, profile_name=profile_name)
     )
+    has_jump_override, cli_jump = resolve_cli_jump_override(base_args)
+    jump_name = (
+        cli_jump
+        if has_jump_override
+        else resolve_jump_name(entry, profile_name=profile_name)
+    )
+    jump_namespace: argparse.Namespace | None = None
+    if jump_name is not None:
+        if socks5_proxy is not None:
+            raise ValueError(
+                f"Profile '{profile_name}': 'jump' and 'socks5' "
+                "cannot be combined on one connection."
+            )
+        jump_entry = profiles.get(jump_name) if isinstance(profiles, dict) else None
+        if not isinstance(jump_entry, dict):
+            raise ValueError(
+                f"Profile '{profile_name}': jump target '{jump_name}' is not a "
+                "defined profile."
+            )
+        if jump_name in jump_chain:
+            chain = " -> ".join((*jump_chain, profile_name, jump_name))
+            raise ValueError(f"Profile jump chain must not cycle: {chain}.")
+        jump_namespace = build_connect_namespace(
+            jump_entry,
+            profile_name=jump_name,
+            base_args=argparse.Namespace(password=None, key=None, allow_agent=False),
+            config_dir=config_dir,
+            strict_host_key_checking=strict_host_key_checking,
+            profiles=profiles,
+            jump_chain=(*jump_chain, profile_name),
+        )
     return argparse.Namespace(
         host=cast(str, entry["host"]).strip(),
         port=coerce_port(entry.get("port", 22), context=f"Profile '{profile_name}'"),
@@ -409,6 +484,7 @@ def build_connect_namespace(
         allow_agent=allow_agent_arg(base_args),
         strict_host_key_checking=strict_host_key_checking,
         socks5=socks5_proxy,
+        jump=jump_namespace,
     )
 
 
@@ -484,6 +560,7 @@ def validate_profile(
         "password_env",
         "key",
         "socks5",
+        "jump",
         # Consumed by build_connect_namespace(): it may only tighten the
         # caller's policy, never weaken it.
         "strict_host_key_checking",
@@ -500,6 +577,13 @@ def validate_profile(
             raise ValueError(
                 f"Profile '{name}': no auth method. Set 'password', 'password_env', or 'key'."
             )
+    if (
+        resolve_jump_name(entry, profile_name=name) is not None
+        and resolve_socks5_proxy(entry, profile_name=name) is not None
+    ):
+        raise ValueError(
+            f"Profile '{name}': 'jump' and 'socks5' cannot be combined on one profile."
+        )
     resolve_socks5_proxy(entry, profile_name=name)
 
 
@@ -605,11 +689,22 @@ def apply_config(args: argparse.Namespace) -> None:
     has_socks5_override, cli_socks5 = resolve_cli_socks5_override(args)
     if has_socks5_override:
         args.socks5 = cli_socks5
+    has_jump_override, cli_jump = resolve_cli_jump_override(args)
+    if not has_jump_override:
+        args.jump = None
 
     direct_target_complete = bool(
         has_complete_direct_target(args) and has_cli_auth_override(args)
     )
     if args.config is None and args.profile is None and direct_target_complete:
+        if cli_jump is not None:
+            # A direct CLI target has no profiles table to resolve the jump
+            # profile against; failing here beats a raw string leaking into
+            # the connection layer as if it were a built namespace.
+            raise ValueError(
+                "--jump requires a config with a 'profiles' table; direct "
+                "CLI targets cannot resolve jump profiles."
+            )
         return
 
     default_config = resolve_default_config_path(SOURCE_ROOT)
@@ -620,6 +715,7 @@ def apply_config(args: argparse.Namespace) -> None:
     config_file = Path(config_path).expanduser()
     config = load_config(config_file)
     name, entry = _select_config_entry(config, args.profile)
+    profiles_table = config.get("profiles")
 
     cli_key = cli_key_arg(args)
     cli_has_auth_override = has_cli_auth_override(args)
@@ -666,6 +762,34 @@ def apply_config(args: argparse.Namespace) -> None:
     args.strict_host_key_checking = bool(
         getattr(args, "strict_host_key_checking", True)
     ) or bool(profile_strict)
+
+    jump_name = (
+        cli_jump if has_jump_override else resolve_jump_name(entry, profile_name=name)
+    )
+    args.jump = None
+    if jump_name is not None:
+        jump_entry = (
+            profiles_table.get(jump_name) if isinstance(profiles_table, dict) else None
+        )
+        if not isinstance(jump_entry, dict):
+            raise ValueError(
+                f"Jump target '{jump_name}' is not a defined profile in {config_file}."
+            )
+        # The jump leg authenticates with the jump profile's own credentials;
+        # a fresh no-override namespace keeps target-leg CLI auth isolated.
+        args.jump = build_connect_namespace(
+            jump_entry,
+            profile_name=jump_name,
+            base_args=argparse.Namespace(password=None, key=None, allow_agent=False),
+            config_dir=config_file.parent,
+            strict_host_key_checking=args.strict_host_key_checking,
+            profiles=profiles_table,
+            jump_chain=(name,),
+        )
+        if args.socks5 is not None:
+            raise ValueError(
+                f"Profile '{name}': 'jump' and 'socks5' cannot be combined."
+            )
 
     if args.port is None:
         args.port = coerce_port(entry.get("port", 22), context=f"Profile '{name}'")
