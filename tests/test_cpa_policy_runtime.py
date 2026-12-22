@@ -548,13 +548,13 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             for entry in manifest["oauth_settings"]["workbuddy-provider"]
         }
         delegated = [
-            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-wb",
             "glm-5.3-flash-wb",
-            "hy4flash",
-            "mimo-v2.6-pro",
+            "minimax-m3.1-flash-wb",
             "deepseek-v4.1-flash-trae",
             "glm-5.3-flash-trae",
-            "mimo-v2.6-pro-trae",
+            "kimi-k3.2-flash-trae",
+            "minimax-m3.1-flash-trae",
         ]
         # Read the slot's model list by evaluating the projector's own literal for it,
         # so the test checks what the projector writes rather than a copy of it.

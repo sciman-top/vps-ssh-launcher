@@ -115,10 +115,9 @@ ALL_OAUTH_ROUTE_ALIASES = (
 # claude-oauth retired 2026-10-20 (see above).
 ADMISSION_LANE_MODELS = {
     "workbuddy-oauth": [
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash-wb",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
     "zhipu-coding-plan": ["glm-5.3-flash"],
@@ -127,7 +126,8 @@ ADMISSION_LANE_MODELS = {
     "traework-oauth": [
         "deepseek-v4.1-flash-trae",
         "glm-5.3-flash-trae",
-        "mimo-v2.6-pro-trae",
+        "kimi-k3.2-flash-trae",
+        "minimax-m3.1-flash-trae",
     ],
 }
 
@@ -139,22 +139,21 @@ WORKBUDDY_PLUGIN_MODELS = {
     # only workbuddy-provider (CN) remains active. 2026-11-28 (user
     # directive): the hy4 flash tier opened as the x0.00 promo pin
     # hy4flash-free and moved to its paid sibling hy4flash (x0.03) the same
-    # day, ahead of the promo's 2026-11-30 expiry; the INTL retirement stays
-    # untouched.
+    # day, ahead of the promo's 2026-11-30 expiry. 2026-12-22 (user
+    # directive): hy4flash and mimo-v2.6-pro retired to tombstones, the
+    # deepseek-v4.1-flash external name renamed to deepseek-v4.1-flash-wb,
+    # and minimax-m3.1-flash-wb opened; the INTL retirement stays untouched.
     "cn": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "hy4flash",
-        # mimo-v2.6-pro: bare CN pin opened 2026-12-05 (user directive).
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash",
     ],
 }
 WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
     "cn": [
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash-wb",
     ],
 }
 

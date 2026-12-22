@@ -587,15 +587,15 @@ expected = {
     "antigravity-oauth": [
     ],
     "workbuddy-oauth": [
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash-wb",
     ],
     "traework-oauth": [
         "deepseek-v4.1-flash-trae",
         "glm-5.3-flash-trae",
-        "mimo-v2.6-pro-trae",
+        "kimi-k3.2-flash-trae",
+        "minimax-m3.1-flash-trae",
     ],
 }
 

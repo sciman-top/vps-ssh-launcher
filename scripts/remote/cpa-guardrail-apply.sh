@@ -1618,8 +1618,8 @@ if aliyun_cn_env_path.is_file():
                 # manifest does not pin are left unpinned here as well, so the manifest
                 # stays the single source of the advertised window.
                 {
-                    "name": "deepseek-v4.1-flash",
-                    "alias": "deepseek-v4.1-flash",
+                    "name": "deepseek-v4.1-flash-wb",
+                    "alias": "deepseek-v4.1-flash-wb",
                     "max-context-length": 1000000,
                 },
                 {
@@ -1628,13 +1628,8 @@ if aliyun_cn_env_path.is_file():
                     "max-context-length": 1000000,
                 },
                 {
-                    "name": "hy4flash",
-                    "alias": "hy4flash",
-                    "max-context-length": 1000000,
-                },
-                {
-                    "name": "mimo-v2.6-pro",
-                    "alias": "mimo-v2.6-pro",
+                    "name": "minimax-m3.1-flash-wb",
+                    "alias": "minimax-m3.1-flash-wb",
                     "max-context-length": 1000000,
                 },
                 {
@@ -1646,8 +1641,12 @@ if aliyun_cn_env_path.is_file():
                     "alias": "glm-5.3-flash-trae",
                 },
                 {
-                    "name": "mimo-v2.6-pro-trae",
-                    "alias": "mimo-v2.6-pro-trae",
+                    "name": "kimi-k3.2-flash-trae",
+                    "alias": "kimi-k3.2-flash-trae",
+                },
+                {
+                    "name": "minimax-m3.1-flash-trae",
+                    "alias": "minimax-m3.1-flash-trae",
                 },
             ],
         }
@@ -3202,15 +3201,15 @@ expected = {
     "antigravity-oauth": [
     ],
     "workbuddy-oauth": [
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash-wb",
     ],
     "traework-oauth": [
         "deepseek-v4.1-flash-trae",
         "glm-5.3-flash-trae",
-        "mimo-v2.6-pro-trae",
+        "kimi-k3.2-flash-trae",
+        "minimax-m3.1-flash-trae",
     ],
 }
 expected_max_inflight = {

@@ -1245,7 +1245,12 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         override_models = [rule["models"][0]["name"] for rule in payload["override"]]
         self.assertEqual(
             override_models,
-            ["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3-flash-wb", "hy4flash"],
+            [
+                "deepseek-v4.1-flash-wb",
+                "glm-5.3-flash",
+                "glm-5.3-flash-wb",
+                "minimax-m3.1-flash-wb",
+            ],
         )
         self.assertTrue(
             all(

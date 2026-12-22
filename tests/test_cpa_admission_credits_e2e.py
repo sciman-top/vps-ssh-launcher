@@ -191,14 +191,15 @@ def test_6008_arms_the_capacity_ladder_without_a_hold(tmp_path: Path) -> None:
     """
     responses, info = _run(
         tmp_path,
-        ["deepseek-v4.1-flash-sg", "deepseek-v4.1-flash"],
+        ["deepseek-v4.1-flash-sg", "deepseek-v4.1-flash-wb"],
     )
     assert len(responses) == 2
     assert info["states"]["intl"]["hold_reason"] is None
     assert info["states"]["intl"]["not_before"] > 0
-    # A 6008 on the INTL second bucket must not cool the CN bare-name lane.
-    # The CN request therefore reaches the fake upstream as well.
-    assert info["calls"] == ["deepseek-v4.1-flash-sg", "deepseek-v4.1-flash"]
+    # A 6008 on the INTL second bucket must not cool the CN lane (external
+    # name deepseek-v4.1-flash-wb since the 2026-12-22 rename). The CN
+    # request therefore reaches the fake upstream as well.
+    assert info["calls"] == ["deepseek-v4.1-flash-sg", "deepseek-v4.1-flash-wb"]
     assert info["states"]["cn"]["hold_reason"] is None
     assert info["states"]["cn"]["not_before"] > 0
 

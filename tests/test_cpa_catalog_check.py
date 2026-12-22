@@ -33,24 +33,25 @@ def test_derived_lanes_match_the_deployable_admission_config() -> None:
 
 def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     manifest = json.loads(cpa_catalog_check.MANIFEST.read_text(encoding="utf-8"))
-    # The CN lane carries the paid primary, glm-5.4 as a second pin (2026-11-26,
-    # user directive), hy4flash re-opened bare (2026-11-28), and mimo-v2.6-pro
-    # opened bare (2026-12-05, user directive); deepseek-v4.1-flash-1214 was
-    # retired 2026-12-17 (user directive).
+    # The CN lane carries the paid primary (external name deepseek-v4.1-flash-wb
+    # since the 2026-12-22 user directive that also retired hy4flash and
+    # mimo-v2.6-pro to tombstones, opened minimax-m3.1-flash on both
+    # providers, and opened kimi-k3.2-flash on trae;
+    # deepseek-v4.1-flash-1214 was retired 2026-12-17, user directive).
     assert cpa_catalog_check.plugin_lane_models(
         manifest, "workbuddy-provider", "cn"
     ) == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash",
     ]
     assert cpa_catalog_check.plugin_lane_models(
         manifest, "traework-provider", "cn"
     ) == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
-        "mimo-v2.6-pro",
+        "kimi-k3.2-flash",
+        "minimax-m3.1-flash",
     ]
     assert (
         cpa_catalog_check.plugin_lane_models(manifest, "workbuddy-ai-provider", "intl")
@@ -64,10 +65,9 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     derived = cpa_catalog_check.derive_lanes(manifest, errors)
     assert errors == []
     assert derived["workbuddy-oauth"] == [
-        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
-        "hy4flash",
-        "mimo-v2.6-pro",
+        "minimax-m3.1-flash-wb",
     ]
     assert "workbuddy-intl-oauth" not in derived
     # Synthetic multi-realm isolation check (fork alias unfolding).
@@ -311,7 +311,7 @@ def test_context_overrides_must_match_live_manifest_windows(
     manifest["oauth_settings"]["workbuddy-provider"] = [
         entry
         for entry in manifest["oauth_settings"]["workbuddy-provider"]
-        if entry.get("name") != "hy4flash"
+        if entry.get("name") != "minimax-m3.1-flash"
     ]
     unpinned = tmp_path / "cpa_provider_routes.json"
     unpinned.write_text(json.dumps(manifest), encoding="utf-8")
@@ -319,7 +319,8 @@ def test_context_overrides_must_match_live_manifest_windows(
     monkeypatch.setattr(cpa_catalog_check, "MANIFEST", unpinned)
     errors = cpa_catalog_check.check()
     assert any(
-        "hy4flash" in error and "no max-context-length" in error for error in errors
+        "minimax-m3.1-flash" in error and "no max-context-length" in error
+        for error in errors
     ), errors
 
     missing_astra = json.loads(
@@ -359,7 +360,7 @@ def test_context_overrides_compact_threshold_must_be_int_within_ceiling(
                         "auto_compact_token_limit": 900001,
                     },
                     {
-                        "slug": "hy4flash",
+                        "slug": "deepseek-v4.1-flash-wb",
                         "context_window": 1000000,
                         "max_context_window": 1000000,
                         "auto_compact_token_limit": "256000",
@@ -384,7 +385,8 @@ def test_context_overrides_compact_threshold_must_be_int_within_ceiling(
         "glm-5.3-flash" in error and "between 1 and 900000" in error for error in errors
     ), errors
     assert any(
-        "auto_compact_token_limit='256000'" in error and "hy4flash'" in error
+        "auto_compact_token_limit='256000'" in error
+        and "deepseek-v4.1-flash-wb'" in error
         for error in errors
     ), errors
     assert not any(

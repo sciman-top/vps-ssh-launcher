@@ -858,7 +858,7 @@ def test_antigravity_latches_sse_risk_before_eof_and_client_disconnect(
             "antigravity-oauth": "gemini-3.8-flash-high",
             "claude-oauth": "claude-sonnet-5-5",
             "chatgpt-oauth": "gpt-6-luna",
-            "workbuddy-oauth": "deepseek-v4.1-flash",
+            "workbuddy-oauth": "deepseek-v4.1-flash-wb",
         }[lane_name]
         body = json.dumps({"model": model, "input": "hello"}).encode()
         try:
@@ -1281,7 +1281,7 @@ def test_shared_route_manifest_allows_a_reviewed_pooled_alias_in_one_lane(
     manifest_path = tmp_path / "cpa_provider_routes.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    assert shared_route_model_lanes(manifest_path)["deepseek-v4.1-flash"] == (
+    assert shared_route_model_lanes(manifest_path)["deepseek-v4.1-flash-wb"] == (
         "workbuddy-oauth"
     )
     assert shared_route_model_lanes(manifest_path)["glm-5.3-flash-wb"] == (
@@ -1581,9 +1581,9 @@ def test_requested_lane_only_admits_shared_generation_routes() -> None:
     ) == ("zhipu-coding-plan", "glm-5.3-flash")
     assert requested_lane(
         "/v1/responses",
-        b'{"model":"deepseek-v4.1-flash","input":"hello"}',
+        b'{"model":"deepseek-v4.1-flash-wb","input":"hello"}',
         loaded,
-    ) == ("workbuddy-oauth", "deepseek-v4.1-flash")
+    ) == ("workbuddy-oauth", "deepseek-v4.1-flash-wb")
     assert (
         requested_lane(
             "/v1/responses",
@@ -5993,11 +5993,11 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     neutralize = MODULE["neutralize_agent_identity_text"]
     chat = json.dumps(
         {
-            "model": "deepseek-v4.1-flash",
+            "model": "deepseek-v4.1-flash-wb",
             "messages": [
                 {
                     "role": "system",
-                    "content": "You are DeepSeek Harness. Use model deepseek-v4.1-flash.",
+                    "content": "You are DeepSeek Harness. Use model deepseek-v4.1-flash-wb.",
                 },
                 {
                     "role": "developer",
@@ -6027,7 +6027,7 @@ def test_neutralize_agent_identity_text_covers_workbuddy_and_start_plan_lanes() 
     assert stats == {"developer_parts": 1, "system_parts": 1}
     assert (
         parsed["messages"][0]["content"]
-        == "You are a coding assistant. Use model deepseek-v4.1-flash."
+        == "You are a coding assistant. Use model deepseek-v4.1-flash-wb."
     )
     assert parsed["messages"][1]["content"][0]["text"] == "You are a coding assistant."
     assert (
@@ -6689,7 +6689,7 @@ def test_neutralize_agent_identity_text_covers_second_codex_line_on_antigravity(
             "kind=agent_identity_neutralized",
         ),
         (
-            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-wb",
             "/v1/chat/completions",
             "kind=agent_identity_neutralized",
             "kind=antigravity_identity_user_text",
@@ -7963,7 +7963,7 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
 
     now = time.monotonic()
     lane.open_until = now - 1.0
-    probe_lease = lane.acquire(model="deepseek-v4.1-flash")
+    probe_lease = lane.acquire(model="deepseek-v4.1-flash-wb")
     assert probe_lease.admitted is True
     assert probe_lease.reason == "half_open"
     lane.release(
@@ -7973,7 +7973,7 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
         retry_after=None,
     )
 
-    normal_lease = lane.acquire(model="deepseek-v4.1-flash")
+    normal_lease = lane.acquire(model="deepseek-v4.1-flash-wb")
     assert normal_lease.admitted is True
     lane.release(
         normal_lease,
@@ -7984,15 +7984,15 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
 
     # With rpm=2 and 1 half_open probe + 1 normal request already admitted,
     # a third request inside the same 60s window must be rate_limited (not 3).
-    third_lease = lane.acquire(model="deepseek-v4.1-flash")
+    third_lease = lane.acquire(model="deepseek-v4.1-flash-wb")
     assert third_lease.admitted is False
     assert third_lease.reason == "rate_limited"
 
     # Verify the same accounting for model_half_open probes.
     lane2 = LaneState(lane_cfg)
-    lane2._model_open_until["deepseek-v4.1-flash"] = time.monotonic() + 60.0
-    lane2._model_probe_at["deepseek-v4.1-flash"] = time.monotonic() - 1.0
-    model_probe = lane2.acquire(model="deepseek-v4.1-flash")
+    lane2._model_open_until["deepseek-v4.1-flash-wb"] = time.monotonic() + 60.0
+    lane2._model_probe_at["deepseek-v4.1-flash-wb"] = time.monotonic() - 1.0
+    model_probe = lane2.acquire(model="deepseek-v4.1-flash-wb")
     assert model_probe.admitted is True
     assert model_probe.reason == "model_half_open"
     lane2.release(
@@ -8001,7 +8001,7 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
         capacity_error=False,
         retry_after=None,
     )
-    normal_lease2 = lane2.acquire(model="deepseek-v4.1-flash")
+    normal_lease2 = lane2.acquire(model="deepseek-v4.1-flash-wb")
     assert normal_lease2.admitted is True
     lane2.release(
         normal_lease2,
@@ -8009,7 +8009,7 @@ def test_half_open_and_model_half_open_probes_account_against_rpm_window() -> No
         capacity_error=False,
         retry_after=None,
     )
-    third_lease2 = lane2.acquire(model="deepseek-v4.1-flash")
+    third_lease2 = lane2.acquire(model="deepseek-v4.1-flash-wb")
     assert third_lease2.admitted is False
     assert third_lease2.reason == "rate_limited"
 
@@ -8559,7 +8559,10 @@ def test_unknown_cross_provider_agent_shape_still_fails_closed() -> None:
     assert MODULE["unsupported_encrypted_agent_payload"]("/v1/responses", unchanged)
 
 
-@pytest.mark.parametrize("model", ["hy4flash", "mimo-v2.6-pro", "mimo-v2.6-pro-trae"])
+@pytest.mark.parametrize(
+    "model",
+    ["deepseek-v4.1-flash-wb", "glm-5.3-flash-wb", "kimi-k3.2-flash-trae"],
+)
 def test_cn_plugin_models_normalize_and_fail_closed_agent_messages(
     model: str,
 ) -> None:
@@ -11695,7 +11698,7 @@ def test_workbuddy_json_frequency_family_persists_no_hold(tmp_path: Path) -> Non
             client.request(
                 "POST",
                 "/v1/chat/completions",
-                json.dumps({"model": "deepseek-v4.1-flash"}),
+                json.dumps({"model": "deepseek-v4.1-flash-wb"}),
             )
             response = client.getresponse()
             assert response.status == 200
@@ -11757,7 +11760,9 @@ def test_workbuddy_6004_response_header_does_not_prearm_lane_cooldown(
     client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
     try:
         client.request(
-            "POST", "/v1/chat/completions", json.dumps({"model": "deepseek-v4.1-flash"})
+            "POST",
+            "/v1/chat/completions",
+            json.dumps({"model": "deepseek-v4.1-flash-wb"}),
         )
         response = client.getresponse()
         assert response.status == 429
@@ -11769,7 +11774,7 @@ def test_workbuddy_6004_response_header_does_not_prearm_lane_cooldown(
         snapshot = proxy.lanes["workbuddy-oauth"].snapshot()
         assert snapshot["cooldown_active"] is False
         assert snapshot["cooldown_scope"] == "model"
-        assert snapshot["model_cooldowns"]["deepseek-v4.1-flash"] > 0
+        assert snapshot["model_cooldowns"]["deepseek-v4.1-flash-wb"] > 0
     finally:
         client.close()
         for service in (server, upstream):
@@ -11821,7 +11826,7 @@ def test_explicit_spend_denial_persists_without_automatic_recovery(
     "lane_name,model,state_arg",
     [
         ("chatgpt-oauth", "gpt-6-luna", "chatgpt_state_path"),
-        ("workbuddy-oauth", "deepseek-v4.1-flash", "workbuddy_state_path"),
+        ("workbuddy-oauth", "deepseek-v4.1-flash-wb", "workbuddy_state_path"),
         ("claude-oauth", "claude-sonnet-5-5", "claude_state_path"),
         ("antigravity-oauth", "gemini-3.8-flash-high", "state_path"),
     ],
@@ -12874,7 +12879,7 @@ def test_deep_audit_20261218_header_cache_and_lane_preservation() -> None:
     # 5. workbuddy-oauth preserves native WorkBuddy/CodeBuddy self-intro while foreign lanes rewrite it.
     wb_body = json.dumps(
         {
-            "model": "deepseek-v4.1-flash",
+            "model": "deepseek-v4.1-flash-wb",
             "messages": [
                 {
                     "role": "system",

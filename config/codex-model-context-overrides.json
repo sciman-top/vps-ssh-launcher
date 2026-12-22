@@ -20,28 +20,10 @@
       "auto_compact_token_limit": 320000
     },
     {
-      "slug": "deepseek-v4.1-flash",
-      "context_window": 1000000,
-      "max_context_window": 1000000,
-      "auto_compact_token_limit": 320000
-    },
-    {
-      "slug": "hy4flash",
-      "context_window": 1000000,
-      "max_context_window": 1000000,
-      "auto_compact_token_limit": 320000
-    },
-    {
       "slug": "gpt-6-astra",
       "context_window": 272000,
       "max_context_window": 272000,
       "auto_compact_token_limit": 244800
-    },
-    {
-      "slug": "mimo-v2.6-pro",
-      "context_window": 1000000,
-      "max_context_window": 1000000,
-      "auto_compact_token_limit": 320000
     },
     {
       "slug": "gpt-6-luna",
@@ -80,7 +62,25 @@
       "auto_compact_token_limit": 320000
     },
     {
-      "slug": "mimo-v2.6-pro-trae",
+      "slug": "deepseek-v4.1-flash-wb",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
+      "slug": "kimi-k3.2-flash-trae",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
+      "slug": "minimax-m3.1-flash-trae",
+      "context_window": 1000000,
+      "max_context_window": 1000000,
+      "auto_compact_token_limit": 320000
+    },
+    {
+      "slug": "minimax-m3.1-flash-wb",
       "context_window": 1000000,
       "max_context_window": 1000000,
       "auto_compact_token_limit": 320000

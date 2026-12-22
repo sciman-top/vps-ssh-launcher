@@ -3392,6 +3392,8 @@ _NON_OPENAI_AGENT_MESSAGE_MODEL_PREFIXES = (
     "glm-",
     "gemini-",
     "hy4",
+    "kimi-",
+    "minimax-",
     "mimo-",
 )
 
