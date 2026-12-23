@@ -10,9 +10,9 @@ set -Eeuo pipefail
 
 INSTALL_SCRIPT="/etc/v2ray-agent/install.sh"
 SOURCE_REPOSITORY="https://github.com/mack-a/v2ray-agent"
-SOURCE_REF="527e5c211aa2b50441de513ccf2df534a405096a"
+SOURCE_REF="20875d5272fdc6338601b147172d05eda693aed4"
 SOURCE_URL="https://raw.githubusercontent.com/mack-a/v2ray-agent/${SOURCE_REF}/install.sh"
-EXPECTED_CANDIDATE_SHA="e9778bb3bde9fb02c836d1111f9a0925fe37781813f86d24bab1726f244927ca"
+EXPECTED_CANDIDATE_SHA="af2e7870a64cf3afd0fc98b1577af91040b81cb03451bf21ae9b384fb160f664"
 LOCK_FILE="/run/vps-ssh-launcher-maintenance.lock"
 LOG_FILE="/var/log/vps-launcher-v2ray-agent-update.log"
 BACKUP_PREFIX="/var/backups/v2ray-agent-script-update"

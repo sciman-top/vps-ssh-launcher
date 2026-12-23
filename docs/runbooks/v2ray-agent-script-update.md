@@ -132,3 +132,12 @@ systemctl is-active xray nginx fail2ban
   `zz_socks5_routes.json` 外 `.routing==null`，否则报 `custom routing conflict`）；
   投影后须同步按每台 fresh hash 重新投影 kernel wrapper 的 `VasmaSha256`，并在
   `bwg` / `zz` 上确认不存在无效历史 `.routing` 残留。
+- **2026-12-23**：审查官方 v3.6.1-v3.6.3（commit
+  `20875d5272fdc6338601b147172d05eda693aed4`，raw `install.sh` SHA-256
+  `af2e7870a64cf3afd0fc98b1577af91040b81cb03451bf21ae9b384fb160f664`，
+  550202 bytes）。v3.6.x 主要重构重装/核心切换配置清理、Xray/sing-box 路径隔离、
+  双核共存与 sing-box 黑名单/分流规则顺序（v3.6.3 修复规则匹配中不必要的 DNS 查询）；
+  自动化维护依赖的 `coreVersionManageMenu`、`xrayVersionManageMenu`、
+  `singBoxVersionManageMenu`、`installCronTLS` 均为 0 行改动，`RenewTLS` 逻辑不变。
+  仅替换 `install.sh` 不触发重装清理，但投影后须同步按每台 fresh hash 重新投影
+  kernel wrapper 的 `VasmaSha256`，并在后续手工操作 `vasma` 重装/切核时留意新隔离逻辑。
