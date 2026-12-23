@@ -2,6 +2,36 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.36-daily-cap-overload-retry.patch`（sha `d8a807bc33a0c12e95bbe46eef260f8acefabbf131278bc61f82975d2b9ae0c5`）
+基于上游 `v8.1.36` / `49290bdec9e0eb8fb5b0f7c37300e1de2c404daa`，是这一代 fork
+二进制的**现役构建输入**（2026-12-23 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
+`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：三路合并
+`codex_executor_stream.go` 一处冲突按 runbook 手工裁决后复跑导出+门禁——
+**本代归并适配** = 握手期过载重试 resend 的终调用从
+`doCodexRequest(…, upstreamBody, …)` 平移为 `doCodexRequestWithDoc(…, doc, …)`
+（上游 f8b89971b 把 ExecuteStream 改为 ojson.Doc 流式请求体、`upstreamBody`
+不再存在；resend 闭包从首次 Do 前捕获的原始 GetBody 重放 body、zstd 拒收回退
+与主调用同构地重流 doc，另加 GetBody nil 守卫防 panic）。`REPRO_IDENTICAL`、
+`OVERLAY_VET_OK`（4 包）通过；合并树全量仅 `internal/util` 失败且纯净 v8.1.36
+同败（上游 #9231 identity.go 新增 in-place copy 未登记
+`reviewedInPlaceByteWrites`，上游 tag 自带，`PRISTINE_CONTAINED` 不阻断），
+纯净全量 `rc=1 fails=1 baseline_only=true`。本地 WSL（`go1.26.10 linux/amd64`）
+编译二进制
+`7467ce6e218cf0156ba478b41ec5492af203d53372b278c942224476cf083757`，派生镜像
+`cli-proxy-api-fork:v8.1.36-daily-cap-overload-retry-hold-bound`
+（`sha256:e33b920686ddfea98994368e481e162d9b03f94d90ae39fe59d82502d3443bcc`，
+base `eceasy/cli-proxy-api:v8.1.36@sha256:cc04dd9b…`）。台账见
+[2026-12-23 换芯回执](../../docs/change-evidence/20261223-bwg-aliyun-cpa-v8136-swap.md)。
+
+上游 v8.1.35/36 吸收面（与叠层 13 文件交叠仅 `config_types.go` 注释行与
+`codex_executor_stream.go` 上述适配点）：codex Responses doc 流式（免全量序列化）
++ 未命中 payload 规则免快照、Antigravity Unified OAuth 登录/双客户端刷新/
+`X-Aicode-Account-Track` 头（#9245）、request ownership 与 session identity
+派生的零拷贝化（语义保持，#9231/#9232）、Claude 5.6 模型与 CLI 指纹 2.1.354
+（claude 车道退役，零目录影响）、日志头确定性序、模型表确定性排序。
+
 `cpa-v8.1.34-daily-cap-overload-retry.patch`（sha `0a515382cd62e3bbb29a963ceee4a02c6f943a2d2a8ff80ae5652314cd324486`）
 基于上游 `v8.1.34` / `d5188c8374c4d56b4981921ce016b9be9680dd3b`，是这一代 fork
 二进制的**现役构建输入**（2026-12-21 换芯；叠层身份不变：
