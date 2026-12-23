@@ -85,6 +85,16 @@
   `200/stop/PONG/1.44s`；`deepseek-v4.1-flash-wb`（WB）
   `200/stop/PONG/0.68s`；`deepseek-v4.1-flash-trae`（trae）
   `200/stop/PONG/1.15s`——**3/3 PASS**。
+- ArchiveProvenance（`12:33:13Z`）：`PROVENANCE_OK`，patch+build-manifest+SHA256SUMS
+  归档 `/root/cpa-v8.1.36-fork-provenance`，`/var/tmp` staging 清理，generation
+  `provenance` 段落盘（bwg 磁盘 41%）。
+- **验收矩阵终态**：投影=aliyun 5 项 MATCH + bwg projection-drift 全 MATCH +
+  pin 提交后 `runtime_binary_hash=MATCH`；模拟=合并树全量 Go 门+纯净全量门+
+  `REPRO_IDENTICAL`+`BOOKWORM_SMOKE_OK`（dry-run 与 build 双跑）；受控实战=
+  BWG zhipu 1 发 + aliyun zhipu/WB/trae 3 发全 `200/stop`（生成级完成，无
+  12-21 式流内拒绝挂账）；插件隔离加载本代不适用（零插件重建，注册行走
+  live start log 验证）。CI receipt：commit `4e6d9b6e` 双腿 success
+  （`CI` run 51331889748 2m36s、`Documentation checks` run 51331890355）。
 
 ## 五、仓库收口
 
