@@ -47,7 +47,8 @@
 ## 挂账
 
 - **`kimi-k3.2-flash-wb` 声明未发布**：配置面完备（pin+别名+settings 1M+developer override+委派槽+admission lane+context override），唯 wb 上游动态目录当前不含 `kimi-k3.2-flash`（traework 上游在役的 `kimi-k3.2-flash-trae` 不受影响，实测仍列）。与 12-22 `minimax-m3.1-flash-wb` 同款：上游目录回归即自动 200，无需再投影；Observe `missing` 只报告不拦。如需改挂 trae-only 或摘回，属新的用户裁决。
-- `hy4.1-flash`/`hy4.1-flash-paid` 上游新名未声明（12-24 换芯挂账，本事务未动）。
+  - **归属核验（CI 绿后追加，v8 管理面单发只读）**：`GET /v8/management/credentials/models?name=<凭据文件名>`（注意 v0 的 `auth-files/models` 在 v8 为 404，且 `name` 吃完整文件名 `workbuddy-*.json` 非显示 id）逐凭据查三个 wb 账号：上游模型面**均为同 4 名** `deepseek-v4.1-flash-wb` / `glm-5.3-flash-wb` / `hy4.1-flash` / `hy4.1-flash-paid`——kimi 任何拼写缺席、minimax-m3.1 同缺席。挂账定性由 doctor `missing` 推断升级为上游目录当面核验。
+- `hy4.1-flash`/`hy4.1-flash-paid` 上游新名未声明（12-24 换芯挂账；同日并行会话已按用户裁决推进墓碑，见其台账与 [[cpa-hy41-retire-keepalive-v8-20261224]]，本事务未动）。
 
 ## 回滚
 
