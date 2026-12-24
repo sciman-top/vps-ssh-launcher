@@ -26,6 +26,12 @@ Safety invariants:
   on-disk change check (skips if rotated during wait), post-refresh fingerprint
   verification, immediate batch abort on 429/rate-limit, and zero automatic
   retries (fail-closed on error or 12153 session-dead).
+- Refreshes go through the v8 scoped plugin route
+  ``POST /v8/management/plugin-routes/workbuddy-provider/keepalive`` pinned by
+  the ``X-CPA-Plugin-Generation`` header fetched per run from
+  ``GET /v8/management/plugins`` (upstream announced the legacy
+  ``/v0/management`` surface for retirement; a missing or zero
+  ``runtime_generation`` fails the whole run loudly instead of falling back).
 """
 
 from __future__ import annotations
@@ -58,6 +64,10 @@ DEFAULT_DELAY_SECONDS = 10.0
 DEFAULT_DELAY_JITTER_SECONDS = 20.0
 DEFAULT_JITTER_SECONDS = 900
 DEFAULT_LOCK_WAIT_SECONDS = 60.0
+
+PLUGIN_ID = "workbuddy-provider"
+V8_PLUGINS_PATH = "/v8/management/plugins"
+V8_PLUGIN_KEEPALIVE_PATH = f"/v8/management/plugin-routes/{PLUGIN_ID}/keepalive"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXIT_LOCK_BUSY = 75
 
@@ -507,19 +517,22 @@ def default_mgmt_request(
     path: str,
     body: dict[str, Any] | None,
     timeout: float,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, Any]:
     validated = validate_loopback_url(base_url)
     payload = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {
+    request_headers = {
         "Authorization": f"Bearer {key}",
         "X-Management-Key": key,
     }
+    if headers:
+        request_headers.update(headers)
     if payload is not None:
-        headers["Content-Type"] = "application/json"
+        request_headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
         validated + path,
         data=payload,
-        headers=headers,
+        headers=request_headers,
         method=method,
     )
     try:
@@ -528,6 +541,47 @@ def default_mgmt_request(
             return resp.status, json.loads(text) if text.strip() else {}
     except urllib.error.HTTPError as exc:
         return exc.code, {"http_error": exc.code}
+
+
+class KeepalivePluginLookupError(RuntimeError):
+    """The v8 plugin surface did not yield a usable runtime generation."""
+
+
+def fetch_plugin_generation(
+    mgmt_request: Callable[..., tuple[int, Any]],
+    validated_url: str,
+    key: str,
+    timeout_seconds: float,
+    plugin_id: str = PLUGIN_ID,
+) -> tuple[int, str | None]:
+    """Read the plugin's runtime generation (and artifact sha) for route pinning.
+
+    Fail-closed: any missing piece raises instead of degrading to the legacy
+    /v0/management surface, so a route-shape change upstream breaks this run
+    loudly rather than silently keeping the deprecated path alive.
+    """
+    status, body = mgmt_request(
+        validated_url, key, "GET", V8_PLUGINS_PATH, None, timeout_seconds
+    )
+    if status != 200 or not isinstance(body, dict):
+        raise KeepalivePluginLookupError(f"plugins_list http={status}")
+    plugins = body.get("plugins")
+    if not isinstance(plugins, list):
+        raise KeepalivePluginLookupError("plugins_array_missing")
+    for entry in plugins:
+        if not isinstance(entry, dict) or entry.get("id") != plugin_id:
+            continue
+        if entry.get("effective_enabled") is False:
+            raise KeepalivePluginLookupError("plugin_not_effectively_enabled")
+        generation = entry.get("runtime_generation")
+        if not isinstance(generation, int) or generation <= 0:
+            raise KeepalivePluginLookupError("runtime_generation_missing")
+        sha = entry.get("artifact_sha256")
+        sha_hex = str(sha).strip().lower() if isinstance(sha, str) else ""
+        if len(sha_hex) != 64 or any(c not in "0123456789abcdef" for c in sha_hex):
+            sha_hex = ""
+        return int(generation), sha_hex or None
+    raise KeepalivePluginLookupError("plugin_entry_missing")
 
 
 def _acquire_fleet_lock(
@@ -586,9 +640,7 @@ def run_keepalive(
     max_age_hours: float = DEFAULT_MAX_AGE_HOURS,
     delay_jitter_seconds: float = 0.0,
     now_ts: float | None = None,
-    mgmt_request: Callable[
-        [str, str, str, str, dict[str, Any] | None, float], tuple[int, Any]
-    ] = default_mgmt_request,
+    mgmt_request: Callable[..., tuple[int, Any]] = default_mgmt_request,
     sleep_fn: Callable[[float], None] = time.sleep,
     randbelow: Callable[[int], int] = secrets.randbelow,
     emit: Callable[[str], None] = print,
@@ -668,6 +720,15 @@ def run_keepalive(
         if fname and auth_idx:
             index_by_name[fname] = auth_idx
 
+    try:
+        plugin_generation, plugin_sha256 = fetch_plugin_generation(
+            mgmt_request, validated_url, key, timeout_seconds
+        )
+    except KeepalivePluginLookupError as exc:
+        _emit_health(assessments)
+        emit(f"WORKBUDDY_KEEPALIVE_ERROR stage=plugin_generation reason={exc}")
+        return 1
+
     refreshed = 0
     failed = 0
     skipped_changed = 0
@@ -708,13 +769,17 @@ def run_keepalive(
                 f"sid={item.sid_prefix} rt={item.rt_fp}"
             )
             continue
+        pin_headers = {"X-CPA-Plugin-Generation": str(plugin_generation)}
+        if plugin_sha256:
+            pin_headers["X-CPA-Plugin-SHA256"] = plugin_sha256
         code, resp = mgmt_request(
             validated_url,
             key,
             "POST",
-            "/v0/management/plugins/workbuddy-provider/keepalive",
+            V8_PLUGIN_KEEPALIVE_PATH,
             {"auth_index": auth_index},
             timeout_seconds,
+            headers=pin_headers,
         )
         row_status = "unknown"
         row_detail = ""
