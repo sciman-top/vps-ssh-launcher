@@ -418,6 +418,7 @@ class CpaSingleShotProbeTests(unittest.TestCase):
         self.assertEqual(len(clients), 1, "batch mode must reuse one SSH session")
         self.assertTrue(clients[0].closed)
         self.assertEqual(seen_argv[0][2], "m-a")
+        self.assertEqual(seen_argv[0][9], "cpa-admission-cn")
         self.assertEqual(seen_argv[0][10], "0.5")
         self.assertEqual(seen_argv[0][11:], ["m-b", "m-c"])
 

@@ -42,6 +42,10 @@ _PROFILE_CONFIG_PATHS = {
     "bwg": "/opt/cliproxyapi/config.yaml",
     "aliyun": "/opt/cliproxyapi-cn/config.yaml",
 }
+_PROFILE_JOURNAL_UNITS = {
+    "bwg": "cpa-admission",
+    "aliyun": "cpa-admission-cn",
+}
 _CONFIG_PATH_RE = re.compile(r"^/opt/cliproxyapi(?:-cn)?/config\.yaml$")
 _ENDPOINT_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$")
 _JOURNAL_UNIT_RE = re.compile(r"^[A-Za-z0-9._@-]+$")
@@ -212,7 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--config-path", default=None)
     parser.add_argument("--endpoint", default="http://127.0.0.1:8318")
-    parser.add_argument("--journal-unit", default="cpa-admission")
+    parser.add_argument("--journal-unit", default=None)
     parser.add_argument(
         "--show-body",
         action="store_true",
@@ -246,7 +250,7 @@ def run_batch_probe(
     max_tokens: int,
     config_path: str | None,
     endpoint: str,
-    journal_unit: str,
+    journal_unit: str | None,
     show_body: bool,
     timeout: int,
     interval: float = 1.0,
@@ -260,8 +264,9 @@ def run_batch_probe(
         raise SystemExit(f"INVALID_INTERVAL (must be >= 0): {interval}")
     if not _ENDPOINT_RE.fullmatch(endpoint):
         raise SystemExit(f"INVALID_ENDPOINT (loopback only): {endpoint}")
-    if not _JOURNAL_UNIT_RE.fullmatch(journal_unit):
-        raise SystemExit(f"INVALID_JOURNAL_UNIT: {journal_unit}")
+    resolved_unit = journal_unit or _PROFILE_JOURNAL_UNITS.get(profile, "cpa-admission")
+    if not _JOURNAL_UNIT_RE.fullmatch(resolved_unit):
+        raise SystemExit(f"INVALID_JOURNAL_UNIT: {resolved_unit}")
     resolved_config = config_path or _PROFILE_CONFIG_PATHS.get(profile)
     if not resolved_config:
         raise SystemExit(
@@ -281,7 +286,7 @@ def run_batch_probe(
         expect_body,
         "1" if show_body else "0",
         str(timeout),
-        journal_unit,
+        resolved_unit,
     ]
     if len(models) > 1:
         argv_parts.append(str(interval))
@@ -328,7 +333,7 @@ def run_probe(
     max_tokens: int,
     config_path: str | None,
     endpoint: str,
-    journal_unit: str,
+    journal_unit: str | None,
     show_body: bool,
     timeout: int,
     connector: Callable[[str], object] | None = None,

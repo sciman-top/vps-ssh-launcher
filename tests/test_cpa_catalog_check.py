@@ -461,3 +461,35 @@ def test_sync_repairs_drifted_derived_files_in_sandbox(
     assert len(changed) == 4
     assert cpa_catalog_check.check() == []
     assert cpa_catalog_check.sync() == []
+
+
+def test_delegated_cn_models_drift_detected_and_policy_synced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    policy_copy = tmp_path / "cpa_policy.py"
+    policy_copy.write_text(
+        cpa_catalog_check.POLICY_FILE.read_text(encoding="utf-8").replace(
+            '"minimax-m3.1-flash-wb",', '"drifted-cn-model",'
+        ),
+        encoding="utf-8",
+    )
+    apply_copy = tmp_path / "cpa-guardrail-apply.sh"
+    apply_copy.write_text(
+        cpa_catalog_check.GUARDRAIL_APPLY_FILE.read_text(encoding="utf-8").replace(
+            '"alias": "minimax-m3.1-flash-wb",', '"alias": "drifted-cn-model",'
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cpa_catalog_check, "POLICY_FILE", policy_copy)
+    monkeypatch.setattr(cpa_catalog_check, "GUARDRAIL_APPLY_FILE", apply_copy)
+
+    errors = cpa_catalog_check.check()
+    assert any("aliyun_cn_models" in err for err in errors), errors
+    assert any("aliyun-cn-cpa models" in err for err in errors), errors
+
+    # sync() repairs cpa_policy.py automatically; apply.sh stays flagged.
+    changed = cpa_catalog_check.sync()
+    assert policy_copy in changed
+    after_errors = cpa_catalog_check.check()
+    assert not any("aliyun_cn_models" in err for err in after_errors), after_errors
+    assert any("aliyun-cn-cpa models" in err for err in after_errors), after_errors

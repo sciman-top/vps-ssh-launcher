@@ -82,6 +82,13 @@ DEPLOYED_LANE_TABLES = (
     ROOT / "scripts" / "remote" / "cpa-guardrail-apply.sh",
     ROOT / "scripts" / "remote" / "cpa-guardrail-doctor.sh",
 )
+POLICY_FILE = ROOT / "scripts" / "remote" / "cpa_policy.py"
+GUARDRAIL_APPLY_FILE = ROOT / "scripts" / "remote" / "cpa-guardrail-apply.sh"
+DELEGATED_CN_LANES = (
+    "zhipu-coding-plan",
+    "workbuddy-oauth",
+    "traework-oauth",
+)
 
 # The embedded Python block starts its lane table with this exact line.
 _LANE_TABLE_START = "expected = {"
@@ -386,6 +393,108 @@ def _embedded_lane_table(text: str) -> dict[str, list[str]] | None:
     }
 
 
+def _delegated_cn_expected(derived: dict[str, list[str]]) -> list[str]:
+    names: set[str] = set()
+    for lane in DELEGATED_CN_LANES:
+        names.update(derived.get(lane, []))
+    return sorted(names)
+
+
+def _policy_aliyun_cn_models_span(text: str) -> tuple[int, int] | None:
+    anchor = "aliyun_cn_models = {"
+    start = text.find(anchor)
+    if start < 0:
+        return None
+    brace = text.find("{", start)
+    depth = 0
+    for idx in range(brace, len(text)):
+        if text[idx] == "{":
+            depth += 1
+        elif text[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return start, idx + 1
+    return None
+
+
+def _policy_aliyun_cn_models(text: str) -> list[str] | None:
+    span = _policy_aliyun_cn_models_span(text)
+    if span is None:
+        return None
+    start, end = span
+    literal = text[start + len("aliyun_cn_models = ") : end]
+    try:
+        parsed = ast.literal_eval(literal)
+    except (ValueError, SyntaxError):
+        return None
+    if not isinstance(parsed, set):
+        return None
+    return sorted(str(item) for item in parsed)
+
+
+def _apply_aliyun_cn_models(text: str) -> list[str] | None:
+    anchor = '"name": "aliyun-cn-cpa",'
+    start = text.find(anchor)
+    if start < 0:
+        return None
+    models_key = text.find('"models": [', start)
+    if models_key < 0:
+        return None
+    bracket = text.find("[", models_key)
+    depth = 0
+    end = -1
+    for idx in range(bracket, len(text)):
+        if text[idx] == "[":
+            depth += 1
+        elif text[idx] == "]":
+            depth -= 1
+            if depth == 0:
+                end = idx + 1
+                break
+    if end < 0:
+        return None
+    block = text[bracket:end]
+    aliases = re.findall(r'"alias":\s*"([^"]+)"', block)
+    return sorted(set(aliases)) if aliases else None
+
+
+def check_delegated_cn_models(derived: dict[str, list[str]], errors: list[str]) -> None:
+    """Keep the BWG aliyun-cn-cpa delegated slot in sync with CN lanes."""
+    expected = _delegated_cn_expected(derived)
+    if POLICY_FILE.exists():
+        try:
+            policy_text = POLICY_FILE.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"{_relative(POLICY_FILE)}: unreadable ({exc})")
+        else:
+            got_policy = _policy_aliyun_cn_models(policy_text)
+            if got_policy is None:
+                errors.append(
+                    f"{_relative(POLICY_FILE)}: no parseable 'aliyun_cn_models = {{...}}' set"
+                )
+            elif got_policy != expected:
+                errors.append(
+                    f"{_relative(POLICY_FILE)}: aliyun_cn_models {got_policy} != "
+                    f"manifest CN lanes {expected}"
+                )
+    if GUARDRAIL_APPLY_FILE.exists():
+        try:
+            apply_text = GUARDRAIL_APPLY_FILE.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"{_relative(GUARDRAIL_APPLY_FILE)}: unreadable ({exc})")
+        else:
+            got_apply = _apply_aliyun_cn_models(apply_text)
+            if got_apply is None:
+                errors.append(
+                    f"{_relative(GUARDRAIL_APPLY_FILE)}: no parseable aliyun-cn-cpa models block"
+                )
+            elif got_apply != expected:
+                errors.append(
+                    f"{_relative(GUARDRAIL_APPLY_FILE)}: aliyun-cn-cpa models "
+                    f"{got_apply} != manifest CN lanes {expected}"
+                )
+
+
 def check_deployed_lane_tables(
     derived: dict[str, list[str]], errors: list[str]
 ) -> None:
@@ -475,6 +584,8 @@ def check() -> list[str]:
 
     # 3a. The deployed guardrail copies carry their own lane table.
     check_deployed_lane_tables(derived, errors)
+    # 3b. The BWG aliyun-cn-cpa delegated slot must agree with the CN lanes.
+    check_delegated_cn_models(derived, errors)
 
     # 3. The test oracle still describes the manifest it checks.
     oracle, oracle_errors = read_expectations(EXPECTATIONS)
@@ -734,6 +845,25 @@ def sync() -> list[Path]:
             start, end = span
             formatted = _format_lane_table(derived, list(current.keys()))
             _write_if_changed(path, text[:start] + formatted + text[end:])
+
+    # 3b. scripts/remote/cpa_policy.py aliyun_cn_models set
+    if POLICY_FILE.exists():
+        policy_text = POLICY_FILE.read_text(encoding="utf-8")
+        span = _policy_aliyun_cn_models_span(policy_text)
+        if span is not None:
+            start, end = span
+            line_start = policy_text.rfind("\n", 0, start) + 1
+            indent = policy_text[line_start:start]
+            item_indent = indent + "    "
+            expected_cn = _delegated_cn_expected(derived)
+            formatted_set = (
+                "aliyun_cn_models = {\n"
+                + "".join(f'{item_indent}"{name}",\n' for name in expected_cn)
+                + f"{indent}}}"
+            )
+            _write_if_changed(
+                POLICY_FILE, policy_text[:start] + formatted_set + policy_text[end:]
+            )
 
     # 4. tests/cpa_catalog_expectations.py
     if EXPECTATIONS.exists():
