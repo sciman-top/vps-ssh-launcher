@@ -531,9 +531,13 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 医生台的 `model_substitution` 记录"请求的名字"与"上游回显的名字"。已审查的名字变体对：
 `gemini-3.8-flash(-n) <== gemini-3.8-flash-high`、`gemini-4-hydrogen <== gemini-4-hydrogen-xhigh`、
 `gemini-4-carbon <== gemini-4-carbon-high`、`gemini-4-argon(-trial) <== gemini-4-argon-high`、
-`gemini-4-neon <== gemini-4-neon-xhigh`、`hy4-flash-free <== hy4flash-free`
+`gemini-4-neon <== gemini-4-neon-xhigh`、`hy4-flash-free <== hy4flash-free`、
+`glm-5.3-flash <== glm-5.3-flash-trae`、`glm-5.3-flash <== glm-5.3-flash-wb`
 （上游把 `-high`/`-xhigh` 拆入 `thinkingLevel` 后可能只回显基础名或 `-n`/`-trial` 后缀；名字差异本身不能证明降级或质量等价，须核对实际预算和输出；历史行 `hy4-free <== hy4free`
-属于 2026-11-17 更名前退役的上游）。
+属于 2026-11-17 更名前退役的上游。2026-12-24 审查的 glm 两对：bwg 的 CN 委派车道
+（traework/workbuddy-oauth→aliyun 插件）上游按基础名回显，7 天 156 发集中单凭据，
+时延与吞吐同 wb 基线一致，机制=委派回显而非降级；已登记进 doctor
+`KNOWN_NAME_VARIANT_PATTERN`，仍按 `WARN_SUBSTITUTION_REVIEWED_PAIR` 保警示）。
 
 出现**未知**变体对时：先看该名字的 `first_text_ms` 与输出长度分布是否同步劣化，
 再去上游 release / issue 找对应说明。**网关不做别名改写**：改写会让缓存键变化、
