@@ -2,9 +2,40 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.37-daily-cap-overload-retry.patch`（sha `681dfe2cdc5702bc8767604b54a983847b90e273607f8f1b9c810f888a3c47ca`）
+基于上游 `v8.1.37` / `8dbe34fb595ef135f4b025807eb35d9c857e0dba`，是这一代 fork
+二进制的**现役构建输入**（2026-12-24 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
+`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：三路合并
+`antigravity_executor_stream.go` 一处冲突按 runbook 手工裁决后以镜像脚本复跑
+导出+门禁——**本代归并适配** = 续流腿 `tracedClient.Do` 前的插入点两侧取并集：
+叠层 daily-cap 守卫保持在前，上游 8dbe34fb5（#9281 首块前取消诊断）新增的
+`currentPhase = antigravityStreamPhaseAwaitingHeaders` 与 `currentHTTPStatus = 0`
+并入其后，其余 12 文件零冲突。`REPRO_IDENTICAL`、`OVERLAY_VET_OK`（4 包）通过；
+合并树全量仅 `internal/util` 失败且纯净 v8.1.37 同败（上游 #9231 家族 in-place
+copy 未登记 `reviewedInPlaceByteWrites`，与 v8.1.36 同判例延续，
+`PRISTINE_CONTAINED` 不阻断），纯净全量 `rc=1 fails=1 baseline_only=true`。
+本地 WSL（`go1.26.10 linux/amd64`）编译二进制
+`2ebc636558b3216b77d3272bd3555ff520be8266ce33a24e04ccffe23954958a`，派生镜像
+`cli-proxy-api-fork:v8.1.37-daily-cap-overload-retry-hold-bound`
+（`sha256:d8395fe031d704dc514a549d4b8f28e6a87f7a8d06ad4ae16accfa88c6895e92`，
+base `eceasy/cli-proxy-api:v8.1.37@sha256:d071d69c…`）。台账见
+[2026-12-24 换芯回执](../../docs/change-evidence/20261224-bwg-aliyun-cpa-v8137-swap.md)。
+
+上游 v8.1.37 吸收面（与叠层 13 文件交叠 3 个：`antigravity_executor_execute.go`/
+`antigravity_executor_stream.go`/`codex_executor_stream.go`，均为 `…Context(ctx,…)`
+机械改名+取消诊断插桩，除上述裁决点外零语义交叠）：**Antigravity/Gemini 兄弟签名
+旁路修复**（#9281：OpenAI Chat Completions 翻译面的 `skip_thought_signature_validator`
+兜底注入收窄到每个 model turn 首个 functionCall part，保留合法 Gemini 兄弟签名；
+request_id 贯穿签名清洗/thinking/replay 日志；ExecuteStream 首块前取消按阶段记录
+诊断、不再把上游失败误报成客户端取消）、auth 凭据分类与元数据更新同步
+（读路径加 MetadataMu 读锁）、claude 派生确定性 prompt ID 按凭据+会话隔离
+（claude 车道退役，零现网影响）、Copilot/Devin 目录扩展（无车道，latent）。
+
 `cpa-v8.1.36-daily-cap-overload-retry.patch`（sha `d8a807bc33a0c12e95bbe46eef260f8acefabbf131278bc61f82975d2b9ae0c5`）
-基于上游 `v8.1.36` / `49290bdec9e0eb8fb5b0f7c37300e1de2c404daa`，是这一代 fork
-二进制的**现役构建输入**（2026-12-23 换芯；叠层身份不变：
+基于上游 `v8.1.36` / `49290bdec9e0eb8fb5b0f7c37300e1de2c404daa`（**已被 v8.1.37
+版取代，留作溯源对照**；2026-12-23 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
 移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：三路合并
