@@ -2626,6 +2626,10 @@ except Exception as exc:
                         "alias": "deepseek-v4.1-flash-wb",
                     },
                     {
+                        "name": "kimi-k3.2-flash",
+                        "alias": "kimi-k3.2-flash-wb",
+                    },
+                    {
                         "name": "minimax-m3.1-flash",
                         "alias": "minimax-m3.1-flash-wb",
                     },

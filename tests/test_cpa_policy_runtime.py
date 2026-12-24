@@ -550,6 +550,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
         delegated = [
             "deepseek-v4.1-flash-wb",
             "glm-5.3-flash-wb",
+            "kimi-k3.2-flash-wb",
             "minimax-m3.1-flash-wb",
             "deepseek-v4.1-flash-trae",
             "glm-5.3-flash-trae",

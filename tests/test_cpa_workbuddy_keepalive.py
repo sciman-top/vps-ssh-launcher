@@ -18,6 +18,19 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "remote" / "cpa_workbuddy_keepalive.py"
 CRON_SCRIPT_PATH = ROOT / "scripts" / "cpa_workbuddy_keepalive_cron.ps1"
 
+PLUGIN_ARTIFACT_SHA256 = "a" * 64
+PLUGIN_LIST_RESPONSE = {
+    "plugins_enabled": True,
+    "plugins": [
+        {
+            "id": "workbuddy-provider",
+            "effective_enabled": True,
+            "runtime_generation": 7,
+            "artifact_sha256": PLUGIN_ARTIFACT_SHA256,
+        }
+    ],
+}
+
 
 def _load_module() -> Any:
     spec = importlib.util.spec_from_file_location(
@@ -212,6 +225,7 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 os.chmod(key_file, 0o600)
 
             requests_seen: list[tuple[str, str, Any]] = []
+            headers_seen: list[dict[str, str] | None] = []
             sleeps: list[float] = []
             lines: list[str] = []
 
@@ -222,8 +236,13 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 path: str,
                 body: dict[str, Any] | None,
                 timeout: float,
+                headers: dict[str, str] | None = None,
             ) -> tuple[int, Any]:
                 requests_seen.append((method, path, body))
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 200, PLUGIN_LIST_RESPONSE
+                if method == "POST":
+                    headers_seen.append(headers)
                 if method == "GET":
                     return 200, {
                         "files": [
@@ -270,22 +289,175 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 requests_seen,
                 [
                     ("GET", "/v8/management/credentials", None),
+                    ("GET", "/v8/management/plugins", None),
                     (
                         "POST",
-                        "/v0/management/plugins/workbuddy-provider/keepalive",
+                        "/v8/management/plugin-routes/workbuddy-provider/keepalive",
                         {"auth_index": "idx-b"},
                     ),
                     (
                         "POST",
-                        "/v0/management/plugins/workbuddy-provider/keepalive",
+                        "/v8/management/plugin-routes/workbuddy-provider/keepalive",
                         {"auth_index": "idx-a"},
                     ),
                 ],
+            )
+            # Every keepalive POST pins the runtime generation from the plugin
+            # list (plus the artifact sha when the host reports one).
+            self.assertEqual(
+                headers_seen,
+                [
+                    {
+                        "X-CPA-Plugin-Generation": "7",
+                        "X-CPA-Plugin-SHA256": PLUGIN_ARTIFACT_SHA256,
+                    }
+                ]
+                * 2,
             )
             self.assertEqual(sleeps, [3.5])
             joined = "\n".join(lines)
             self.assertIn("refreshed=1 failed=1 deferred=1", joined)
             self.assertNotIn("SUPER_SECRET_MGMT_KEY", joined)
+
+    def test_missing_runtime_generation_fails_closed_without_post(self) -> None:
+        """A plugin list without runtime_generation aborts the run loudly.
+
+        The v8 scoped route requires a positive X-CPA-Plugin-Generation; an
+        absent field (older host, renamed field) must fail this run instead of
+        silently falling back to the deprecated /v0/management surface.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root, "workbuddy-00000001-a.json", access_exp_offset_days=2.0
+            )
+            key_file = root / "mgmt.key"
+            key_file.write_text("SECRET_KEY_123", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(key_file, 0o600)
+
+            posts: list[Any] = []
+            lines: list[str] = []
+
+            def fake_mgmt(
+                base_url: str,
+                key: str,
+                method: str,
+                path: str,
+                body: dict[str, Any] | None,
+                timeout: float,
+                headers: dict[str, str] | None = None,
+            ) -> tuple[int, Any]:
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 200, {
+                        "plugins": [
+                            {
+                                "id": "workbuddy-provider",
+                                "effective_enabled": True,
+                            }
+                        ]
+                    }
+                if method == "GET":
+                    return 200, {
+                        "files": [
+                            {
+                                "name": "workbuddy-00000001-a.json",
+                                "auth_index": "idx-a",
+                            }
+                        ]
+                    }
+                posts.append(body)
+                return 200, {
+                    "results": [{"auth_index": "idx-a", "status": "refreshed"}]
+                }
+
+            rc = self.mod.run_keepalive(
+                auth_dir=root,
+                management_key_file=key_file,
+                management_url="http://127.0.0.1:8317",
+                lead_days=7,
+                max_per_run=5,
+                delay_seconds=0.0,
+                timeout_seconds=10.0,
+                apply=True,
+                now_ts=self.now,
+                mgmt_request=fake_mgmt,
+                sleep_fn=lambda _: None,
+                emit=lines.append,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(posts, [])
+            joined = "\n".join(lines)
+            self.assertIn(
+                "WORKBUDDY_KEEPALIVE_ERROR stage=plugin_generation "
+                "reason=runtime_generation_missing",
+                joined,
+            )
+            # Health still emitted exactly once so the pool stays observable.
+            self.assertEqual(
+                len([x for x in lines if x.startswith("WORKBUDDY_SESSION_HEALTH ")]),
+                1,
+            )
+
+    def test_plugin_entry_missing_fails_closed(self) -> None:
+        """A plugin list without the workbuddy entry fails the run loudly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_auth(
+                root, "workbuddy-00000001-a.json", access_exp_offset_days=2.0
+            )
+            key_file = root / "mgmt.key"
+            key_file.write_text("SECRET_KEY_123", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(key_file, 0o600)
+
+            lines: list[str] = []
+
+            def fake_mgmt(
+                base_url: str,
+                key: str,
+                method: str,
+                path: str,
+                body: dict[str, Any] | None,
+                timeout: float,
+                headers: dict[str, str] | None = None,
+            ) -> tuple[int, Any]:
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 404, {"http_error": 404}
+                if method == "GET":
+                    return 200, {
+                        "files": [
+                            {
+                                "name": "workbuddy-00000001-a.json",
+                                "auth_index": "idx-a",
+                            }
+                        ]
+                    }
+                return 200, {
+                    "results": [{"auth_index": "idx-a", "status": "refreshed"}]
+                }
+
+            rc = self.mod.run_keepalive(
+                auth_dir=root,
+                management_key_file=key_file,
+                management_url="http://127.0.0.1:8317",
+                lead_days=7,
+                max_per_run=5,
+                delay_seconds=0.0,
+                timeout_seconds=10.0,
+                apply=True,
+                now_ts=self.now,
+                mgmt_request=fake_mgmt,
+                sleep_fn=lambda _: None,
+                emit=lines.append,
+            )
+            self.assertEqual(rc, 1)
+            joined = "\n".join(lines)
+            self.assertIn(
+                "WORKBUDDY_KEEPALIVE_ERROR stage=plugin_generation "
+                "reason=plugins_list http=404",
+                joined,
+            )
 
     def test_rejects_non_loopback_management_url(self) -> None:
         with self.assertRaises(ValueError):
@@ -447,7 +619,10 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 path: str,
                 body: dict[str, Any] | None,
                 timeout: float,
+                headers: dict[str, str] | None = None,
             ) -> tuple[int, Any]:
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 200, PLUGIN_LIST_RESPONSE
                 if method == "GET":
                     return 200, {
                         "files": [
@@ -597,8 +772,11 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                     path: str,
                     body: dict[str, Any] | None,
                     timeout: float,
+                    headers: dict[str, str] | None = None,
                     _statuses: list[str] | None = statuses,
                 ) -> tuple[int, Any]:
+                    if method == "GET" and path == "/v8/management/plugins":
+                        return 200, PLUGIN_LIST_RESPONSE
                     if method == "GET":
                         return 200, {
                             "files": [
@@ -1096,7 +1274,10 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 path: str,
                 body: dict[str, Any] | None,
                 timeout: float,
+                headers: dict[str, str] | None = None,
             ) -> tuple[int, Any]:
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 200, PLUGIN_LIST_RESPONSE
                 if method == "GET":
                     return 200, {
                         "files": [
@@ -1170,7 +1351,10 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 path: str,
                 body: dict[str, Any] | None,
                 timeout: float,
+                headers: dict[str, str] | None = None,
             ) -> tuple[int, Any]:
+                if method == "GET" and path == "/v8/management/plugins":
+                    return 200, PLUGIN_LIST_RESPONSE
                 if method == "GET":
                     return 200, {
                         "files": [
@@ -1249,6 +1433,7 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                 "deepseek-v4.1-flash-wb",
                 "glm-5.3-flash",
                 "glm-5.3-flash-wb",
+                "kimi-k3.2-flash-wb",
                 "minimax-m3.1-flash-wb",
             ],
         )

@@ -8561,7 +8561,12 @@ def test_unknown_cross_provider_agent_shape_still_fails_closed() -> None:
 
 @pytest.mark.parametrize(
     "model",
-    ["deepseek-v4.1-flash-wb", "glm-5.3-flash-wb", "kimi-k3.2-flash-trae"],
+    [
+        "deepseek-v4.1-flash-wb",
+        "glm-5.3-flash-wb",
+        "kimi-k3.2-flash-trae",
+        "kimi-k3.2-flash-wb",
+    ],
 )
 def test_cn_plugin_models_normalize_and_fail_closed_agent_messages(
     model: str,

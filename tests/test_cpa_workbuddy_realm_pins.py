@@ -51,6 +51,7 @@ def test_manifest_cn_plugin_pins_are_the_declared_set() -> None:
     assert wb["models"] == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
+        "kimi-k3.2-flash",
         "minimax-m3.1-flash",
     ]
     assert wb["admission_lane"] == "workbuddy-oauth"
@@ -120,17 +121,19 @@ def test_hy4flash_and_mimo_are_retired_tombstones_2026_12_22() -> None:
 
 def test_2026_12_22_openings_bridge_the_new_names() -> None:
     """The 2026-12-22 user directive opened kimi-k3.2-flash (trae alias
-    only; the wb-side bare stays tombstoned) and minimax-m3.1-flash (both
-    providers), and renamed the deepseek wb external name: the fork bridge
-    must carry the three new aliases, the kimi/minimax tombstones must be
+    first) and minimax-m3.1-flash (both providers), and renamed the deepseek
+    wb external name; the 2026-12-24 follow-up opened the kimi -wb variant
+    too, lifting the wb-side bare tombstone. The fork bridge must carry the
+    kimi/minimax aliases on both lanes, the kimi/minimax tombstones must be
     lifted exactly on the publishing providers, and the deepseek rename
     must keep the upstream canonical while changing only the client name."""
     manifest = _manifest()
     wb_tombstones = manifest["plugin_exclusions"]["workbuddy-provider"]
     trae_tombstones = manifest["plugin_exclusions"]["traework-provider"]
-    # kimi: trae-side tombstone lifted, wb-side stays (no -wb variant asked).
+    # kimi: tombstones lifted on both publishing providers (trae opened
+    # 2026-12-22, wb alias 2026-12-24).
     assert "kimi-k3.2-flash" not in trae_tombstones
-    assert "kimi-k3.2-flash" in wb_tombstones
+    assert "kimi-k3.2-flash" not in wb_tombstones
     # minimax m3.1: tombstones lifted on both publishing providers while the
     # m4 generation stays tombstoned.
     assert "minimax-m3.1-flash" not in wb_tombstones
@@ -142,6 +145,7 @@ def test_2026_12_22_openings_bridge_the_new_names() -> None:
         if isinstance(entry, dict) and isinstance(entry.get("alias"), str)
     }
     assert aliases["kimi-k3.2-flash-trae"] == "kimi-k3.2-flash"
+    assert aliases["kimi-k3.2-flash-wb"] == "kimi-k3.2-flash"
     assert aliases["minimax-m3.1-flash-trae"] == "minimax-m3.1-flash"
     assert aliases["minimax-m3.1-flash-wb"] == "minimax-m3.1-flash"
     # deepseek rename: upstream canonical unchanged, external name is -wb.
@@ -169,6 +173,7 @@ def test_fork_bridge_drops_intl_channel_and_keeps_cn_aliases() -> None:
     assert set(cn_aliases) == {
         "glm-5.3-flash-wb",
         "deepseek-v4.1-flash-wb",
+        "kimi-k3.2-flash-wb",
         "minimax-m3.1-flash-wb",
     }
 

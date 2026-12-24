@@ -36,13 +36,15 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     # The CN lane carries the paid primary (external name deepseek-v4.1-flash-wb
     # since the 2026-12-22 user directive that also retired hy4flash and
     # mimo-v2.6-pro to tombstones, opened minimax-m3.1-flash on both
-    # providers, and opened kimi-k3.2-flash on trae;
+    # providers, and opened kimi-k3.2-flash on trae; the 2026-12-24 user
+    # directive opened the kimi-k3.2-flash-wb variant;
     # deepseek-v4.1-flash-1214 was retired 2026-12-17, user directive).
     assert cpa_catalog_check.plugin_lane_models(
         manifest, "workbuddy-provider", "cn"
     ) == [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
+        "kimi-k3.2-flash",
         "minimax-m3.1-flash",
     ]
     assert cpa_catalog_check.plugin_lane_models(
@@ -67,6 +69,7 @@ def test_plugin_lanes_use_their_own_realm_not_a_union() -> None:
     assert derived["workbuddy-oauth"] == [
         "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
+        "kimi-k3.2-flash-wb",
         "minimax-m3.1-flash-wb",
     ]
     assert "workbuddy-intl-oauth" not in derived

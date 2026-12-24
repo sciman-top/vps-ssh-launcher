@@ -2843,6 +2843,7 @@ def validate_config(
             "glm-5.3-flash-trae",
             "glm-5.3-flash-wb",
             "kimi-k3.2-flash-trae",
+            "kimi-k3.2-flash-wb",
             "minimax-m3.1-flash-trae",
             "minimax-m3.1-flash-wb",
         }

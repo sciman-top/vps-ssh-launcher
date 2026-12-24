@@ -117,6 +117,7 @@ ADMISSION_LANE_MODELS = {
     "workbuddy-oauth": [
         "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
+        "kimi-k3.2-flash-wb",
         "minimax-m3.1-flash-wb",
     ],
     "chatgpt-oauth": list(OAUTH_ROUTE_ALIASES),
@@ -143,9 +144,13 @@ WORKBUDDY_PLUGIN_MODELS = {
     # directive): hy4flash and mimo-v2.6-pro retired to tombstones, the
     # deepseek-v4.1-flash external name renamed to deepseek-v4.1-flash-wb,
     # and minimax-m3.1-flash-wb opened; the INTL retirement stays untouched.
+    # 2026-12-24 (user directive): kimi-k3.2-flash opened as a CN pin with
+    # the non-fork -wb client alias; the wb-side tombstone held since
+    # 2026-12-22 is lifted.
     "cn": [
         "deepseek-v4.1-flash",
         "glm-5.3-flash",
+        "kimi-k3.2-flash",
         "minimax-m3.1-flash",
     ],
 }
@@ -153,6 +158,7 @@ WORKBUDDY_PLUGIN_ADMISSION_MODELS = {
     "cn": [
         "deepseek-v4.1-flash-wb",
         "glm-5.3-flash-wb",
+        "kimi-k3.2-flash-wb",
         "minimax-m3.1-flash-wb",
     ],
 }
