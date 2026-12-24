@@ -532,7 +532,8 @@ API key 渠道同时挂在一台 CPA 上，怎样不把账号打死、不把自�
 `gemini-3.8-flash(-n) <== gemini-3.8-flash-high`、`gemini-4-hydrogen <== gemini-4-hydrogen-xhigh`、
 `gemini-4-carbon <== gemini-4-carbon-high`、`gemini-4-argon(-trial) <== gemini-4-argon-high`、
 `gemini-4-neon <== gemini-4-neon-xhigh`、`hy4-flash-free <== hy4flash-free`、
-`glm-5.3-flash <== glm-5.3-flash-trae`、`glm-5.3-flash <== glm-5.3-flash-wb`
+`glm-5.3-flash <== glm-5.3-flash-trae`、`glm-5.3-flash <== glm-5.3-flash-wb`、
+`deepseek-v4.1-flash <== deepseek-v4.1-flash-wb`（同机制，12-25 依类登记）
 （上游把 `-high`/`-xhigh` 拆入 `thinkingLevel` 后可能只回显基础名或 `-n`/`-trial` 后缀；名字差异本身不能证明降级或质量等价，须核对实际预算和输出；历史行 `hy4-free <== hy4free`
 属于 2026-11-17 更名前退役的上游。2026-12-24 审查的 glm 两对：bwg 的 CN 委派车道
 （traework/workbuddy-oauth→aliyun 插件）上游按基础名回显，7 天 156 发集中单凭据，

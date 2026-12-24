@@ -400,6 +400,14 @@ docker() {{
             "model_substitution=WARN_SUBSTITUTION_ELEVATED", glm_unknown_output
         )
 
+        # The deepseek -wb pair shares the delegation-echo mechanism (the
+        # 12-22 external rename): the WB upstream echoes the base name.
+        ds_known = 'upstream served model "deepseek-v4.1-flash" for requested model "deepseek-v4.1-flash-wb"'
+        ds_output = run("\n".join([ds_known] * 6))
+        self.assertIn("model_substitution_known_name_variant_pairs=1", ds_output)
+        self.assertIn("model_substitution_unknown_pairs=0", ds_output)
+        self.assertIn("model_substitution=WARN_SUBSTITUTION_REVIEWED_PAIR", ds_output)
+
         unknown = 'upstream served model "gemini-3.8-flash-lite" for requested model "gemini-3.8-flash-high"'
         unknown_output = run("\n".join([unknown] * 6))
         self.assertIn("model_substitution_known_name_variant_pairs=0", unknown_output)
