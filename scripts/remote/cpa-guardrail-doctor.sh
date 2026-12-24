@@ -3639,10 +3639,13 @@ if [ -n "$RUNNING_CPA_TAG" ] && [ "$(printf '%s\n' 'v7.3.8' "$RUNNING_CPA_TAG" |
   # Antigravity splits the requested thinking suffix (-low/-medium/-high/-xhigh,
   # including v8.1.2 ThinkingGroups routing via SetAttemptModel) into thinkingLevel and
   # echoes the upstream base modelVersion (or -n / -control / -trial suffix;
-  # v8.0.80 renamed the flash echo slug from -n to -control). Keep
-  # recognizing the reviewed pairs for attribution while still surfacing
-  # WARN_SUBSTITUTION_REVIEWED_PAIR for operator awareness.
-  KNOWN_NAME_VARIANT_PATTERN='gemini-3\.8-flash(-n|-control)? <== gemini-3\.8-flash-(minimal|low|medium|high)|gemini-4-hydrogen <== gemini-4-hydrogen-(low|medium|high|xhigh)|gemini-4-carbon <== gemini-4-carbon-(low|medium|high)|gemini-4-argon(-trial)? <== gemini-4-argon-(low|medium|high)|gemini-4-neon <== gemini-4-neon-(low|medium|high|xhigh)'
+  # v8.0.80 renamed the flash echo slug from -n to -control). The glm pairs
+  # (reviewed 2026-12-24) are the CN delegation echo: bwg's workbuddy/traework
+  # lanes forward -wb/-trae-suffixed requests to the Aliyun CN plugins, whose
+  # upstream echoes the base model name; 7d latency/throughput parity with the
+  # wb baseline. Keep recognizing the reviewed pairs for attribution while
+  # still surfacing WARN_SUBSTITUTION_REVIEWED_PAIR for operator awareness.
+  KNOWN_NAME_VARIANT_PATTERN='gemini-3\.8-flash(-n|-control)? <== gemini-3\.8-flash-(minimal|low|medium|high)|gemini-4-hydrogen <== gemini-4-hydrogen-(low|medium|high|xhigh)|gemini-4-carbon <== gemini-4-carbon-(low|medium|high)|gemini-4-argon(-trial)? <== gemini-4-argon-(low|medium|high)|gemini-4-neon <== gemini-4-neon-(low|medium|high|xhigh)|glm-5\.3-flash <== glm-5\.3-flash-trae|glm-5\.3-flash <== glm-5\.3-flash-wb'
   KNOWN_SUBST_PAIRS=$(grep -E -x -c "$KNOWN_NAME_VARIANT_PATTERN" "$SUBST_PAIRS_TMP" 2>/dev/null || true)
   UNKNOWN_SUBST_PAIRS=$((SUBST_PAIRS - KNOWN_SUBST_PAIRS))
   echo "model_substitution_known_name_variant_pairs=$KNOWN_SUBST_PAIRS"

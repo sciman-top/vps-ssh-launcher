@@ -373,6 +373,33 @@ docker() {{
             "model_substitution=WARN_SUBSTITUTION_REVIEWED_PAIR", gemini4_output
         )
 
+        # The CN delegation echo pairs (reviewed 2026-12-24): bwg forwards
+        # -wb/-trae-suffixed glm requests to the Aliyun CN plugins whose
+        # upstream echoes the base name; registration classifies them known
+        # while the verdict stays a review warning.
+        glm_known = "\n".join(
+            [
+                'upstream served model "glm-5.3-flash" for requested model "glm-5.3-flash-trae"',
+                'upstream served model "glm-5.3-flash" for requested model "glm-5.3-flash-wb"',
+            ]
+            * 4
+        )
+        glm_output = run(glm_known)
+        self.assertIn("model_substitution_known_name_variant_pairs=2", glm_output)
+        self.assertIn("model_substitution_unknown_pairs=0", glm_output)
+        self.assertIn("model_substitution=WARN_SUBSTITUTION_REVIEWED_PAIR", glm_output)
+
+        # A glm pair outside the reviewed echo set stays unknown.
+        glm_unknown = 'upstream served model "glm-5.3-flash" for requested model "glm-5.3-flash-pro"'
+        glm_unknown_output = run("\n".join([glm_unknown] * 6))
+        self.assertIn(
+            "model_substitution_known_name_variant_pairs=0", glm_unknown_output
+        )
+        self.assertIn("model_substitution_unknown_pairs=1", glm_unknown_output)
+        self.assertIn(
+            "model_substitution=WARN_SUBSTITUTION_ELEVATED", glm_unknown_output
+        )
+
         unknown = 'upstream served model "gemini-3.8-flash-lite" for requested model "gemini-3.8-flash-high"'
         unknown_output = run("\n".join([unknown] * 6))
         self.assertIn("model_substitution_known_name_variant_pairs=0", unknown_output)
