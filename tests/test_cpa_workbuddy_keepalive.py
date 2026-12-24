@@ -292,12 +292,12 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
                     ("GET", "/v8/management/plugins", None),
                     (
                         "POST",
-                        "/v8/management/plugin-routes/workbuddy-provider/keepalive",
+                        "/v8/management/plugin-routes/workbuddy-provider/plugins/workbuddy-provider/keepalive",
                         {"auth_index": "idx-b"},
                     ),
                     (
                         "POST",
-                        "/v8/management/plugin-routes/workbuddy-provider/keepalive",
+                        "/v8/management/plugin-routes/workbuddy-provider/plugins/workbuddy-provider/keepalive",
                         {"auth_index": "idx-a"},
                     ),
                 ],

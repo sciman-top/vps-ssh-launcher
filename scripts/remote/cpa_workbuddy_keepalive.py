@@ -27,8 +27,8 @@ Safety invariants:
   verification, immediate batch abort on 429/rate-limit, and zero automatic
   retries (fail-closed on error or 12153 session-dead).
 - Refreshes go through the v8 scoped plugin route
-  ``POST /v8/management/plugin-routes/workbuddy-provider/keepalive`` pinned by
-  the ``X-CPA-Plugin-Generation`` header fetched per run from
+  ``POST /v8/management/plugin-routes/workbuddy-provider/plugins/workbuddy-provider/keepalive``
+  pinned by the ``X-CPA-Plugin-Generation`` header fetched per run from
   ``GET /v8/management/plugins`` (upstream announced the legacy
   ``/v0/management`` surface for retirement; a missing or zero
   ``runtime_generation`` fails the whole run loudly instead of falling back).
@@ -67,7 +67,14 @@ DEFAULT_LOCK_WAIT_SECONDS = 60.0
 
 PLUGIN_ID = "workbuddy-provider"
 V8_PLUGINS_PATH = "/v8/management/plugins"
-V8_PLUGIN_KEEPALIVE_PATH = f"/v8/management/plugin-routes/{PLUGIN_ID}/keepalive"
+# The plugin registers its management routes with FULL /v0/management paths
+# (…/plugins/workbuddy-provider/keepalive), and the host's scoped dispatcher
+# keys them as managementBasePath + subpath — so the scoped subpath must
+# repeat the plugin's own segment (verified live 2026-12-25; the naive
+# /v8/management/plugin-routes/<id>/keepalive 404s with plugin_route_not_found).
+V8_PLUGIN_KEEPALIVE_PATH = (
+    f"/v8/management/plugin-routes/{PLUGIN_ID}/plugins/{PLUGIN_ID}/keepalive"
+)
 DEFAULT_TIMEOUT_SECONDS = 30.0
 EXIT_LOCK_BUSY = 75
 
