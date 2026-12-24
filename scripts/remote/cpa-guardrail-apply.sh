@@ -1630,7 +1630,7 @@ if aliyun_cn_env_path.is_file():
                 {
                     "name": "kimi-k3.2-flash-wb",
                     "alias": "kimi-k3.2-flash-wb",
-                    "max-context-length": 1000000,
+                    "max-context-length": 300000,
                 },
                 {
                     "name": "minimax-m3.1-flash-wb",

@@ -87,9 +87,9 @@
     },
     {
       "slug": "kimi-k3.2-flash-wb",
-      "context_window": 1000000,
-      "max_context_window": 1000000,
-      "auto_compact_token_limit": 320000
+      "context_window": 300000,
+      "max_context_window": 300000,
+      "auto_compact_token_limit": 270000
     },
     {
       "slug": "codex-auto-review",

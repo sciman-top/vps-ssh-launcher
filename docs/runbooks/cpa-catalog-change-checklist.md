@@ -168,5 +168,17 @@ Aliyun 两台主机，事务必须在两台上都收口（见执行顺序第 7 �
   `stop_reason=end_turn`；`cpa-acceptance.py` 本地夹具用顶栏
   `claude-api-key` 旧拼写（v8 加载时迁移到 `api-keys.claude`），并在
   收不到夹具密钥头时按 zen 口径回 401，防"投影丢了凭据头"只在真上游暴露。
+- **裸名墓碑解除（exclusion→pin）必须配宿主侧 stale 行删除手术
+  （2026-12-25 实证）**：排除投影是 append-only，repo 侧摘名**不会**删除
+  宿主 `oauth.excluded-models` 旧行——宿主继续压制该名，doctor/registry
+  呈 `missing`（只报告），极易误判为"上游未发布"（12-22 minimax-wb 挂账
+  误判 3 天、12-24 kimi-wb 同踩，用户桌面目录证据才翻转）。判别手筋：
+  容器日志 `[workbuddy] models: dynamic discovery ok: N models` 对照
+  凭据模型面（v8=`GET /v8/management/credentials/models?name=<完整凭据
+  文件名>.json`；v0 的 `auth-files/models` 在 v8 为 404）——discovery
+  有名而 registry 无名=宿主排除行压制，不是上游缺席。手术=备份→原
+  inode 删行（结构断言：恰 -N 行、兄弟块不动、写盘前全检）→ journal
+  近 5 分钟零请求→重启容器。12-04/05、11-28 的 "reviewed config
+  surgery" 即此操作。
 - 时序参考：2026-09-30 gpt-6.1-sol 增补从改动到 LIVE_ACCEPTED 约 1 小时，
   其中编辑约 15 分钟，其余是门禁与四轮远端验收往返。

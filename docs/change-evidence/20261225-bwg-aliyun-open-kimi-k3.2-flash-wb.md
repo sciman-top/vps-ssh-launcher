@@ -44,11 +44,24 @@
 | `kimi-k3.2-flash-wb` | bwg loopback（委派传播） | 400 fail-closed ✓ 拒绝面干净 |
 | `minimax-m3.1-flash-wb` | aliyun loopback | 400（12-22 既有挂账未变） |
 
-## 挂账
+## 挂账（12-25 深夜已翻转收口，见下节）
 
-- **`kimi-k3.2-flash-wb` 声明未发布**：配置面完备（pin+别名+settings 1M+developer override+委派槽+admission lane+context override），唯 wb 上游动态目录当前不含 `kimi-k3.2-flash`（traework 上游在役的 `kimi-k3.2-flash-trae` 不受影响，实测仍列）。与 12-22 `minimax-m3.1-flash-wb` 同款：上游目录回归即自动 200，无需再投影；Observe `missing` 只报告不拦。如需改挂 trae-only 或摘回，属新的用户裁决。
-  - **归属核验（CI 绿后追加，v8 管理面单发只读）**：`GET /v8/management/credentials/models?name=<凭据文件名>`（注意 v0 的 `auth-files/models` 在 v8 为 404，且 `name` 吃完整文件名 `workbuddy-*.json` 非显示 id）逐凭据查三个 wb 账号：上游模型面**均为同 4 名** `deepseek-v4.1-flash-wb` / `glm-5.3-flash-wb` / `hy4.1-flash` / `hy4.1-flash-paid`——kimi 任何拼写缺席、minimax-m3.1 同缺席。挂账定性由 doctor `missing` 推断升级为上游目录当面核验。
-- `hy4.1-flash`/`hy4.1-flash-paid` 上游新名未声明（12-24 换芯挂账；同日并行会话已按用户裁决推进墓碑，见其台账与 [[cpa-hy41-retire-keepalive-v8-20261224]]，本事务未动）。
+- ~~`kimi-k3.2-flash-wb` 声明未发布~~：**定性被用户桌面证据推翻**。当时误判为 wb 上游目录缺席，真实根因=宿主侧 stale exclusion 行（见下节手术）。traework 上游在役的 `kimi-k3.2-flash-trae` 全程不受影响。
+- `hy4.1-flash`/`hy4.1-flash-paid` 上游新名未声明（12-24 换芯挂账；同日并行会话已按用户裁决完成墓碑收口）。
+
+## 12-25 深夜翻转：根因=宿主 stale exclusion 行，两挂账一并收口（LIVE_ACCEPTED）
+
+用户在 WorkBuddy CN 桌面端产品目录看到 `Kimi-K3.2-Flash`（0.10x、上下文窗口 **300K**、思考深度高），与"上游缺席"结论矛盾。顺线排查：
+
+1. **插件日志**（aliyun `cli-proxy-api-cn`，00:26 重启段）：`[workbuddy] models: dynamic discovery ok: 21 models`——上游动态目录给了 21 名，与桌面目录一致。
+2. **宿主侧 `oauth.excluded-models` 对账**：workbuddy-provider 列表 24 名**仍含 `kimi-k3.2-flash` 与 `minimax-m3.1-flash`**（trae 侧 22 名无此二名）——排除投影是 **append-only**，repo 侧摘墓碑不删宿主旧行；`doctor missing` 与凭据 registry 的"缺席"全是投影压制的假象。**12-22 `minimax-m3.1-flash-wb` 的"上游 20 名不含该名"定性同此误判**（该挂账实为同一根因，存在 3 天）。
+3. **reviewed config surgery**（12-04/05/11-28 先例同款）：备份 `/root/cpa-cn-config-backup-20261224T165328UTC-kimi-minimax-surgery.yaml` → python 原 inode 精确删两行（结构断言：恰 -2 行、trae 块不动、写盘前全检）→ journal 近 5 分钟零请求 → `docker restart cli-proxy-api-cn`。
+4. **复验**：healthz 200；discovery 21 名；凭据 registry 4 名=`deepseek-v4.1-flash-wb`/`glm-5.3-flash-wb`/`kimi-k3.2-flash-wb`/`minimax-m3.1-flash-wb`（与 manifest 声明完全一致）；aliyun doctor **`ALIYUN_CPA_OBSERVE=OK`**（`expected_count=9 undeclared=[] missing=[]`，hy4.1 随并行会话墓碑一并清零）。
+5. **受控实战单发（expect 200 全过）**：kimi-k3.2-flash-wb aliyun 972ms / bwg 委派 2342ms；minimax-m3.1-flash-wb aliyun 3557ms / bwg 4251ms——**双入口 LIVE_ACCEPTED，12-22 挂账同因同解**。
+
+**上下文窗口修正**：桌面产品页发布 kimi 上下文窗口 300K，推翻开名时"沿兄弟约定 1M 假设"——`oauth_settings`/委派槽/`codex-model-context-overrides.json`（auto_compact 270000）同批修正为 300000（trae 侧 1M 是 traework 上游，不动）。
+
+**可复用教训**：裸名墓碑解除（exclusion→pin）必须配宿主侧行删除手术，repo 侧摘名单独不生效；插件 lane 的 doctor `missing` ≠ 上游缺席，先查宿主排除列表再定性（已入 checklist 已知坑）。上游凭据模型面探针路由：v8=`/v8/management/credentials/models?name=<完整文件名>.json`（v0 `auth-files/models` 在 v8 为 404）。
 
 ## 回滚
 
