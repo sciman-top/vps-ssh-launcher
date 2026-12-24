@@ -136,17 +136,19 @@ function Update-CpaGenerationValue {
 }
 
 function ConvertTo-CpaBuildSnapshotFields {
-  # Turns the five lines of the read-only post-build snapshot on bwg into the
-  # fields BuildImage records: the built image's id and base digest, and what
-  # the host runs right now (the old values a swap preflight verifies against).
-  # Anything else is refused, so a truncated or interleaved snapshot never
-  # becomes a swap input.
+  # Turns the five lines of the read-only post-build snapshot on the target
+  # host into the fields BuildImage records: the built image's id and base
+  # digest, and what the host runs right now (the old values a swap preflight
+  # verifies against). Anything else is refused, so a truncated or interleaved
+  # snapshot never becomes a swap input.
   param(
     # AllowEmptyString: a captured listing may carry empty lines between the
     # fields; they are trimmed and dropped below, never turned into fields.
     [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines,
     [Parameter(Mandatory = $true)][string]$ImageRef,
-    [Parameter(Mandatory = $true)][string]$Now
+    [Parameter(Mandatory = $true)][string]$Now,
+    [ValidateSet('bwg', 'aliyun')]
+    [string]$TargetProfile = 'bwg'
   )
   $lines = @($Lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
   $imageRefPattern = '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$'
@@ -160,7 +162,23 @@ function ConvertTo-CpaBuildSnapshotFields {
     $lines[3] -cnotmatch $digestPattern -or
     $lines[4] -cnotmatch $shaPattern
   ) {
-    throw "SNAPSHOT_UNEXPECTED the post-build snapshot on bwg must return <image id>, <base digest>, <running image ref>, <running image id>, <running binary sha256>; got $($lines.Count) line(s)."
+    throw "SNAPSHOT_UNEXPECTED the post-build snapshot on $TargetProfile must return <image id>, <base digest>, <running image ref>, <running image id>, <running binary sha256>; got $($lines.Count) line(s)."
+  }
+  if ($TargetProfile -eq 'aliyun') {
+    return @{
+      aliyun_build = @{
+        image_ref = $ImageRef
+        image_id = $lines[0]
+        base_digest = $lines[1]
+        built_at = $Now
+      }
+      aliyun_running = @{
+        image_ref = $lines[2]
+        image_id = $lines[3]
+        binary_sha256 = $lines[4]
+        captured_at = $Now
+      }
+    }
   }
   return @{
     image_ref = $ImageRef

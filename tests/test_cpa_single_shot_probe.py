@@ -372,6 +372,135 @@ class CpaSingleShotProbeTests(unittest.TestCase):
         self.assertEqual(seen["authorization"], "Bearer fixture-client-key")
         self.assertEqual(seen["user_agent"], "cli-proxy-openai-compat")
 
+    def test_batch_probe_runs_multiple_models_over_one_ssh_session(self) -> None:
+        clients: list[_FakeSshClient] = []
+        seen_argv: list[list[str]] = []
+
+        def _handler(command: str, client: _FakeSshClient) -> tuple[int, str, str]:
+            clients.append(client)
+            _, argv = _decode_payload(command)
+            seen_argv.append(argv)
+            lines = [
+                "PROBE_RESULT "
+                + json.dumps(
+                    {
+                        "model": m,
+                        "status": 200,
+                        "elapsed_ms": 100,
+                        "finish_reason": "stop",
+                        "body_match": True,
+                    }
+                )
+                for m in ("m-a", "m-b", "m-c")
+            ]
+            return 0, "\n".join(lines), ""
+
+        with mock.patch.object(
+            probe.cpa_fork_transfer,
+            "connect_profile",
+            lambda _p: _FakeSshClient(_handler),
+        ):
+            rc = probe.main(
+                [
+                    "--profile",
+                    "aliyun",
+                    "--models",
+                    "m-a,m-b",
+                    "--models",
+                    "m-c",
+                    "--interval",
+                    "0.5",
+                    "--expect-body",
+                    "PONG",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(clients), 1, "batch mode must reuse one SSH session")
+        self.assertTrue(clients[0].closed)
+        self.assertEqual(seen_argv[0][2], "m-a")
+        self.assertEqual(seen_argv[0][10], "0.5")
+        self.assertEqual(seen_argv[0][11:], ["m-b", "m-c"])
+
+    def test_batch_probe_returns_3_if_any_model_mismatches_and_4_if_incomplete(
+        self,
+    ) -> None:
+        def _partial_fail(
+            _command: str, _client: _FakeSshClient
+        ) -> tuple[int, str, str]:
+            lines = [
+                "PROBE_RESULT "
+                + json.dumps({"model": "m-a", "status": 200, "body_match": True}),
+                "PROBE_RESULT "
+                + json.dumps({"model": "m-b", "status": 404, "body_match": False}),
+            ]
+            return 0, "\n".join(lines), ""
+
+        rc_fail = probe.run_batch_probe(
+            profile="aliyun",
+            models=["m-a", "m-b"],
+            expect_status=200,
+            expect_body="",
+            prompt="OK",
+            max_tokens=64,
+            config_path=None,
+            endpoint="http://127.0.0.1:8318",
+            journal_unit="cpa-admission",
+            show_body=False,
+            timeout=30,
+            interval=0.0,
+            connector=lambda _p: _FakeSshClient(_partial_fail),
+        )
+        self.assertEqual(rc_fail, 3)
+
+        def _missing_one(
+            _command: str, _client: _FakeSshClient
+        ) -> tuple[int, str, str]:
+            return (
+                0,
+                "PROBE_RESULT "
+                + json.dumps({"model": "m-a", "status": 200, "body_match": True}),
+                "",
+            )
+
+        rc_incomplete = probe.run_batch_probe(
+            profile="aliyun",
+            models=["m-a", "m-b"],
+            expect_status=200,
+            expect_body="",
+            prompt="OK",
+            max_tokens=64,
+            config_path=None,
+            endpoint="http://127.0.0.1:8318",
+            journal_unit="cpa-admission",
+            show_body=False,
+            timeout=30,
+            interval=0.0,
+            connector=lambda _p: _FakeSshClient(_missing_one),
+        )
+        self.assertEqual(rc_incomplete, 4)
+
+    def test_batch_probe_rejects_negative_interval_before_connect(self) -> None:
+        def _refuse(_profile: str) -> _FakeSshClient:
+            raise AssertionError("connector must not run on negative interval")
+
+        with self.assertRaises(SystemExit) as ctx:
+            probe.run_batch_probe(
+                profile="bwg",
+                models=["m-a", "m-b"],
+                expect_status=200,
+                expect_body="",
+                prompt="OK",
+                max_tokens=64,
+                config_path=None,
+                endpoint="http://127.0.0.1:8318",
+                journal_unit="cpa-admission",
+                show_body=False,
+                timeout=30,
+                interval=-1.0,
+                connector=_refuse,
+            )
+        self.assertIn("INVALID_INTERVAL", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

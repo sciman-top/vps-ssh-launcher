@@ -121,28 +121,56 @@ function New-PluginSpecBlock {
 if ($Action -contains 'Stage') {
   foreach ($entry in $entries) {
     $remoteName = "$($entry.remote_name)"
-    # Bytes only: stream the candidate to the stage dir, verify the remote
-    # sha, and rename into place only when the hash matches. Bash variables
-    # stay in single-quoted PS fragments so PowerShell cannot expand them.
-    $stageCmd = @(
-      'set -Eeuo pipefail'
-      'umask 077'
-      'd=__STAGE_BASH_DIR__'
-      'mkdir -p "$d" && chmod 700 "$d"'
-      'cat > "$d/.__REMOTE__.part"'
-      'echo "__SHA__  $d/.__REMOTE__.part" | sha256sum -c - >/dev/null && mv -f "$d/.__REMOTE__.part" "$d/__REMOTE__" && echo "STAGED name=__REMOTE__ bytes=$(stat -c %s "$d/__REMOTE__") sha=$(sha256sum "$d/__REMOTE__" | cut -c1-64)"'
-    ) -join "`n"
-    $stageCmd = $stageCmd.
-      Replace('__STAGE_BASH_DIR__', $StageDir).
-      Replace('__REMOTE__', $remoteName).
-      Replace('__SHA__', "$($entry.candidate_sha256)")
-    # Invoke-LauncherPython streams the remote output and returns the exit
-    # code; --stdin-file streams the candidate bytes binary-safely.
-    $rc = Invoke-LauncherPython -Python $py -ProjectRoot $repoRoot -LauncherArgs @(
-      '--profile', $Profile, 'run', '--command', $stageCmd, '--stdin-file', "$($entry.candidate_resolved)",
-      '--command-timeout', '0', '--command-hard-timeout', '600'
-    )
-    if ($rc -ne 0) { throw "staging failed for $($entry.candidate_resolved) (exit $rc)" }
+    # Gzip-compress locally before streaming over SSH/jump (~60-65% smaller
+    # for Go .so binaries), verify both compressed and decompressed SHA-256
+    # on the host, then atomically rename into place.
+    $gzTemp = Join-Path ([IO.Path]::GetTempPath()) ("cpa-plugin-stage-" + [guid]::NewGuid().ToString('N') + ".so.gz")
+    try {
+      $inStream = [IO.File]::OpenRead($entry.candidate_resolved)
+      try {
+        $outStream = [IO.File]::Create($gzTemp)
+        try {
+          $gzipStream = [IO.Compression.GZipStream]::new($outStream, [IO.Compression.CompressionLevel]::Optimal, $false)
+          try {
+            $inStream.CopyTo($gzipStream)
+          } finally {
+            $gzipStream.Dispose()
+          }
+        } finally {
+          $outStream.Dispose()
+        }
+      } finally {
+        $inStream.Dispose()
+      }
+      $gzSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $gzTemp).Hash.ToLowerInvariant()
+      $gzMb = [Math]::Round(((Get-Item -LiteralPath $gzTemp).Length / 1MB), 2)
+      Write-Host ("==> stage gzip: {0} gz_mb={1} gz_sha={2}.." -f $remoteName, $gzMb, $gzSha.Substring(0, 8))
+      $stageCmd = @(
+        'set -Eeuo pipefail'
+        'umask 077'
+        'd=__STAGE_BASH_DIR__'
+        'mkdir -p "$d" && chmod 700 "$d"'
+        'cat > "$d/.__REMOTE__.part.gz"'
+        'echo "__GZ_SHA__  $d/.__REMOTE__.part.gz" | sha256sum -c - >/dev/null'
+        'gunzip -c "$d/.__REMOTE__.part.gz" > "$d/.__REMOTE__.part"'
+        'rm -f "$d/.__REMOTE__.part.gz"'
+        'echo "__SHA__  $d/.__REMOTE__.part" | sha256sum -c - >/dev/null && mv -f "$d/.__REMOTE__.part" "$d/__REMOTE__" && echo "STAGED name=__REMOTE__ bytes=$(stat -c %s "$d/__REMOTE__") sha=$(sha256sum "$d/__REMOTE__" | cut -c1-64)"'
+      ) -join "`n"
+      $stageCmd = $stageCmd.
+        Replace('__STAGE_BASH_DIR__', $StageDir).
+        Replace('__REMOTE__', $remoteName).
+        Replace('__GZ_SHA__', $gzSha).
+        Replace('__SHA__', "$($entry.candidate_sha256)")
+      # Invoke-LauncherPython streams the remote output and returns the exit
+      # code; --stdin-file streams the compressed bytes binary-safely.
+      $rc = Invoke-LauncherPython -Python $py -ProjectRoot $repoRoot -LauncherArgs @(
+        '--profile', $Profile, 'run', '--command', $stageCmd, '--stdin-file', $gzTemp,
+        '--command-timeout', '0', '--command-hard-timeout', '600'
+      )
+      if ($rc -ne 0) { throw "staging failed for $($entry.candidate_resolved) (exit $rc)" }
+    } finally {
+      Remove-Item -LiteralPath $gzTemp -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 

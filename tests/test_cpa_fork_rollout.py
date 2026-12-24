@@ -433,6 +433,45 @@ class CpaForkRolloutScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("REFUSE -Action SwapBwg requires -OldImageRef", result.stderr)
 
+    def test_rollout_target_profile_is_restricted_to_build_image(self) -> None:
+        pwsh = shutil.which("pwsh")
+        if pwsh is None:
+            self.skipTest("PowerShell 7 is unavailable")
+        result = subprocess.run(
+            [
+                pwsh,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROLLOUT_PS1),
+                "-Action",
+                "SwapBwg",
+                "-UpstreamTag",
+                "v8.1.18",
+                "-TargetProfile",
+                "aliyun",
+            ],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "REFUSE -TargetProfile applies only to -Action BuildImage.",
+            result.stderr,
+        )
+
+    def test_build_image_combines_binary_gates_into_one_docker_run(self) -> None:
+        text = ROLLOUT_PS1.read_text(encoding="utf-8")
+        payloads = re.findall(r"@'\r?\n(.*?)\r?\n'@", text, flags=re.DOTALL)
+        build_payload = payloads[0]
+        self.assertEqual(build_payload.count("docker run --rm"), 1)
+        self.assertIn("RUNNING_CONTAINER='__CONTAINER__'", build_payload)
+        self.assertIn("aliyun_build.image_id", text)
+        self.assertIn("aliyun_running", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -91,6 +91,18 @@ class CpaPluginRolloutScriptTests(unittest.TestCase):
         self.assertIn("[regex]::Escape", text)
         self.assertIn("plugin registered plugin_id=", text)
 
+    def test_stage_uses_gzip_transport_with_dual_sha256_verification(self) -> None:
+        text = ROLLOUT_PS1.read_text(encoding="utf-8")
+        for marker in (
+            "IO.Compression.GZipStream",
+            ".__REMOTE__.part.gz",
+            "__GZ_SHA__",
+            'gunzip -c "$d/.__REMOTE__.part.gz" > "$d/.__REMOTE__.part"',
+            'rm -f "$d/.__REMOTE__.part.gz"',
+            "__SHA__",
+        ):
+            self.assertIn(marker, text)
+
     def test_plan_refusals_fire_before_any_remote_access(self) -> None:
         pwsh = shutil.which("pwsh")
         if pwsh is None:

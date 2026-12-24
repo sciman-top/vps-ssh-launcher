@@ -65,8 +65,8 @@ Aliyun 两台主机，事务必须在两台上都收口（见执行顺序第 7 �
      WB 排除账本的在役墓碑全程压制自身目录——"排除投影后仍发布 ⇒ 发布者
      是另一插件"（12-16 `doubao-seed-2.2-turbo` 初投 workbuddy 无效，
      归属修正到 traework 才收口，多花一轮 Apply+容器重建 ~11 分钟）。
-3. full gates：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1`
-   （目录/config 契约变更必走 full，不做 focused）。
+3. full gates：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run_gates.ps1 -RunParallel -MaxWorkers 8`
+   （目录/config 契约变更必走 full，不做 focused；并行腿缩短 ~2-3x 耗时，且内容哈希收据可复核）。
 4. **commit**：`-Apply` 要求干净树（脏树直接 REFUSE）。顺序是
    **commit → apply → doctor**；apply 后再补提交会让 projection-drift 门
    锚不上 HEAD 必 FAIL。
@@ -90,7 +90,8 @@ Aliyun 两台主机，事务必须在两台上都收口（见执行顺序第 7 �
    读取、不回显、不落本地；默认**一发不重试**，408/429/5xx 不 follow-up；
    期望状态用 `--expect-status`，回显断言用 `--expect-body`——给了
    `--expect-body` 又省略 `--prompt` 时，探针自动要求模型精确回显，reasoning
-   模型不会照抄裸 "OK"）；
+   模型不会照抄裸 "OK"；验证多个模型时用 `--models m1,m2,m3 --interval 1`
+   复用单次 SSH/jump 会话串行一发验收，避免多次跨洋握手）；
    `finish=stop` 且回显模型名正确才算 LIVE_ACCEPTED。
 9. push（`main == origin`）；真实远端写入按需在 `docs/change-evidence/`
    留脱敏记录。

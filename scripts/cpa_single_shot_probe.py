@@ -64,6 +64,8 @@ import yaml
     config_path, endpoint, model, prompt, max_tokens, expect_status,
     expect_body, show_body, timeout, journal_unit,
 ) = sys.argv[1:11]
+interval = float(sys.argv[11]) if len(sys.argv) > 11 else 0.0
+models = [model] + list(sys.argv[12:])
 
 def emit(result: dict) -> None:
     print("PROBE_RESULT " + json.dumps(result, ensure_ascii=False))
@@ -72,109 +74,131 @@ with open(config_path, encoding="utf-8") as handle:
     cfg = yaml.safe_load(handle)
 keys = ((cfg.get("access") or {}).get("api-keys") or [])
 if not keys:
-    emit({"model": model, "error": "NO_ACCESS_KEY"})
+    for target_model in models:
+        emit({"model": target_model, "error": "NO_ACCESS_KEY"})
     raise SystemExit(0)
 
-body = json.dumps(
-    {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": int(max_tokens),
-        "stream": False,
-    }
-).encode("utf-8")
-# urllib's default `Python-urllib/x.y` User-Agent is forwarded verbatim by CPA
-# to openai-compatibility providers, and admission only filters User-Agent on
-# lane-bearing requests, so a lane-less relay model would receive it. Name the
-# proxy's own default explicitly, the value cpa-health.py already sends.
-request = urllib.request.Request(
-    endpoint.rstrip("/") + "/v1/chat/completions",
-    data=body,
-    headers={
-        "Authorization": "Bearer " + keys[0],
-        "Content-Type": "application/json",
-        "User-Agent": "cli-proxy-openai-compat",
-    },
-    method="POST",
-)
-# Loopback direct, bypassing any ambient proxy environment; exactly one send.
+# Loopback direct, bypassing any ambient proxy environment; exactly one send
+# per target model (never retries).
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-started = time.time()
-status = None
-parsed = {}
-error = ""
-try:
-    with opener.open(request, timeout=int(timeout)) as response:
-        status = int(response.status)
-        parsed = json.loads(response.read().decode("utf-8", "replace"))
-except urllib.error.HTTPError as exc:
-    status = int(exc.code)
+
+for index, target_model in enumerate(models):
+    if index > 0 and interval > 0:
+        time.sleep(interval)
+    body = json.dumps(
+        {
+            "model": target_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": int(max_tokens),
+            "stream": False,
+        }
+    ).encode("utf-8")
+    # urllib's default `Python-urllib/x.y` User-Agent is forwarded verbatim by CPA
+    # to openai-compatibility providers, and admission only filters User-Agent on
+    # lane-bearing requests, so a lane-less relay model would receive it. Name the
+    # proxy's own default explicitly, the value cpa-health.py already sends.
+    request = urllib.request.Request(
+        endpoint.rstrip("/") + "/v1/chat/completions",
+        data=body,
+        headers={
+            "Authorization": "Bearer " + keys[0],
+            "Content-Type": "application/json",
+            "User-Agent": "cli-proxy-openai-compat",
+        },
+        method="POST",
+    )
+    started = time.time()
+    status = None
+    parsed = {}
+    error = ""
     try:
-        parsed = json.loads(exc.read().decode("utf-8", "replace"))
-    except Exception:
-        parsed = {}
-except Exception as exc:  # transport-level failure, no upstream status
-    error = type(exc).__name__ + ": " + str(exc)
-elapsed_ms = int((time.time() - started) * 1000)
+        with opener.open(request, timeout=int(timeout)) as response:
+            status = int(response.status)
+            parsed = json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", "replace"))
+        except Exception:
+            parsed = {}
+    except Exception as exc:  # transport-level failure, no upstream status
+        error = type(exc).__name__ + ": " + str(exc)
+    elapsed_ms = int((time.time() - started) * 1000)
 
-finish_reason = ""
-content = ""
-if parsed.get("choices"):
-    choice = parsed["choices"][0] or {}
-    finish_reason = choice.get("finish_reason") or ""
-    message = choice.get("message") or {}
-    content = message.get("content") or ""
-    if isinstance(content, list):
-        content = " ".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
-        )
+    finish_reason = ""
+    content = ""
+    if parsed.get("choices"):
+        choice = parsed["choices"][0] or {}
+        finish_reason = choice.get("finish_reason") or ""
+        message = choice.get("message") or {}
+        content = message.get("content") or ""
+        if isinstance(content, list):
+            content = " ".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
 
-# Admission telemetry: one journalctl call bounded to the probe window.
-since = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(started - 2))
-journal_line = ""
-try:
-    journal = subprocess.run(
-        ["journalctl", "-u", journal_unit, "--since", since, "-o", "cat", "--no-pager"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    ).stdout
-    hits = [
-        line
-        for line in journal.splitlines()
-        if ("lane_admit" in line or "lane_reject" in line) and model in line
-    ]
-    journal_line = hits[-1] if hits else ""
-except Exception:
+    # Admission telemetry: one journalctl call bounded to this probe window.
+    since = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(started - 2))
     journal_line = ""
-waited_ms = None
-match = re.search(r"waited_ms=(\d+)", journal_line)
-if match:
-    waited_ms = int(match.group(1))
+    try:
+        journal = subprocess.run(
+            ["journalctl", "-u", journal_unit, "--since", since, "-o", "cat", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        ).stdout
+        hits = [
+            line
+            for line in journal.splitlines()
+            if ("lane_admit" in line or "lane_reject" in line) and target_model in line
+        ]
+        journal_line = hits[-1] if hits else ""
+    except Exception:
+        journal_line = ""
+    waited_ms = None
+    match = re.search(r"waited_ms=(\d+)", journal_line)
+    if match:
+        waited_ms = int(match.group(1))
 
-result = {
-    "model": model,
-    "status": status,
-    "elapsed_ms": elapsed_ms,
-    "finish_reason": finish_reason,
-    "body_match": (expect_body in content) if expect_body else None,
-    "waited_ms": waited_ms,
-    "journal_line": journal_line,
-    "error": error,
-}
-if show_body == "1":
-    result["echo"] = content[:200]
-emit(result)
+    result = {
+        "model": target_model,
+        "status": status,
+        "elapsed_ms": elapsed_ms,
+        "finish_reason": finish_reason,
+        "body_match": (expect_body in content) if expect_body else None,
+        "waited_ms": waited_ms,
+        "journal_line": journal_line,
+        "error": error,
+    }
+    if show_body == "1":
+        result["echo"] = content[:200]
+    emit(result)
 """
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Send one controlled generation probe via a host's admission endpoint."
+        description="Send one controlled generation probe per model via a host's admission endpoint."
     )
     parser.add_argument("--profile", default="bwg")
-    parser.add_argument("--model", required=True)
+    target_group = parser.add_mutually_exclusive_group(required=True)
+    target_group.add_argument("--model", default=None)
+    target_group.add_argument(
+        "--models",
+        action="append",
+        default=None,
+        help=(
+            "comma-separated or repeated model names probed serially over one "
+            "SSH session (still strictly one shot, zero retries per model)"
+        ),
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="seconds to wait between models in --models mode (default: 1.0)",
+    )
     parser.add_argument("--expect-status", type=int, default=200)
     parser.add_argument("--expect-body", default="")
     parser.add_argument(
@@ -198,6 +222,102 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_models(raw_models: list[str]) -> list[str]:
+    models: list[str] = []
+    for entry in raw_models:
+        for item in entry.split(","):
+            cleaned = item.strip()
+            if cleaned:
+                models.append(cleaned)
+    if not models:
+        raise SystemExit(
+            "INVALID_MODELS: at least one non-empty model name is required"
+        )
+    return models
+
+
+def run_batch_probe(
+    *,
+    profile: str,
+    models: list[str],
+    expect_status: int,
+    expect_body: str,
+    prompt: str,
+    max_tokens: int,
+    config_path: str | None,
+    endpoint: str,
+    journal_unit: str,
+    show_body: bool,
+    timeout: int,
+    interval: float = 1.0,
+    connector: Callable[[str], object] | None = None,
+) -> int:
+    if not models:
+        raise SystemExit(
+            "INVALID_MODELS: at least one non-empty model name is required"
+        )
+    if interval < 0:
+        raise SystemExit(f"INVALID_INTERVAL (must be >= 0): {interval}")
+    if not _ENDPOINT_RE.fullmatch(endpoint):
+        raise SystemExit(f"INVALID_ENDPOINT (loopback only): {endpoint}")
+    if not _JOURNAL_UNIT_RE.fullmatch(journal_unit):
+        raise SystemExit(f"INVALID_JOURNAL_UNIT: {journal_unit}")
+    resolved_config = config_path or _PROFILE_CONFIG_PATHS.get(profile)
+    if not resolved_config:
+        raise SystemExit(
+            f"UNKNOWN_PROFILE without --config-path (known: {sorted(_PROFILE_CONFIG_PATHS)}): {profile}"
+        )
+    if not _CONFIG_PATH_RE.fullmatch(resolved_config):
+        raise SystemExit(f"INVALID_CONFIG_PATH: {resolved_config}")
+
+    connect = connector or cpa_fork_transfer.connect_profile
+    argv_parts: list[str] = [
+        resolved_config,
+        endpoint,
+        models[0],
+        prompt,
+        str(max_tokens),
+        str(expect_status),
+        expect_body,
+        "1" if show_body else "0",
+        str(timeout),
+        journal_unit,
+    ]
+    if len(models) > 1:
+        argv_parts.append(str(interval))
+        argv_parts.extend(models[1:])
+    argv = " ".join(shlex.quote(part) for part in argv_parts)
+    encoded = base64.b64encode(_REMOTE_PAYLOAD.encode("utf-8")).decode("ascii")
+    command = f"printf %s {encoded} | base64 -d | python3 -u - {argv}"
+
+    client = cast(Any, connect(profile))
+    try:
+        out = cpa_fork_transfer._exec_checked(client, command)
+    finally:
+        client.close()
+    result_lines = [
+        line.removeprefix("PROBE_RESULT ")
+        for line in out.splitlines()
+        if line.startswith("PROBE_RESULT ")
+    ]
+    if len(result_lines) != len(models):
+        print(out)
+        return 4
+    results = [json.loads(raw) for raw in result_lines]
+    if len(results) == 1:
+        print(json.dumps(results[0], ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    all_matched = all(
+        item.get("status") == expect_status
+        and (expect_body == "" or item.get("body_match") is True)
+        for item in results
+    )
+    if not all_matched:
+        return 3
+    return 0
+
+
 def run_probe(
     *,
     profile: str,
@@ -213,58 +333,21 @@ def run_probe(
     timeout: int,
     connector: Callable[[str], object] | None = None,
 ) -> int:
-    if not _ENDPOINT_RE.fullmatch(endpoint):
-        raise SystemExit(f"INVALID_ENDPOINT (loopback only): {endpoint}")
-    if not _JOURNAL_UNIT_RE.fullmatch(journal_unit):
-        raise SystemExit(f"INVALID_JOURNAL_UNIT: {journal_unit}")
-    resolved_config = config_path or _PROFILE_CONFIG_PATHS.get(profile)
-    if not resolved_config:
-        raise SystemExit(
-            f"UNKNOWN_PROFILE without --config-path (known: {sorted(_PROFILE_CONFIG_PATHS)}): {profile}"
-        )
-    if not _CONFIG_PATH_RE.fullmatch(resolved_config):
-        raise SystemExit(f"INVALID_CONFIG_PATH: {resolved_config}")
-
-    connect = connector or cpa_fork_transfer.connect_profile
-    argv = " ".join(
-        shlex.quote(part)
-        for part in (
-            resolved_config,
-            endpoint,
-            model,
-            prompt,
-            str(max_tokens),
-            str(expect_status),
-            expect_body,
-            "1" if show_body else "0",
-            str(timeout),
-            journal_unit,
-        )
+    return run_batch_probe(
+        profile=profile,
+        models=[model],
+        expect_status=expect_status,
+        expect_body=expect_body,
+        prompt=prompt,
+        max_tokens=max_tokens,
+        config_path=config_path,
+        endpoint=endpoint,
+        journal_unit=journal_unit,
+        show_body=show_body,
+        timeout=timeout,
+        interval=0.0,
+        connector=connector,
     )
-    encoded = base64.b64encode(_REMOTE_PAYLOAD.encode("utf-8")).decode("ascii")
-    command = f"printf %s {encoded} | base64 -d | python3 -u - {argv}"
-
-    client = cast(Any, connect(profile))
-    try:
-        out = cpa_fork_transfer._exec_checked(client, command)
-    finally:
-        client.close()
-    result_line = next(
-        (line for line in out.splitlines() if line.startswith("PROBE_RESULT ")),
-        None,
-    )
-    if result_line is None:
-        print(out)
-        return 4
-    result = json.loads(result_line.removeprefix("PROBE_RESULT "))
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    status = result.get("status")
-    matched = status == expect_status and (
-        expect_body == "" or result.get("body_match") is True
-    )
-    if not matched:
-        return 3
-    return 0
 
 
 def resolve_prompt(prompt: str | None, expect_body: str) -> str:
@@ -284,12 +367,28 @@ def resolve_prompt(prompt: str | None, expect_body: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    prompt = resolve_prompt(args.prompt, args.expect_body)
+    if args.models is not None:
+        return run_batch_probe(
+            profile=args.profile,
+            models=parse_models(args.models),
+            expect_status=args.expect_status,
+            expect_body=args.expect_body,
+            prompt=prompt,
+            max_tokens=args.max_tokens,
+            config_path=args.config_path,
+            endpoint=args.endpoint,
+            journal_unit=args.journal_unit,
+            show_body=args.show_body,
+            timeout=args.timeout,
+            interval=args.interval,
+        )
     return run_probe(
         profile=args.profile,
         model=args.model,
         expect_status=args.expect_status,
         expect_body=args.expect_body,
-        prompt=resolve_prompt(args.prompt, args.expect_body),
+        prompt=prompt,
         max_tokens=args.max_tokens,
         config_path=args.config_path,
         endpoint=args.endpoint,

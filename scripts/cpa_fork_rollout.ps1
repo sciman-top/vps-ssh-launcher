@@ -69,8 +69,15 @@ param(
   [ValidatePattern('^sha256:[0-9a-f]{64}$')]
   [string]$ImageId = '',
 
-  # BuildImage only: require the base digest to equal the currently running BWG
-  # container's base digest (use when adding/changing overlays on the same tag).
+  # BuildImage only: target host profile. Default bwg; pass aliyun to derive
+  # the identical fork image directly on Aliyun from an uploaded gzip binary
+  # instead of relaying a ~108 MB docker-save tarball via the local machine.
+  [ValidateSet('bwg', 'aliyun')]
+  [string]$TargetProfile = 'bwg',
+
+  # BuildImage only: require the base digest to equal the currently running
+  # target container's base digest (use when adding/changing overlays on the
+  # same tag).
   [switch]$SameTagRebuild,
 
   # Generation file read for omitted values and written after a successful
@@ -100,6 +107,9 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 # default as the operator's statement would refuse every omitted value.
 # Resolved before anything is derived from the tag or the overlay identity.
 $bound = $PSBoundParameters
+if ($Action -ne 'BuildImage' -and $bound.ContainsKey('TargetProfile')) {
+  throw 'REFUSE -TargetProfile applies only to -Action BuildImage.'
+}
 $generationPath = Get-CpaGenerationPath -RepoRoot $repoRoot -Explicit (Get-CpaBoundValue -Bound $bound -Name GenerationFile) -UpstreamTag $UpstreamTag
 $generation = Read-CpaGeneration -Path $generationPath
 $remotePathPattern = '^/var/tmp/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*$'
@@ -111,19 +121,30 @@ Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]
 Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$PatchSha256) -ParamName PatchSha256 -Name 'patch_sha256' -Pattern '^[0-9a-f]{64}$'
 Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$RemoteBinaryPath) -ParamName RemoteBinaryPath -Name 'remote_binary_path' -Pattern $remotePathPattern
 Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$RemoteStageDir) -ParamName RemoteStageDir -Name 'remote_dir' -Pattern $remotePathPattern
-Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$NewImageId) -ParamName NewImageId -Name 'image_id' -Pattern '^sha256:[0-9a-f]{64}$'
+$aliyunBuiltImageId = if ($Action -eq 'SwapAliyun') { Get-CpaGenerationField -Generation $generation -Name 'aliyun_build.image_id' } else { $null }
+if ($aliyunBuiltImageId) {
+  Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$NewImageId) -ParamName NewImageId -Name 'aliyun_build.image_id' -Pattern '^sha256:[0-9a-f]{64}$'
+} else {
+  Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$NewImageId) -ParamName NewImageId -Name 'image_id' -Pattern '^sha256:[0-9a-f]{64}$'
+}
 Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$ImageId) -ParamName ImageId -Name 'image_id' -Pattern '^sha256:[0-9a-f]{64}$'
 Update-CpaGenerationValue -Generation $generation -Bound $bound -Variable ([ref]$ExpectedBaseDigest) -ParamName ExpectedBaseDigest -Name 'base_digest' -Pattern '^sha256:[0-9a-f]{64}$'
 # The old values describe production, not the generation: an explicit one is
 # the operator's statement, and the payload verifies it against the live host.
-# The file only supplies a default, from the snapshot BuildImage took of BWG.
-# Assign only an existing field: writing to a parameter variable re-runs its
-# ValidatePattern in PowerShell 7, and $null would fail it.
-$fileOldRef = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.image_ref'
+# The file only supplies a default, from the snapshot BuildImage took of the
+# target host (aliyun_running when SwapAliyun followed a direct Aliyun build,
+# otherwise bwg_running). Assign only an existing field: writing to a parameter
+# variable re-runs its ValidatePattern in PowerShell 7, and $null would fail it.
+$runningSection = if ($Action -eq 'SwapAliyun' -and (Get-CpaGenerationField -Generation $generation -Name 'aliyun_running.image_ref')) {
+  'aliyun_running'
+} else {
+  'bwg_running'
+}
+$fileOldRef = Get-CpaGenerationField -Generation $generation -Name "$runningSection.image_ref"
 if ($fileOldRef -and [string]::IsNullOrWhiteSpace($OldImageRef)) { $OldImageRef = $fileOldRef }
-$fileOldId = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.image_id'
+$fileOldId = Get-CpaGenerationField -Generation $generation -Name "$runningSection.image_id"
 if ($fileOldId -and [string]::IsNullOrWhiteSpace($OldImageId)) { $OldImageId = $fileOldId }
-$fileOldSha = Get-CpaGenerationField -Generation $generation -Name 'bwg_running.binary_sha256'
+$fileOldSha = Get-CpaGenerationField -Generation $generation -Name "$runningSection.binary_sha256"
 if ($fileOldSha -and [string]::IsNullOrWhiteSpace($OldBinarySha)) { $OldBinarySha = $fileOldSha }
 
 $mode = if ($Apply) { 'apply' } else { 'dry-run' }
@@ -157,7 +178,8 @@ switch ($Action) {
     Require-Param 'BinarySha256' $BinarySha256
     Require-Param 'RemoteBinaryPath' $RemoteBinaryPath
     $sameTagFlag = if ($SameTagRebuild) { '1' } else { '0' }
-    $targetProfile = 'bwg'
+    $targetProfile = $TargetProfile
+    $buildRunningContainer = if ($TargetProfile -eq 'aliyun') { 'cli-proxy-api-cn' } else { 'cli-proxy-api' }
     $command = @'
 set -Eeuo pipefail
 umask 077
@@ -168,6 +190,7 @@ FORK_BINARY_SRC='__REMOTE_BIN__'
 IMAGE_SUFFIX='__SUFFIX__'
 OVERLAYS='__OVERLAYS__'
 SAME_TAG_REBUILD='__SAME_TAG__'
+RUNNING_CONTAINER='__CONTAINER__'
 STAGE="/var/tmp/cpa-${UPSTREAM_TAG}-image-build"
 CONTEXT="$STAGE/image-context"
 IMAGE='__IMAGE__'
@@ -181,7 +204,7 @@ fi
 BASE_DIGEST=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$BASE_REF" | sed -n 's/.*@\(sha256:[0-9a-f]*\)$/\1/p' | head -1)
 [ -n "$BASE_DIGEST" ] || { log "BASE_DIGEST_UNRESOLVED"; exit 20; }
 if [ "$SAME_TAG_REBUILD" = '1' ]; then
-  RUNNING_BASE_DIGEST=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$(docker inspect --format '{{.Image}}' cli-proxy-api)" 2>/dev/null || true)
+  RUNNING_BASE_DIGEST=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$(docker inspect --format '{{.Image}}' "$RUNNING_CONTAINER")" 2>/dev/null || true)
   if [ -n "$RUNNING_BASE_DIGEST" ] && [ "$RUNNING_BASE_DIGEST" != "$BASE_DIGEST" ]; then
     log "BASE_DIGEST_DRIFT running=$RUNNING_BASE_DIGEST local=$BASE_DIGEST"; exit 20
   fi
@@ -203,15 +226,26 @@ log "FORK_BINARY_SHA_OK $GOT_SHA"
 install -m 755 "$FORK_BINARY_SRC" "$CONTEXT/CLIProxyAPI-fork"
 CANDIDATE="$CONTEXT/CLIProxyAPI-fork"
 
-GLIBC_VIOLATIONS=$(docker run --rm --entrypoint /bin/sh -v "$CANDIDATE":/x:ro "$BASE_REF" \
-  -c 'ldd /x 2>/dev/null | grep -oE "GLIBC_2\.(3[7-9]|[4-9][0-9])[0-9.]*" | sort -u' || true)
+# Single throwaway container runs all three binary gates (GLIBC <= 2.36,
+# bookworm help smoke, overlay version identity) to avoid 3x container startup.
+PROBE_OUT=$(docker run --rm --entrypoint /bin/sh -v "$CANDIDATE":/x:ro "$BASE_REF" -c '
+  g=$(ldd /x 2>/dev/null | grep -oE "GLIBC_2\.(3[7-9]|[4-9][0-9])[0-9.]*" | sort -u | tr "\n" " ")
+  printf "GLIBC=%s\n" "$g"
+  if /x -h >/dev/null 2>&1 || /x --help >/dev/null 2>&1; then
+    printf "SMOKE=ok\n"
+  else
+    printf "SMOKE=fail\n"
+  fi
+  v=$( (/x --version 2>&1 || /x -v 2>&1 || true) | tr "\r\n" "  " )
+  printf "VERSION=%s\n" "$v"
+')
+GLIBC_VIOLATIONS=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^GLIBC=//p' | sed 's/[[:space:]]*$//')
 [ -z "$GLIBC_VIOLATIONS" ] || { log "GLIBC_SYMBOL_ABOVE_2_36 $GLIBC_VIOLATIONS"; exit 20; }
-docker run --rm --entrypoint /bin/sh -v "$CANDIDATE":/x:ro "$BASE_REF" \
-  -c '/x -h >/dev/null 2>&1 || /x --help >/dev/null 2>&1' || { log 'BOOKWORM_SMOKE_FAILED'; exit 20; }
+SMOKE_STATE=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^SMOKE=//p' | head -1)
+[ "$SMOKE_STATE" = 'ok' ] || { log 'BOOKWORM_SMOKE_FAILED'; exit 20; }
 log 'BOOKWORM_SMOKE_OK'
 
-COMMIT_LINE=$(docker run --rm --entrypoint /bin/sh -v "$CANDIDATE":/x:ro "$BASE_REF" \
-  -c '/x --version 2>&1 || /x -v 2>&1 || true' | tr -d '\r')
+COMMIT_LINE=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^VERSION=//p')
 case "$COMMIT_LINE" in
   *"$OVERLAYS"*) log "OVERLAY_IDENTITY_OK" ;;
   *) log "OVERLAY_IDENTITY_MISSING want=$OVERLAYS got=$(printf '%s' "$COMMIT_LINE" | head -c 300)"; exit 20 ;;
@@ -264,6 +298,7 @@ rm -rf --one-file-system "$STAGE"
       Replace('__SUFFIX__', $imageSuffix).
       Replace('__OVERLAYS__', $Overlays).
       Replace('__SAME_TAG__', $sameTagFlag).
+      Replace('__CONTAINER__', $buildRunningContainer).
       Replace('__IMAGE__', $derivedImageRef)
   }
 
@@ -920,13 +955,14 @@ Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $con
 # The generation file only gains values after the host confirmed the step, and
 # nothing here starts another step: the next one stays a separate invocation
 # with its own dry-run. The snapshots are read-only docker/find queries.
+$snapshotContainer = if ($TargetProfile -eq 'aliyun') { 'cli-proxy-api-cn' } else { 'cli-proxy-api' }
 $imageSnapshot = (@(
   'set -Eeuo pipefail'
   ('docker image inspect --format ''{{.Id}}'' ' + $derivedImageRef)
   ('docker image inspect --format ''{{index .Config.Labels "org.opencontainers.image.base.digest"}}'' ' + $derivedImageRef)
-  'docker inspect --format ''{{.Config.Image}}'' cli-proxy-api'
-  'docker inspect --format ''{{.Image}}'' cli-proxy-api'
-  'docker exec cli-proxy-api sha256sum /CLIProxyAPI/CLIProxyAPI | cut -d'' '' -f1'
+  ('docker inspect --format ''{{.Config.Image}}'' ' + $snapshotContainer)
+  ('docker inspect --format ''{{.Image}}'' ' + $snapshotContainer)
+  ('docker exec ' + $snapshotContainer + ' sha256sum /CLIProxyAPI/CLIProxyAPI | cut -d'' '' -f1')
 ) -join "`n")
 $bwgBackupSnapshot = 'find /opt/cliproxyapi/backups -maxdepth 1 -name ''*-swap-to-' + $UpstreamTag + ''' -printf ''%p\n'' | sort | tail -n 1'
 $aliyunBackupSnapshot = 'find /opt/cliproxyapi-cn/backups -maxdepth 1 -name ''*-swap-to-' + $UpstreamTag + ''' -printf ''%p\n'' | sort | tail -n 1'
@@ -934,16 +970,16 @@ if ($Apply) {
   $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
   switch ($Action) {
     'BuildImage' {
-      $snapshot = Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile bwg -Command $imageSnapshot -IdleTimeoutSeconds 60 -HardTimeoutSeconds 180 -CaptureOutput
+      $snapshot = Invoke-LauncherRemoteCommand -Python $python -ProjectRoot $repoRoot -Config $config -Profile $TargetProfile -Command $imageSnapshot -IdleTimeoutSeconds 60 -HardTimeoutSeconds 180 -CaptureOutput
       $fields = $null
       if ($snapshot.ExitCode -eq 0) {
         try {
-          $fields = ConvertTo-CpaBuildSnapshotFields -Lines $snapshot.Lines -ImageRef $derivedImageRef -Now $now
+          $fields = ConvertTo-CpaBuildSnapshotFields -Lines $snapshot.Lines -ImageRef $derivedImageRef -Now $now -TargetProfile $TargetProfile
         } catch {
           Write-Warning "GENERATION_NOT_RECORDED: $($_.Exception.Message)"
         }
       } else {
-        Write-Warning "GENERATION_NOT_RECORDED: the post-build snapshot on bwg exited $($snapshot.ExitCode)."
+        Write-Warning "GENERATION_NOT_RECORDED: the post-build snapshot on $TargetProfile exited $($snapshot.ExitCode)."
       }
       if ($fields) {
         Write-CpaGeneration -Path $generationPath -Fields $fields

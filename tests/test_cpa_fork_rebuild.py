@@ -540,3 +540,86 @@ def test_local_cache_root_resolution_replays_on_real_bash(tmp_path: Path) -> Non
         )
         assert result.returncode == 20, (override, result.stdout, result.stderr)
         assert marker in result.stdout, (override, result.stdout)
+
+
+def test_local_fast_path_switches_are_guarded_and_fail_closed(tmp_path: Path) -> None:
+    """-UpstreamRepo and -SkipOverlayTests apply only to local builds and
+    -SkipOverlayTests refuses unless the generation file proves a matching port.
+    """
+    script = Path(__file__).parents[1] / "scripts/cpa_fork_rebuild.ps1"
+    source = script.read_text(encoding="utf-8")
+    assert "SOURCE_TARBALL_LOCAL_ARCHIVE" in source
+    assert "OVERLAY_TESTS_SKIPPED verified_by_matching_port_generation=true" in source
+
+    # 1. -UpstreamRepo on bwg site must refuse.
+    res_repo = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            str(script),
+            "-UpstreamTag",
+            "v9.9.9",
+            "-UpstreamCommit",
+            "a" * 40,
+            "-PatchPath",
+            str(tmp_path / "absent.patch"),
+            "-PatchSha256",
+            "b" * 64,
+            "-Overlays",
+            "daily-cap",
+            "-StageDir",
+            "/var/tmp/cpa-fixture",
+            "-BuildSite",
+            "bwg",
+            "-GenerationFile",
+            str(tmp_path / "missing-gen.json"),
+            "-UpstreamRepo",
+            "/var/tmp/upstream-repo",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    assert res_repo.returncode != 0
+    assert (
+        "REFUSE -UpstreamRepo applies to the local build site only." in res_repo.stderr
+    )
+
+    # 2. -SkipOverlayTests without a matching port generation file must refuse.
+    res_skip = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-File",
+            str(script),
+            "-UpstreamTag",
+            "v9.9.9",
+            "-UpstreamCommit",
+            "a" * 40,
+            "-PatchPath",
+            str(tmp_path / "absent.patch"),
+            "-PatchSha256",
+            "b" * 64,
+            "-Overlays",
+            "daily-cap",
+            "-StageDir",
+            "/var/tmp/cpa-fixture",
+            "-BuildSite",
+            "local",
+            "-GenerationFile",
+            str(tmp_path / "missing-gen.json"),
+            "-SkipOverlayTests",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    assert res_skip.returncode != 0
+    assert (
+        "REFUSE -SkipOverlayTests requires a matching port receipt" in res_skip.stderr
+    )

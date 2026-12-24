@@ -68,6 +68,15 @@ param(
   # -Apply (default outputs/cpa-generation-<tag>.json, rules in
   # scripts/lib/cpa_generation.ps1).
   [string]$GenerationFile = '',
+  # Local site only: optional WSL path to an existing upstream git checkout.
+  # When given, the source archive is exported locally via `git archive` and
+  # tag/commit verification runs against that repo instead of hitting GitHub.
+  [ValidatePattern("^/[A-Za-z0-9._/-]+$")]
+  [string]$UpstreamRepo = '',
+  # Local site only: skip the repeated go vet/test pass when the generation
+  # file proves cpa_fork_port.ps1 already passed full gates on the exact same
+  # upstream_tag, upstream_commit, patch_sha256, and overlays.
+  [switch]$SkipOverlayTests,
   [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -147,6 +156,28 @@ if ($BuildSite -eq 'local' -and $BuildImage -match '@sha256:') {
 if ($CacheDir -and $BuildSite -ne 'local') {
   throw 'REFUSE -CacheDir applies to the local build site; bwg keeps its caches on the disposable build root.'
 }
+if ($UpstreamRepo -and $BuildSite -ne 'local') {
+  throw 'REFUSE -UpstreamRepo applies to the local build site only.'
+}
+if ($SkipOverlayTests) {
+  if ($BuildSite -ne 'local') {
+    throw 'REFUSE -SkipOverlayTests applies to the local build site only.'
+  }
+  $portTime = Get-CpaGenerationField -Generation $generation -Name 'port.ported_at'
+  $genTag = Get-CpaGenerationField -Generation $generation -Name 'upstream_tag'
+  $genCommit = Get-CpaGenerationField -Generation $generation -Name 'upstream_commit'
+  $genPatchSha = Get-CpaGenerationField -Generation $generation -Name 'patch_sha256'
+  $genOverlays = Get-CpaGenerationField -Generation $generation -Name 'overlays'
+  if (
+    [string]::IsNullOrWhiteSpace($portTime) -or
+    $genTag -cne $UpstreamTag -or
+    $genCommit -cne $UpstreamCommit -or
+    $genPatchSha -cne $PatchSha256 -or
+    $genOverlays -cne $Overlays
+  ) {
+    throw 'REFUSE -SkipOverlayTests requires a matching port receipt in the generation file (same upstream_tag, upstream_commit, patch_sha256, and overlays).'
+  }
+}
 $goVersion = $Matches[1]
 # Validate the local artifact before any remote access. Exact input identity is
 # shared by dry-run and apply; no patch is inferred from a directory name.
@@ -201,6 +232,8 @@ TRANSLATOR=internal/translator/gemini/openai/responses/gemini_openai-responses_r
 OUT="$STAGE/CLIProxyAPI-$BUILD_TAG"
 OUTDIR='__OUTDIR__'
 REPO_WSL='__REPO_WSL__'
+UPSTREAM_REPO='__UPSTREAM_REPO__'
+SKIP_OVERLAY_TESTS='__SKIP_TESTS__'
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 if [ "$SITE" = bwg ]; then
@@ -231,24 +264,40 @@ GOT_ARTIFACT=$(sha256sum "$ARTIFACT" | cut -d' ' -f1)
 log "ARTIFACT_OK mode=$ARTIFACT_MODE sha=$GOT_ARTIFACT"
 
 # A tag is a claim; the archive name carries the commit and is what gets hashed.
-TAG_COMMIT=$(curl --fail --silent --show-error --location --max-time 30 \
-  "https://api.github.com/repos/router-for-me/CLIProxyAPI/git/ref/tags/$VERSION_TAG" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
-[ "$TAG_COMMIT" = "$UPSTREAM_COMMIT" ] || {
-  log "TAG_COMMIT_MISMATCH tag=$VERSION_TAG got=$TAG_COMMIT want=$UPSTREAM_COMMIT"; exit 20;
-}
-log "TAG_COMMIT_OK $VERSION_TAG $UPSTREAM_COMMIT"
-
-if [ ! -s "$TARBALL" ]; then
-  curl --fail --silent --show-error --location --max-time 240 \
-    --output "$TARBALL.tmp" \
-    "https://github.com/router-for-me/CLIProxyAPI/archive/$UPSTREAM_COMMIT.tar.gz" || {
-      rm -f "$TARBALL.tmp"; log "SOURCE_DOWNLOAD_FAILED"; exit 20;
+TREE="CLIProxyAPI-$UPSTREAM_COMMIT"
+if [ -n "$UPSTREAM_REPO" ]; then
+  [ -d "$UPSTREAM_REPO/.git" ] || { log "UPSTREAM_REPO_NOT_GIT repo=$UPSTREAM_REPO"; exit 20; }
+  TAG_COMMIT=$(git -C "$UPSTREAM_REPO" rev-parse --verify "${VERSION_TAG}^{commit}" 2>/dev/null || true)
+  [ "$TAG_COMMIT" = "$UPSTREAM_COMMIT" ] || {
+    log "TAG_COMMIT_MISMATCH tag=$VERSION_TAG got=$TAG_COMMIT want=$UPSTREAM_COMMIT"; exit 20;
   }
-  mv "$TARBALL.tmp" "$TARBALL"
+  log "TAG_COMMIT_OK $VERSION_TAG $UPSTREAM_COMMIT source=local_repo"
+  if [ ! -s "$TARBALL" ]; then
+    git -C "$UPSTREAM_REPO" -c core.autocrlf=false archive --format=tar.gz --prefix="$TREE/" "$UPSTREAM_COMMIT" > "$TARBALL.tmp" || {
+      rm -f "$TARBALL.tmp"; log "LOCAL_ARCHIVE_FAILED"; exit 20;
+    }
+    mv "$TARBALL.tmp" "$TARBALL"
+    log "SOURCE_TARBALL_LOCAL_ARCHIVE repo=$UPSTREAM_REPO"
+  fi
+else
+  TAG_COMMIT=$(curl --fail --silent --show-error --location --max-time 30 \
+    "https://api.github.com/repos/router-for-me/CLIProxyAPI/git/ref/tags/$VERSION_TAG" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+  [ "$TAG_COMMIT" = "$UPSTREAM_COMMIT" ] || {
+    log "TAG_COMMIT_MISMATCH tag=$VERSION_TAG got=$TAG_COMMIT want=$UPSTREAM_COMMIT"; exit 20;
+  }
+  log "TAG_COMMIT_OK $VERSION_TAG $UPSTREAM_COMMIT"
+
+  if [ ! -s "$TARBALL" ]; then
+    curl --fail --silent --show-error --location --max-time 240 \
+      --output "$TARBALL.tmp" \
+      "https://github.com/router-for-me/CLIProxyAPI/archive/$UPSTREAM_COMMIT.tar.gz" || {
+        rm -f "$TARBALL.tmp"; log "SOURCE_DOWNLOAD_FAILED"; exit 20;
+    }
+    mv "$TARBALL.tmp" "$TARBALL"
+  fi
 fi
 TARBALL_SHA=$(sha256sum "$TARBALL" | cut -d' ' -f1)
-TREE="CLIProxyAPI-$UPSTREAM_COMMIT"
 log "SOURCE_TARBALL_SHA=$TARBALL_SHA tree=$TREE"
 
 # The archive must be the upstream CLIProxyAPI v8 tree, not some other repo.
@@ -431,7 +480,10 @@ else
   }
 fi
 
-go_in_builder '
+if [ "$SKIP_OVERLAY_TESTS" = '1' ]; then
+  log 'OVERLAY_TESTS_SKIPPED verified_by_matching_port_generation=true'
+else
+  go_in_builder '
 set -Eeuo pipefail
 go version
 if [ "$ARTIFACT_MODE" = patch ]; then
@@ -443,7 +495,8 @@ else
   go test -count=1 ./internal/translator/gemini/openai/responses/
 fi
 ' 2>&1 | tail -20
-log 'OVERLAY_TESTS_OK'
+  log 'OVERLAY_TESTS_OK'
+fi
 
 go_in_builder '
 set -Eeuo pipefail
@@ -494,6 +547,8 @@ $command = $command.Replace('__GOVERSION__', $goVersion)
   $command = $command.Replace('__CACHEDIR__', $CacheDir)
   $command = $command.Replace('__OUTDIR__', $outDirWsl)
   $command = $command.Replace('__REPO_WSL__', $repoWsl)
+  $command = $command.Replace('__UPSTREAM_REPO__', $UpstreamRepo)
+  $command = $command.Replace('__SKIP_TESTS__', $(if ($SkipOverlayTests) { '1' } else { '0' }))
   $command = $command.Replace('__ARTIFACT_B64__', $artifactB64)
 if ($command -match '__[A-Z_]{3,}__') {
   throw 'Unfilled template placeholder.'
