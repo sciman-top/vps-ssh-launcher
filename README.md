@@ -431,6 +431,14 @@ $env:VPS_SSH_LAUNCHER_TEMP_CLEANUP_BUDGET_SECONDS = "0.5"
 
 `-FocusPath` 可以是 Python 文件或目录。修改源码时请把对应测试显式列入同一命令；单个 `test_*.py` 只运行显式文件。修改 `tests/conftest.py` 或其他测试支持模块时，Focused 会自动扩大为 `pytest tests`，以覆盖收集器和 fixture 影响。只传源码时，Focused 仍执行 Ruff、格式和 Mypy 静态检查。
 
+跑 Full 前可先做秒级预检，把格式漂移、lint 回归和受影响测试的低级失误挡在整条门禁链之前，而不是烧完一轮 4–6 分钟的 Full 才发现：
+
+```powershell
+.\scripts\precheck.ps1
+```
+
+它只对工作树实际改动的文件运行门禁的最便宜子集：静态腿（`ruff check` / `ruff format --check` / `mypy`）只查改动的 Python 文件；pytest 目标是改动的测试文件加上按文件名词干映射到的 `tests/test_*<stem>*.py`，改到 `tests/conftest.py` 等支持模块时自动扩大为整个 `tests` 树。词干映射刻意朴素，盲区用 `-Tests` 显式补充（例如 `cpa_*_guardrails.ps1` 的测试名是 `test_cpa_guardrails_script.py`，映射不到）。判定只认打印的 `PRECHECK_RESULT=` / `PRECHECK_EXIT=` 标记——输出过管道会丢退出码。预检是过滤器不是门禁，不替代 `run_gates.ps1` 的腿序与 receipt。
+
 ### 更快地跑同一条 Full
 
 Full 的墙钟几乎全在 pytest 上：静态腿合计约 4 秒，测试套件约 4–5 分钟，而套件里的 457 次子进程调用占掉约 226 秒。要压缩的是这一段，不是删掉门禁层。
