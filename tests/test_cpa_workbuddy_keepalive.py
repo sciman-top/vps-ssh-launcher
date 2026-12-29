@@ -842,7 +842,10 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn("WORKBUDDY_RELOGIN_REQUIRED count=", ps1)
         self.assertIn("==trae-session-health==", ps1)
         self.assertIn("trae_session_health=total:", ps1)
+        self.assertIn("probe_failed:{probe_failed}", ps1)
+        self.assertIn("TRAE_PROBE_FAILED count=", ps1)
         self.assertIn("TRAE_RELOGIN_REQUIRED count=", ps1)
+        self.assertIn("fix=verify_upstream_and_plugin_update", ps1)
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"', ps1)
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=DRIFT${WB_RELOGIN}"', ps1)
 
