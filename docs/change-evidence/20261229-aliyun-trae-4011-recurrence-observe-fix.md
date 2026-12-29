@@ -46,10 +46,18 @@ Aliyun CPA 管理面板显示 Trae 账号池：`全部 3`、`可用 0`、`测试
    - 启动后 `[traework] active ping` 计数 = `0`（静音开关生效）。
    - `scripts/cpa_aliyun_guardrails.ps1 -Observe`：`ALIYUN_CPA_OBSERVE=OK`、`models_count=9`、`admission_cn_integrity=OK`、`config_hardening=OK`、`trae_ratelimit_4011_lines_7d=0`、`fail2ban_cpa_cn=OK`；`trae_session_health` 正确报出 `probe_failed:2`。
 
+## 后续对照与社区结论（2026-12-29T14:15Z–14:32Z）
+
+1. **复核实时流量**：`22:13:49` 与 `22:14:50` 两次 `deepseek-v4.1-flash` 真实请求均仍返回 `HTTP 200 + 4011`；`19:40` 部署 `1.0.9-hardened.2` 以来 `[traework] active ping` 计数 = `0`，且无 `raw_chat fallback to llm_utils_chat` 日志。
+2. **官方客户端对照**：用户在本机官方 Trae CN（`appVersion = 3.4.42`、`date = 2026-12-21`）实测对话正常，排除账号/额度/token 失效。
+3. **版本头 A/B 证伪**：使用 `1.0.9-hardened.2` 热配 `raw_ide_version: "3.4.42"`、`raw_ide_version_code: "20261221"` 重启后单发 `deepseek-v4.1-flash-trae`，仍返回 `HTTP 200 + 4011`；两行临时配置已立即回滚，保持 `active_ping_enabled: false`。
+4. **社区结论**：GitHub 同类项目（`dsh-connect-trae`、`Trae2api-hub`、`Trae2api-cn` 等）反馈 `4011`（`ABNORMAL_ACCOUNT_LIMIT`）源于窄带通道（`llm_utils_chat` / `llm_raw_chat`）风控与设备绑定校验（`DeviceProof` / `device_id` / `machine_id`），官方桌面 IDE 主对话走 CN `agent-v5` 主通道。
+5. **上游协同**：`luode0320/cpa-workbuddy-plugin` 已关闭 Issues，已提交脱敏 PR [pull/7](https://github.com/luode0320/cpa-workbuddy-plugin/pull/7) 并补充上述对照与 `agent-v5` 线索评论。
+
 ## 后续彻底解决建议
 
-1. 业务关键流量不依赖 Trae 逆向 OAuth 池，保留官方 OpenAI 兼容 API 或 WorkBuddy/GLM 作为主力；Trae 维持 `retry_on_4xx: 0`，避免跨号重放放大风控。
-2. 等待或提交上游 `luode0320/cpa-workbuddy-plugin` 对新版 Trae IDE 协议/风控头的抓包修复；可同时将本次补丁提交为上游 PR。
+1. 业务关键流量不依赖 Trae 逆向 OAuth 池，保留官方 OpenAI 兼容 API 或 WorkBuddy/GLM 作为主力；Trae 维持 `retry_on_4xx: 0` 与 `active_ping_enabled: false`，避免放大风控。
+2. 等待上游 `luode0320/cpa-workbuddy-plugin` 跟进 `agent-v5` 主通道或 `DeviceProof` 设备绑定修复后升级。
 
 ## 回滚
 
