@@ -2,9 +2,39 @@
 
 ## CPA 当前补丁
 
+`cpa-v8.1.41-daily-cap-overload-retry.patch`（sha `d44ef426f24656ac5e5189ff3eb595c96de832821e4b4eb97c6b8812f1ca69f3`）
+基于上游 `v8.1.41` / `ca3da71e2d62c4a08c41539b24cbb854a0c85db5`，是这一代 fork
+二进制的**现役构建输入**（2026-12-30 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
+`scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：v8.1.38–41
+四个 tag（12-25/27/28/30）与 13 文件叠层交叠 3 个（`config_types.go`/
+`config_v8.go`/`antigravity_executor_stream.go`），全部 `Auto-merging` 零冲突
+（`MERGE_CLEAN`），resend 适配点上游零触碰原样平移。`REPRO_IDENTICAL`、
+`OVERLAY_VET_OK`（4 包）通过；合并树全量门 `MERGED_GATE_OK`，纯净 v8.1.41
+全量 **rc=0 fails=0**——上游已修 #9231 家族，连续三代的 `internal/util`
+`PRISTINE_CONTAINED` 判例本代不再需要。本地 WSL（`go1.26.10 linux/amd64`）
+编译二进制
+`111ac11822b9f67d93937df70cd19873664a3ed56b9646d8ecb6fdceef7ab72c`，派生镜像
+`cli-proxy-api-fork:v8.1.41-daily-cap-overload-retry-hold-bound`
+（`sha256:8386d1155ea0453e7ca6ff8514d54e30970716bbbd7c3bdbb5c0f60944be31cb`，
+base `eceasy/cli-proxy-api:v8.1.41@sha256:46474397…`）。台账见
+[2026-12-30 换芯回执](../../docs/change-evidence/20261230-bwg-aliyun-cpa-v8141-swap.md)。
+
+上游 v8.1.38–41 吸收面（交叠 3 文件：config 两文件为纯插入零语义交叠；
+`antigravity_executor_stream.go` 上游改动=emitChunk 的 `PairedTerminalError`
+机械改写+通道缓冲 1→2，与叠层 daily-cap 守卫不同区域）：**#9280 Antigravity
+Unified OAuth scoped refresh 对齐**、#9313 官方 CLI systemInstruction 会话 ID、
+account-track 集中化/proxy 放行、**#9130 插件会话绑定重启恢复**（插件侧 opt-in
+capability，现役 WB/Trae 插件未声明——host 升级零破坏，恢复收益待插件换代）+
+原生 ABI v2 host、#9322 主动刷新不能延长有效期时按剩余寿命比例退避、CF 1010→
+请求级故障上游官方修复、usage 暴露逐 attempt 上游目标（降智归因新变量）、Codex
+compaction 完成后停止账号回退；`internal/pluginabi`/`internal/pluginapi` 两包
+相对 v8.1.37 零变化（现役插件零重建）。
+
 `cpa-v8.1.37-daily-cap-overload-retry.patch`（sha `681dfe2cdc5702bc8767604b54a983847b90e273607f8f1b9c810f888a3c47ca`）
-基于上游 `v8.1.37` / `8dbe34fb595ef135f4b025807eb35d9c857e0dba`，是这一代 fork
-二进制的**现役构建输入**（2026-12-24 换芯；叠层身份不变：
+基于上游 `v8.1.37` / `8dbe34fb595ef135f4b025807eb35d9c857e0dba`（**已被 v8.1.41
+版取代，留作溯源对照**；2026-12-24 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
 移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：三路合并
