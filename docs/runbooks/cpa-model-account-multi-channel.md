@@ -28,6 +28,10 @@
   （fp `9173dca063`，对 aliyun 哈希离线校验 MISMATCH、零写入）；BWG 侧
   `/root/.cpa-management-key` 候选同败。HG03-work push 脚本的 ssh_tool 参数重复
   `run` 已修（首次端到端运行才暴露）。
+- 两机管理钥明文已持久保存至仓外用户配置根
+  `%APPDATA%\vps-ssh-launcher\cpa-management-keys.txt`（bwg fp `9173dca063` /
+  aliyun fp `bb3dfd9ce4`；与 `cpamc-basic-auth.txt` 同区域，**永不入仓**——本仓
+  只留本指针与指纹，值不可见）。
 
 ### 上游 v8.1.38–v8.1.41（12-25/27/28/30 四个 tag；refs 已刷新，main==v8.1.41，dev 仅 3 commits）
 
