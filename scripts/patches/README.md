@@ -1,5 +1,14 @@
 # scripts/patches — CPA 当前补丁与 WorkBuddy 历史归档
 
+## traework 插件补丁（当前代）
+
+现役 = `traework-provider 1.0.10-hardened.1`（2026-12-30 部署，binary
+`2615460bbc11382e1378159f32d2727f086a0aa4b60db5bd62aff9b9dab2ecc6`）：上游
+`traework-provider-v1.0.10`（`2bd36486` agent-v3 主通道修复 Trae 4011/U002）+
+**下方两枚 hardened 补丁原样套用、零移植**（`git apply --check` 对 v1.0.10 干净
+通过，gofmt 门=相对上游自带 8 个脏文件零新增，vet/test 全过）。台账见
+[2026-12-30 trae 修复回执](../../docs/change-evidence/20261230-aliyun-traework-v1010-agentv3-fix.md)。
+
 ## CPA 当前补丁
 
 `cpa-v8.1.41-daily-cap-overload-retry.patch`（sha `d44ef426f24656ac5e5189ff3eb595c96de832821e4b4eb97c6b8812f1ca69f3`）
