@@ -20,7 +20,14 @@
   40s 冷却已过，无半开循环复发。
 - BWG 更新器 12-30 04:01Z：`CANDIDATE current=v8.1.37 target=v8.1.38 soak=72h` →
   `PLUGIN_CANARY_REQUIRED enabled_native_plugins=true` exit 77——fork+原生插件不会自动换芯。
-- Aliyun channels 视图仍等管理密钥（`/root/.cpa-management-key` 0600，用户动作挂账自 12-17）。
+- **channels 视图已闭合（同日 22:30 +08）**：用户提供明钥经离线 bcrypt 校验 MATCH
+  （fp `bb3dfd9ce4`）写入 `/root/.cpa-management-key`（0600）；6 凭据（Trae×3+WB×3）
+  全 active 可见，keepalive 到期续期的钥源同步补齐。**下方 12-18 节"浏览器 →
+  `fq.sciman.top:28317`"配方对 aliyun 作废**：该面板前置 **BWG**（域名实测解析
+  `144.34.229.116` = sciman 主机），其 localStorage blob 只能还原 BWG 钥
+  （fp `9173dca063`，对 aliyun 哈希离线校验 MISMATCH、零写入）；BWG 侧
+  `/root/.cpa-management-key` 候选同败。HG03-work push 脚本的 ssh_tool 参数重复
+  `run` 已修（首次端到端运行才暴露）。
 
 ### 上游 v8.1.38–v8.1.41（12-25/27/28/30 四个 tag；refs 已刷新，main==v8.1.41，dev 仅 3 commits）
 
