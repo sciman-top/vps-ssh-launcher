@@ -101,6 +101,12 @@ rollout 的旧值（`OldImageRef/Id/BinarySha`）默认取自 `bwg_running` 快�
 **下一代的调用序**（rebuild 起值全部跟文件走，仅路径与开关上命令行）：
 
 ```
+# 步骤 -1（代际起点硬步骤，2026-12-30 起）：插件上游新鲜度核对。
+#   12-30 教训：v8.1.41 换芯复用 12-24"上游插件无新版"旧结论，漏掉 traework
+#   v1.0.10（12-29 15:50Z 发布，4011 修复），trae 车道多停半天。
+#   guardrails -Observe 的 ==plugin-freshness== 段（本地拉 luode0320
+#   registry.json 注入远端比对）输出 PLUGIN_UPSTREAM_NEWER 即有新版——
+#   有则插件升级与核心换芯同一事务串行做掉，不许引用历史"零重建"结论。
 # port 是代际起点，输入必须显式；成功后以 -Replace 开新清单
 pwsh scripts/cpa_fork_port.ps1 -FromTag … -FromCommit … -ToTag … -ToCommit … -PatchSha256 … -Overlays … -StageDir /var/tmp/… -Apply
 pwsh scripts/cpa_fork_rebuild.ps1 -BuildSite local -OutDir <HG03-work 目录> -Apply      # tag/commit/补丁哈希/叠层从清单读

@@ -849,6 +849,25 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"', ps1)
         self.assertIn('echo "ALIYUN_CPA_OBSERVE=DRIFT${WB_RELOGIN}"', ps1)
 
+        # 2026-12-30: the v8.1.41 swap reused an older generation's "upstream
+        # plugins unchanged" verdict and missed traework v1.0.10 (published
+        # 12-29 15:50Z, the 4011 fix). Every -Observe must compare the
+        # upstream registry versions (fetched on the operator machine) against
+        # the versions the running container registered.
+        self.assertIn("registry.json", ps1)
+        self.assertIn("$upstreamPluginVersions", ps1)
+        self.assertIn("UPSTREAM_WB=", ps1)
+        self.assertIn("UPSTREAM_TR=", ps1)
+        self.assertIn("==plugin-freshness==", ps1)
+        self.assertIn(
+            "plugin_freshness ${prov} installed=${INSTALLED} upstream=${UP:-unknown} state=${STATE}",
+            ps1,
+        )
+        self.assertIn(
+            "PLUGIN_UPSTREAM_NEWER action=rebuild_hardened_plugin_from_upstream_tag",
+            ps1,
+        )
+
         # -Apply -KeepaliveOnly is refused without -Apply and never restarts.
         self.assertIn("[switch]$KeepaliveOnly,", ps1)
         self.assertIn('throw "-KeepaliveOnly requires -Apply."', ps1)

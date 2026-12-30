@@ -116,6 +116,12 @@
 - 代际清单 `outputs/cpa-generation-v8.1.41.json`（本地产物，gitignored）。
 - Full gates（本批改动后）：`2246 passed, 32 skipped, 990 subtests passed`，
   进程退出 0（`outputs/full-gates-v8141-swap.log`）。
+- **[12-30 深夜补注] "插件零重建"当时的上游核对缺失**：本代换芯未重查
+  luode0320 registry，漏掉 `traework v1.0.10`（12-29 15:50Z 发布，4011 主通道
+  修复）——任务书原文含"插件"升级。同日深夜已补升 `1.0.10-hardened.1`
+  （见 [20261230-aliyun-traework-v1010-agentv3-fix.md](20261230-aliyun-traework-v1010-agentv3-fix.md)）。
+  防再发：`cpa_aliyun_guardrails.ps1 -Observe` 新增 `==plugin-freshness==`
+  段 + 换芯链 RFC 步骤 -1（插件上游新鲜度核对为代际起点硬步骤）。
 - 挂账：
   1. trae 上游 4011 限速（环境条件，见第五节；自然流量跟踪，无网关动作面）。
   2. #9130 会话绑定恢复待 WB/Trae 插件基底换代后评估（现 upstream WB 仍

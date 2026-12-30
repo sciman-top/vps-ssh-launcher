@@ -71,6 +71,27 @@ if (-not [string]::IsNullOrWhiteSpace($Config)) {
 }
 
 if ($Observe) {
+  # 2026-12-30 lesson: the v8.1.41 swap reused an earlier generation's
+  # "upstream plugins unchanged" verdict without re-checking releases and
+  # missed traework v1.0.10 (published 12-29 15:50Z, the fix for the 4011
+  # lane outage). Fetch the upstream plugin registry HERE, on the operator
+  # machine, and inject the versions into the observe payload so every
+  # -Observe surfaces plugin staleness. Raw GitHub is unreliable from the CN
+  # host, so the fetch never runs remotely.
+  $upstreamPluginVersions = @{}
+  try {
+    $pluginRegistry = Invoke-RestMethod `
+      -Uri 'https://raw.githubusercontent.com/luode0320/cpa-workbuddy-plugin/main/registry.json' `
+      -TimeoutSec 20
+    foreach ($pluginEntry in $pluginRegistry.plugins) {
+      if ($pluginEntry.id -in @('workbuddy-provider', 'traework-provider')) {
+        $upstreamPluginVersions[[string]$pluginEntry.id] = [string]$pluginEntry.version
+      }
+    }
+  } catch {
+    # Network-degraded: observe still runs; the freshness section reports
+    # UNAVAILABLE instead of guessing.
+  }
   $observeScript = @'
 set -Eeuo pipefail
 echo "==aliyun-cpa-observe=="
@@ -673,6 +694,49 @@ else
   echo "trae_ratelimit_4011_lines_7d=0"
 fi
 
+echo "==plugin-freshness=="
+# Upstream release freshness for the two providers the CN host carries. The
+# upstream versions are fetched on the operator machine (UPSTREAM_WB /
+# UPSTREAM_TR, injected above this payload) and compared against the versions
+# the running container actually registered at startup. A hardened plugin is
+# current when its version is the upstream release plus the -hardened suffix;
+# anything else means upstream published a newer release than the deployed
+# base. Observation-only (does not flip DRIFT): a pending release is normal
+# between generations — the line exists so a swap can never again cite
+# "plugins unchanged" without this receipt in front of it.
+PLUG_REG_LINES="$(docker logs cli-proxy-api-cn 2>&1 | grep 'plugin registered' | grep -E 'workbuddy-provider|traework-provider' | tail -4 || true)"
+fresh_state_for() {
+  installed="$1"; upstream="$2"
+  if [ -z "$upstream" ]; then
+    echo "UNAVAILABLE reason=registry_unavailable"
+    return
+  fi
+  case "$installed" in
+    "$upstream"|"$upstream"-hardened.*) echo "OK" ;;
+    *) echo "DRIFT" ;;
+  esac
+}
+FRESH_FAIL=0
+for prov in workbuddy-provider traework-provider; do
+  case "$prov" in
+    workbuddy-provider) UP="$UPSTREAM_WB" ;;
+    traework-provider) UP="$UPSTREAM_TR" ;;
+  esac
+  INSTALLED="$(printf '%s\n' "$PLUG_REG_LINES" | grep "plugin_id=${prov} " | sed -nE 's/.*version=([^ ]+).*$/\1/p' | tail -1)"
+  if [ -z "$INSTALLED" ]; then
+    echo "plugin_freshness ${prov} installed=UNKNOWN upstream=${UP:-unknown} state=UNAVAILABLE reason=no_registration_line"
+    continue
+  fi
+  STATE="$(fresh_state_for "$INSTALLED" "$UP")"
+  echo "plugin_freshness ${prov} installed=${INSTALLED} upstream=${UP:-unknown} state=${STATE}"
+  if [ "$STATE" = "DRIFT" ]; then
+    FRESH_FAIL=1
+  fi
+done
+if [ "$FRESH_FAIL" -ne 0 ]; then
+  echo "PLUGIN_UPSTREAM_NEWER action=rebuild_hardened_plugin_from_upstream_tag"
+fi
+
 echo "==fail2ban=="
 if fail2ban-client status cpa-cn-gateway >/dev/null 2>&1; then
   fail2ban-client status cpa-cn-gateway | tr '\n' ' '; echo ""
@@ -695,6 +759,11 @@ echo "ALIYUN_CPA_OBSERVE=OK${WB_RELOGIN}"
   ).Replace("__ROUTES_SHA__", $routesJson.Sha256).Replace(
     "__KEEPALIVE_SHA__", $keepalivePy.Sha256
   )
+  # Inject the upstream plugin versions as bash assignments ahead of the
+  # payload so the freshness section can compare them (empty value = registry
+  # fetch failed remotely-unavailable, never guessed).
+  $freshnessPrefix = "UPSTREAM_WB='$($upstreamPluginVersions['workbuddy-provider'])'`nUPSTREAM_TR='$($upstreamPluginVersions['traework-provider'])'`n"
+  $observeScript = $freshnessPrefix + $observeScript
   $transport.Command = $observeScript
   Invoke-LauncherRemoteCommand @transport
   exit 0
