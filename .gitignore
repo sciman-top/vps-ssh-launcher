@@ -50,6 +50,7 @@ maintenance-receipts/
 
 # Local audit/session scratch (never a product artifact)
 .workbuddy-ai/
+.workbuddy/
 .tmp_*
 .zcode/
 .venv-linux/

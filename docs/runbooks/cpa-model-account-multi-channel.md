@@ -1,5 +1,52 @@
 # 多 OAuth 账号 + 多 API key 渠道：封号 / 限流 / 降智 / 吐字 的判读与操作
 
+## 2026-12-30 复核：现网验收、上游 v8.1.38–v8.1.41 增量与换芯就绪度
+
+只读复核（本地 2026-12-30 20:53–20:58 +08；双机各 1–2 次合并只读探针，零生成探针、零部署、
+零配置改动）。当日 20:05–20:28 另有一个并行 WorkBuddy 会话做过同题只读复核（记录只在其
+`.workbuddy/memory/`，未入仓）：它曾把 Trae 4011 加进 admission 容量标记（commit `70007714`），
+核实生产 admission 已按响应文本 "rate limit" 判容量、改动冗余后 `git reset --hard HEAD~1`
+撤回；本轮独立复核结论一致，该事件已裁决闭环。
+
+### 现网验收（全部干净）
+
+- 双机现役 `cli-proxy-api-fork:v8.1.37-daily-cap-overload-retry-hold-bound`（BWG 12-24 换芯后
+  持续运行；Aliyun Up 23h，与 12-29 晚 Trae v1.0.9-hardened.2 硬化上线时间吻合）。
+- 凭据：BWG 7×WorkBuddy INTL 全 `disabled`，Codex/Antigravity/Gemini 0；Aliyun
+  WorkBuddy CN×3 + Trae CN×3 全 active（12-25 时为 WB×4/Trae×2，用户已调整组合）。
+  Antigravity 车道两侧 strict_backoff 持锁；全车道 `cooldown_active=false`。
+- wb 车道 1h 遥测（双机同数）：缓存命中 98.76%（n=181，cached 29.88M tok）。Trae 车道当日
+  20:05 单发 200+4011（上游文案 "exceeded the rate limit"），admission 按 capacity 处置、
+  40s 冷却已过，无半开循环复发。
+- BWG 更新器 12-30 04:01Z：`CANDIDATE current=v8.1.37 target=v8.1.38 soak=72h` →
+  `PLUGIN_CANARY_REQUIRED enabled_native_plugins=true` exit 77——fork+原生插件不会自动换芯。
+- Aliyun channels 视图仍等管理密钥（`/root/.cpa-management-key` 0600，用户动作挂账自 12-17）。
+
+### 上游 v8.1.38–v8.1.41（12-25/27/28/30 四个 tag；refs 已刷新，main==v8.1.41，dev 仅 3 commits）
+
+12-24 挂账的"下代候选"已全部入 tag，下次换芯自然吸收，不在裸 main 上加码；下文 12-18 节
+"上游在途"清单里的 `6cbfa06e`/`97b97f22`/`5032d8e7`/`4942b80d` 至此全部落地：
+
+- Antigravity/Gemini：#9280 Unified OAuth scoped refresh 对齐（`2ce2c934c`）、#9313 官方 CLI
+  systemInstruction 会话 ID（`a78e23ba2`）、account-track 集中化/proxy 放行/登录轨道修复
+  （`86f3327eb`/`e87fbc62e`/`76f546d37`）、systemInstruction HTML 字符保留（`4c87b054c`）。
+- 刷新与调度：#9322 主动刷新不能延长有效期时按剩余寿命比例退避（`91168178b`，v8.1.39，
+  多账号刷新风暴面收窄）、池冷却复位对齐最早恢复（`a0d7e29db`）、凭据 `last_refresh`
+  跨生命周期/重启保留（`9bde388a8`）。
+- 插件面：#9130 会话绑定重启后恢复（`97b97f22`）+ 原生 ABI v2（`5032d8e7`）——容器重建不再
+  必然让活跃 WB/Trae 会话换号冷一轮，对 WB×3/Trae×3 的缓存与可用性是直接增量；换芯前须核对
+  现役插件（WB 1.2.2-hardened.1 / Trae 1.0.9-hardened.2）与 ABI v2 的 schema 兼容。
+- 其他：CF 1010→请求级故障上游官方修复（`6cbfa06e`）、usage 暴露逐 attempt 上游目标
+  （`1f5fe7cce`，降智归因新变量）、Codex compaction 完成后停止账号回退（`ba140c4da`）。
+- 仍未合（open）：#9297 openai-compat opt-in gzip、#9132/#9133/#9137（单凭据错峰恢复/池最早
+  reset 上报/优先最早配额重置账号）、#9416/#9421（Codex 跨模型切换会话亲和丢失与继承——
+  ChatGPT 车道重开后影响缓存命中，保持关注）。
+
+### 结论
+
+无代码缺陷需修；增量集中在换芯时机（v8.1.41 已收齐候选且新增插件会话绑定恢复；换芯属高风险
+远端写入，等用户授权）与加号前清单（见下文 12-18 节）。
+
 ## 2026-12-18 授权执行：GLM Plan 与过载退避
 
 用户确认 GLM 为 Coding Plan，并授权按审查建议执行。本栈的 `zhipu-coding-plan`
