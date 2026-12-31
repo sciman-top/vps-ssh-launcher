@@ -2040,7 +2040,17 @@ for rule in legacy_patterns:
 legacy_patterns[1] = {
     "pattern": r"(?i)\bdeepseek harness\b", "replacement": "Assistant Framework"
 }
-if previous_patterns not in ([], managed_patterns, legacy_patterns):
+prev_workbuddy_patterns = [dict(rule) for rule in managed_patterns]
+prev_workbuddy_patterns[2] = {
+    "pattern": r"(?i)\Ayou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+    "replacement": "You are a coding assistant",
+}
+if previous_patterns not in (
+    [],
+    managed_patterns,
+    legacy_patterns,
+    prev_workbuddy_patterns,
+):
     raise SystemExit("REFUSE operator edits in managed sensitive-patterns-replace; preserve and review")
 antigravity_provider_after["sensitive-patterns-replace"] = managed_patterns
 oauth_exclusions = oauth_block_after.get("excluded-models")
