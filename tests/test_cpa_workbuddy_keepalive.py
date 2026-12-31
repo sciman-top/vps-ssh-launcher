@@ -1479,6 +1479,9 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn('issues.append("workbuddy-oauth.state_persisted")', source)
         self.assertIn("admission_cn_integrity=OK", source)
         self.assertIn("traework_keepalive_observe=", source)
+        self.assertIn(
+            '"active_ping_enabled": trae_cfg.get("active_ping_enabled")', source
+        )
         # Apply installs the startup integrity gate drop-in.
         self.assertIn("ADMISSION_CN_INTEGRITY_GATE_INSTALLED", source)
         self.assertIn(

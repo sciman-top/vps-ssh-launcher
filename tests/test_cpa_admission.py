@@ -12904,3 +12904,42 @@ def test_deep_audit_20261218_header_cache_and_lane_preservation() -> None:
         json.loads(trae_out)["messages"][0]["content"]
         == "You are a coding assistant, an AI coding assistant."
     )
+
+    # 6. Short Antigravity self-intro variants (without the Deepmind tail) are
+    # neutralized consistently with the independent payload leak auditor, while
+    # antigravity-oauth keeps its native self-intro verbatim.
+    ag_short_body = json.dumps(
+        {
+            "model": "deepseek-v4.1-flash-wb",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are Antigravity, a powerful agentic AI coding assistant.",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    for non_ag_lane in ("workbuddy-oauth", "traework-oauth", "zhipu-coding-plan"):
+        ag_cleaned, ag_stats = neutralize(
+            "/v1/chat/completions", ag_short_body, non_ag_lane
+        )
+        assert ag_stats == {"system_parts": 1}
+        assert (
+            json.loads(ag_cleaned)["messages"][0]["content"]
+            == "You are a coding assistant."
+        )
+    ag_native_out, ag_native_stats = neutralize(
+        "/v1/chat/completions", ag_short_body, "antigravity-oauth"
+    )
+    assert ag_native_stats == {}
+    assert ag_native_out == ag_short_body
+
+    # 7. Extended third-party agent UAs are stripped on blacklist-governed lanes.
+    for extra_ua in ("OpenClaw/2.4.0", "Cherry-Studio/1.5.0", "hermes-agent/0.9.1"):
+        assert "User-Agent" not in filter_headers(
+            {"User-Agent": extra_ua}, "workbuddy-oauth"
+        )
+        assert "User-Agent" not in filter_headers(
+            {"User-Agent": extra_ua}, "zhipu-coding-plan"
+        )

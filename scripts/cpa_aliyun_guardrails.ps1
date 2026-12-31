@@ -406,6 +406,7 @@ if isinstance(trae_cfg, dict) and trae_cfg.get("enabled") is True:
             {
                 "token_keepalive": trae_cfg.get("token_keepalive"),
                 "rotation_enabled": trae_cfg.get("rotation_enabled"),
+                "active_ping_enabled": trae_cfg.get("active_ping_enabled"),
             }
         )
     )

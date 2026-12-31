@@ -154,6 +154,9 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "roo-code",
     "kilo-code",
     "aider",
+    "openclaw",
+    "cherry-studio",
+    "hermes",
 )
 # Default User-Agent values of HTTP libraries and CLI tools, as distinct from
 # coding-agent products. Judged only on lane-less requests: there, no lane can
@@ -4023,8 +4026,7 @@ _NON_ANTIGRAVITY_CODING_PLAN_LANES = frozenset(
 _ANTIGRAVITY_SELF_INTRO_SENTENCES = (
     (
         re.compile(
-            r"(?m)^[ \t]*you are antigravity,\s*a powerful agentic ai (?:coding )?assistant"
-            r" designed by the google deepmind team\b[^.\r\n]*",
+            r"(?m)^[ \t]*you are antigravity,\s*a powerful agentic ai\b[^.\r\n]*",
             re.IGNORECASE,
         ),
         "You are a coding assistant",
