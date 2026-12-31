@@ -207,7 +207,10 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
             "replacement": "You are a coding assistant",
         },
         {
-            "pattern": r"(?i)\Ayou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+            "pattern": (
+                r"(?i)\Ayou are (?:an? )?(?:zcode|(?:codebuddy|workbuddy)"
+                r"(?:[ \t]+code)?)\b"
+            ),
             "replacement": "You are a coding assistant",
         },
         {
@@ -1747,6 +1750,21 @@ def _admission_config_issues(manifest: Any, admission: Any) -> list[str]:
         queue_timeout = lane.get("queue_timeout_seconds")
         if type(queue_timeout) is not int or queue_timeout != 120:
             issues.append(f"{label}.queue_timeout_seconds must be 120")
+        rpm = lane.get("requests_per_minute")
+        if rpm is not None and (type(rpm) is not int or rpm <= 0):
+            issues.append(f"{label}.requests_per_minute must be a positive integer")
+        min_interval = lane.get("min_interval_seconds")
+        if min_interval is not None and (
+            type(min_interval) not in (int, float) or min_interval <= 0
+        ):
+            issues.append(f"{label}.min_interval_seconds must be a positive number")
+        mirror_probe = lane.get("mirror_probe_interval_seconds")
+        if mirror_probe is not None and (
+            type(mirror_probe) not in (int, float) or mirror_probe <= 0
+        ):
+            issues.append(
+                f"{label}.mirror_probe_interval_seconds must be a positive number"
+            )
         schedule = lane.get("cooldown_schedule_seconds")
         if (
             not isinstance(schedule, list)
@@ -3178,7 +3196,7 @@ def lint_source(source: str, rules: list[str] | None = None) -> list[str]:
     except SyntaxError as exc:
         return [f"probe lint: syntax error at line {exc.lineno}"]
     issues = [
-        f"probe lint: {node.name}() is called but never defined"
+        f"probe lint: {node.func.id}() is called but never defined"
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)

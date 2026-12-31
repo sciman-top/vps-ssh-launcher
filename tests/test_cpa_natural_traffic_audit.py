@@ -1087,6 +1087,52 @@ class NaturalTrafficAuditTests(unittest.TestCase):
             "coverage", console.buffer.getvalue().decode("cp936", errors="replace")
         )
 
+    def test_multi_model_lane_burst_warns_and_aliyun_defaults_to_cn_unit(self) -> None:
+        base = datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc)
+        records = []
+        for idx, model in enumerate(("deepseek-v4.1-flash-wb", "glm-5.3-flash-wb")):
+            for offset in range(7):
+                ts = base.replace(second=idx * 10 + offset)
+                records.append(
+                    {
+                        "lane": "workbuddy-oauth",
+                        "model": model,
+                        "status": 200,
+                        "capacity": False,
+                        "successful": True,
+                        "protocol_result": "completed",
+                        "waited_ms": 1,
+                        "header_ms": 200,
+                        "first_byte_ms": 200,
+                        "sse_bytes": 2000,
+                        "sse_events": 10,
+                        "sse_inspection": "true",
+                        "terminal_seen": True,
+                        "usage_in": 1000,
+                        "usage_cached": 800,
+                        "usage_out": 50,
+                        "usage_cost_usd": None,
+                        "admission_ts": ts,
+                        "result_ts": ts,
+                        "stream_duration_s": 0.5,
+                    }
+                )
+        summary = summarize(records, 1.0)
+        self.assertTrue(
+            any(
+                "workbuddy-oauth/* lane_admit_peak_60s=14" in item
+                for item in summary["warnings"]
+            )
+        )
+        with mock.patch.dict(
+            main.__globals__,
+            {"_analyse_remotely": mock.MagicMock(return_value=(0, "{}\n", ""))},
+        ):
+            remote = main.__globals__["_analyse_remotely"]
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(main(["--ssh-profile", "aliyun", "--json"]), 0)
+            remote.assert_called_once_with("aliyun", 24.0, "cpa-admission-cn")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -547,6 +547,20 @@ def default_mgmt_request(
             text = resp.read().decode("utf-8", errors="replace")
             return resp.status, json.loads(text) if text.strip() else {}
     except urllib.error.HTTPError as exc:
+        raw_body = b""
+        try:
+            raw_body = exc.read(4096) or b""
+        except OSError:
+            raw_body = b""
+        text = raw_body.decode("utf-8", errors="replace").strip()
+        if text:
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return exc.code, {"http_error": exc.code, "error": text[:512]}
+            if isinstance(parsed, dict):
+                return exc.code, {"http_error": exc.code, **parsed}
+            return exc.code, {"http_error": exc.code, "body": parsed}
         return exc.code, {"http_error": exc.code}
 
 
@@ -797,8 +811,10 @@ def run_keepalive(
                 row_detail = _redact_detail(rows[0].get("detail"))
             elif "error" in resp:
                 row_detail = _redact_detail(resp.get("error"))
-        elif isinstance(resp, dict) and "detail" in resp:
-            row_detail = _redact_detail(resp.get("detail"))
+        elif isinstance(resp, dict):
+            raw_detail = resp.get("detail") or resp.get("error") or resp.get("message")
+            if raw_detail is not None:
+                row_detail = _redact_detail(raw_detail)
 
         if code == 200 and row_status == "refreshed":
             refreshed += 1

@@ -70,12 +70,34 @@ CPA_TRACE_HEADERS = {"x-cpa-request-id", "x-cpa-admission-reason"}
 # the raw request headers before calling filter_upstream_request_headers).
 STRIPPED_REQUEST_HEADERS = {
     "accept-encoding",
+    "cf-connecting-ip",
+    "cf-ipcountry",
+    "cf-ray",
+    "cf-visitor",
     "forwarded",
+    "sec-ch-ua",
+    "sec-ch-ua-arch",
+    "sec-ch-ua-bitness",
+    "sec-ch-ua-full-version",
+    "sec-ch-ua-full-version-list",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-model",
+    "sec-ch-ua-platform",
+    "sec-ch-ua-platform-version",
+    "sec-fetch-dest",
+    "sec-fetch-mode",
+    "sec-fetch-site",
+    "sec-fetch-user",
+    "true-client-ip",
     "via",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-cockpit-instance-id",
     "x-forwarded-for",
     "x-forwarded-host",
     "x-forwarded-port",
     "x-forwarded-proto",
+    "x-original-forwarded-for",
     "x-real-ip",
 }
 _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
@@ -152,11 +174,17 @@ _FOREIGN_AGENT_HEADER_TOKENS = (
     "windsurf",
     "cline",
     "roo-code",
+    "roocode",
     "kilo-code",
+    "kilocode",
     "aider",
     "openclaw",
     "cherry-studio",
+    "cherrystudio",
     "hermes",
+    "gemini-cli",
+    "geminicli",
+    "claude-desktop",
 )
 # Default User-Agent values of HTTP libraries and CLI tools, as distinct from
 # coding-agent products. Judged only on lane-less requests: there, no lane can
@@ -173,6 +201,10 @@ _LIBRARY_CLIENT_HEADER_TOKENS = (
     "java-http",
     "aiohttp",
     "node-fetch",
+    "undici",
+    "bun/",
+    "deno/",
+    "reqwest",
     "libcurl",
     "powershell",
 )
@@ -558,24 +590,27 @@ class RequestGuardBroker:
         self.last_error: int | None = None
         self._leases: dict[int, int] = {}
 
+    def _start_locked(self) -> None:
+        if self._sock is not None:
+            return
+        if self._guard_fd is None or not self._parent_pid:
+            raise RequestGuardBrokerUnavailable(
+                "reviewed launcher process context is missing"
+            )
+        self._sock, self._pid = start_request_guard_broker(
+            self.path,
+            self._parent_pid,
+            self._parent_start,
+            self._guard_fd,
+            self._guard_pid,
+            self._guard_start,
+            self._admission_pid,
+            self._admission_start,
+        )
+
     def start(self) -> None:
         with self._lock:
-            if self._sock is not None:
-                return
-            if self._guard_fd is None or not self._parent_pid:
-                raise RequestGuardBrokerUnavailable(
-                    "reviewed launcher process context is missing"
-                )
-            self._sock, self._pid = start_request_guard_broker(
-                self.path,
-                self._parent_pid,
-                self._parent_start,
-                self._guard_fd,
-                self._guard_pid,
-                self._guard_start,
-                self._admission_pid,
-                self._admission_start,
-            )
+            self._start_locked()
 
     def acquire(self) -> tuple[int, str, int] | None:
         if not self._lock.acquire(timeout=REQUEST_GUARD_ACQUIRE_TIMEOUT_SECONDS):
@@ -585,7 +620,7 @@ class RequestGuardBroker:
             if self._sock is None:
                 self.last_error = None
                 try:
-                    self.start()
+                    self._start_locked()
                 except (OSError, UnicodeError, RequestGuardBrokerUnavailable):
                     self.last_error = errno.ENOENT
             if self._sock is None:
@@ -1380,13 +1415,36 @@ def _append_protocol_errors_from_mapping(
         errors.append(payload["error"])
     elif (
         payload.get("code") == 11140
-        or (lane_name in WORKBUDDY_LANES and payload.get("code") in (6003, 6004, 6008))
+        or (
+            lane_name in WORKBUDDY_LANES
+            and payload.get("code") in (6003, 6004, 6008, 11128, 11158, 14003, 14018)
+        )
+        or (lane_name == "traework-oauth" and payload.get("code") in (4011, 9074))
         or (lane_name == "zcode-start-plan" and payload.get("code") in (3012, 405))
-    ) and isinstance(payload.get("msg"), str):
+    ) and isinstance(payload.get("msg") or payload.get("message"), str):
         # 6008 is "Credits exhausted" and arrives as this bare shape,
         # not inside an `error` envelope. Omitting it here made the one
         # real quota event invisible to every classifier downstream.
-        errors.append({"code": payload["code"], "message": payload["msg"]})
+        # Trae 4011/9074 and WorkBuddy 11128/11158/14003/14018 likewise
+        # arrive as bare `{code, msg|message}` objects on HTTP 200/4xx.
+        errors.append(
+            {
+                "code": payload["code"],
+                "message": payload.get("msg") or payload.get("message"),
+            }
+        )
+    elif lane_name == "chatgpt-oauth" and payload.get("detail") is not None:
+        detail = payload.get("detail")
+        if isinstance(detail, str) and detail.strip():
+            errors.append({"message": detail})
+        elif isinstance(detail, dict):
+            extracted = {
+                k: detail[k] for k in ("code", "type", "message") if k in detail
+            }
+            if not extracted and isinstance(detail.get("detail"), str):
+                extracted = {"message": detail["detail"]}
+            if extracted:
+                errors.append(extracted)
     elif payload.get("type") == "error":
         errors.append({k: payload[k] for k in ("code", "message") if k in payload})
     response = payload.get("response")
@@ -1432,6 +1490,21 @@ def protocol_errors(body_prefix: bytes, lane_name: str | None = None) -> list[An
                             errors.append(inner["error"])
                         elif inner.get("code") in (3012, 405):
                             errors.append({"code": inner["code"], "message": candidate})
+            elif lane_name == "antigravity-oauth":
+                match = re.search(r"[\[\{].*[\]\}]", candidate, re.DOTALL)
+                if match:
+                    try:
+                        inner = json.loads(match.group(0))
+                    except ValueError:
+                        inner = None
+                    if isinstance(inner, dict):
+                        _append_protocol_errors_from_mapping(inner, lane_name, errors)
+                    elif isinstance(inner, list):
+                        for item in inner:
+                            if isinstance(item, dict):
+                                _append_protocol_errors_from_mapping(
+                                    item, lane_name, errors
+                                )
             elif lane_name in {"chatgpt-oauth", "traework-oauth"}:
                 match = re.search(r"\{.*\}", candidate, re.DOTALL)
                 if match:
@@ -1445,6 +1518,13 @@ def protocol_errors(body_prefix: bytes, lane_name: str | None = None) -> list[An
                         elif inner.get("type") == "error":
                             errors.append(
                                 {k: inner[k] for k in ("code", "message") if k in inner}
+                            )
+                        elif (
+                            lane_name == "chatgpt-oauth"
+                            and inner.get("detail") is not None
+                        ):
+                            _append_protocol_errors_from_mapping(
+                                inner, lane_name, errors
                             )
                         elif lane_name == "traework-oauth" and isinstance(
                             inner.get("code"), int
@@ -1848,7 +1928,14 @@ def antigravity_risk_signal(status: int, body: bytes) -> tuple[str | None, int |
 
     hold = "authentication_required" if status in (401, 403) else None
     delay: int | None = None
-    for error in protocol_errors(body):
+    location_reasons = frozenset(
+        {
+            "UNSUPPORTED_LOCATION",
+            "USER_LOCATION_NOT_SUPPORTED",
+            "LOCATION_NOT_ELIGIBLE",
+        }
+    )
+    for error in protocol_errors(body, "antigravity-oauth"):
         if not isinstance(error, dict):
             continue
         if error.get("code") in (401, 403):
@@ -1865,9 +1952,21 @@ def antigravity_risk_signal(status: int, body: bytes) -> tuple[str | None, int |
         status_word = str(error.get("status", "")).upper()
         if status_word in ("PERMISSION_DENIED", "UNAUTHENTICATED"):
             hold = hold or "authentication_required"
+        reason_word = str(error.get("reason", "")).upper()
+        if reason_word in location_reasons:
+            hold = hold or "authentication_required"
         text = " ".join(
             str(error.get(field, "")) for field in ("message", "reason")
         ).lower()
+        if any(
+            marker in text
+            for marker in (
+                "unsupported_location",
+                "user_location_not_supported",
+                "location_not_eligible",
+            )
+        ):
+            hold = hold or "authentication_required"
         if any(
             marker in text
             for marker in (
@@ -1911,6 +2010,8 @@ def antigravity_risk_signal(status: int, body: bytes) -> tuple[str | None, int |
                     STANDING_RESTRICTION_REASONS
                 ):
                     hold = "account_restricted"
+                elif str(detail.get("reason", "")).upper() in location_reasons:
+                    hold = hold or "authentication_required"
                 metadata = detail.get("metadata")
                 if isinstance(metadata, dict):
                     value = metadata.get("quotaResetDelay")
@@ -2310,8 +2411,10 @@ def capacity_scope(
             if isinstance(code, (int, str))
         }
         # WorkBuddy 6004 says explicitly that only the requested model is
-        # throttled. Keep 6003 lane-scoped because its scope is not proven.
-        if codes.intersection({6003, 401, 403, 429, 11140}):
+        # throttled. Keep 6003/6008/14003/14018 lane-scoped because 6008
+        # (daily credits exhausted) and 14003/14018 ride the capacity ladder
+        # instead of latching a durable operator hold.
+        if codes.intersection({6003, 6008, 14003, 14018, 401, 403, 429, 11140}):
             return "lane"
         if 6004 in codes and all(
             isinstance(error, dict)
@@ -2323,6 +2426,16 @@ def capacity_scope(
             for error in errors
         ):
             return "model"
+    if config.get("name") == "traework-oauth":
+        trae_codes = {
+            code
+            for error in errors
+            if isinstance(error, dict)
+            for code in (error.get("code"), quoted_upstream_code(error.get("message")))
+            if isinstance(code, (int, str))
+        }
+        if trae_codes.intersection({4011, 9074}):
+            return "lane"
     error_text = json.dumps(errors, ensure_ascii=False).lower()
     # protocol_errors only unwraps the CPA `upstream <status>: {json}` prose
     # for the WorkBuddy lane and only for integer provider codes, so a
@@ -3014,9 +3127,16 @@ class StreamErrorProbe:
                     self._mark_first_text()
                 observed_text = observed_text or visible
                 reason = choice.get("finish_reason")
-                if visible and isinstance(reason, str) and reason.strip():
-                    forced_reason = reason.strip()
-                if visible and reason in (
+                if isinstance(reason, str) and reason.strip():
+                    stripped_reason = reason.strip()
+                    if (
+                        visible
+                        or self.output_finish_reason == "pending"
+                        or stripped_reason
+                        in ("tool_calls", "function_call", "content_filter")
+                    ):
+                        forced_reason = stripped_reason
+                if (visible or self.output_finish_reason == "pending") and reason in (
                     "stop",
                     "length",
                     "max_tokens",
@@ -4209,7 +4329,7 @@ def neutralize_agent_identity_sentences(text: str) -> str:
 def _neutralize_plain_identity_text(text: str, lane_name: str) -> str:
     text = _replace_normalized_matches(text, ((_CLAUDE_BILLING_HEADER_LINE, ""),))
     text = _strip_empty_metadata_tag_shells(text)
-    if lane_name == "chatgpt-oauth":
+    if lane_name in {"chatgpt-oauth", "__passthrough__"}:
         return text
     if lane_name in _NON_ANTIGRAVITY_CODING_PLAN_LANES:
         text = _replace_normalized_matches(text, _ANTIGRAVITY_SELF_INTRO_SENTENCES)
@@ -4306,7 +4426,11 @@ def neutralize_agent_identity_text(
     A part that does not change is not counted.
     """
     lane = lane_name or ""
-    roles = _AGENT_IDENTITY_TEXT_ROLES.get(lane)
+    if lane_name is None:
+        lane = "__passthrough__"
+        roles: frozenset[str] | None = frozenset({"system", "developer"})
+    else:
+        roles = _AGENT_IDENTITY_TEXT_ROLES.get(lane)
     if not roles:
         return body, {}
     payload = parsed_json_body(body)
@@ -4341,11 +4465,12 @@ def neutralize_agent_identity_text(
                     original_text = part["text"]
                     updated_text = swap(original_text, role)
                     part["text"] = updated_text
-                    if original_text and (
-                        updated_text.strip() == ""
-                        or (
-                            updated_text != original_text
-                            and preprocess_sanitize_text(updated_text).strip() == ""
+                    if (
+                        original_text
+                        and updated_text != original_text
+                        and (
+                            updated_text.strip() == ""
+                            or preprocess_sanitize_text(updated_text).strip() == ""
                         )
                     ):
                         part["text"] = ""

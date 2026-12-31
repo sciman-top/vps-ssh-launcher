@@ -408,3 +408,39 @@ def test_cli_reads_stdin_when_file_is_dash(
     assert probe.main(["--file", "-", "--json"]) == 0
     out = capsys.readouterr().out
     assert '"restarts": 1' in out
+
+
+def test_parse_journal_skips_lane_probe_and_aliyun_defaults_to_cn_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lines = [
+        "2026-12-31 09:00:00 lane_probe request_id=p1 lane=workbuddy-oauth model=glm-5.3-flash-wb",
+        "2026-12-31 09:00:01 upstream_result request_id=p1 lane=workbuddy-oauth model=glm-5.3-flash-wb "
+        "client_request_hash=c1 instance_hash=i1 status=200 successful=true usage_in=30000 usage_cached=0 sse_text_finish=stop",
+        _line(
+            stamp="2026-12-31 09:01:00",
+            lane="workbuddy-oauth",
+            model="glm-5.3-flash-wb",
+            usage_in=30_000,
+            usage_cached=29_000,
+        ),
+    ]
+    turns = probe.parse_journal(lines)
+    assert len(turns) == 1
+    assert turns[0].usage_cached == 29_000
+
+    seen_units: list[str] = []
+
+    def fake_remote(
+        profile: str,
+        hours: float,
+        min_prefix_tokens: int,
+        as_json: bool,
+        journal_unit: str,
+    ) -> tuple[int, str, str]:
+        seen_units.append(journal_unit)
+        return 0, '{"summary":{},"restarts":[]}\n', ""
+
+    monkeypatch.setattr(probe, "_run_remote_probe", fake_remote)
+    assert probe.main(["--ssh-profile", "aliyun", "--json"]) == 0
+    assert seen_units == ["cpa-admission-cn"]

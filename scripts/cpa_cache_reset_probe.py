@@ -185,20 +185,31 @@ def parse_journal(lines: Iterable[str]) -> list[Turn]:
     """Extract cache-relevant turns from admission journal text."""
 
     turns = []
+    probe_ids: set[str] = set()
     for line in lines:
+        if "lane_probe" in line:
+            fields = dict(_FIELD.findall(line))
+            request_id = fields.get("request_id")
+            if request_id:
+                probe_ids.add(request_id)
+            continue
         if _UPSTREAM_RESULT not in line:
             continue
         stamp = _TIMESTAMP.match(line)
         fields = dict(_FIELD.findall(line))
+        request_id = fields.get("request_id")
+        if request_id and request_id in probe_ids:
+            continue
         status = _int_or_none(fields.get("status"))
         if "lane" not in fields or status is None or not 200 <= status < 300:
             continue
         if fields.get("successful", "true") != "true":
             continue
+        lane = fields.get("lane", "")
         turns.append(
             Turn(
                 at=stamp.group(1).replace("T", " ") if stamp else "",
-                lane=fields.get("lane", ""),
+                lane=lane,
                 model=normalise_model(fields.get("model", "")),
                 conversation=_absent(fields.get("client_request_hash")),
                 instance=_absent(fields.get("instance_hash")),
@@ -468,8 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--journal-unit",
         type=_journal_unit,
-        default="cpa-admission",
-        help="remote service unit (use cpa-admission-cn for Aliyun)",
+        default=None,
+        help="remote service unit (defaults to cpa-admission-cn for aliyun, else cpa-admission)",
     )
     parser.add_argument(
         "--hours",
@@ -499,13 +510,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.ssh_profile:
         window_hours = args.hours if args.hours is not None else _DEFAULT_REMOTE_HOURS
+        journal_unit = args.journal_unit or (
+            "cpa-admission-cn" if args.ssh_profile == "aliyun" else "cpa-admission"
+        )
         try:
             returncode, stdout, stderr = _run_remote_probe(
                 args.ssh_profile,
                 window_hours,
                 args.min_prefix_tokens,
                 args.json,
-                args.journal_unit,
+                journal_unit,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print("input-error: {0}".format(error), file=sys.stderr)

@@ -74,7 +74,9 @@ class KernelUpdateCronTests(ScriptValidationMixin, unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn(
             '"youtube.com", "ytimg.com", "anthropic.com", "claude.ai",\n'
-            '    "claude.com", "platform.claude.com"',
+            '    "claude.com", "platform.claude.com", "antigravity.google", "openai.com",\n'
+            '    "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "opencode.ai",\n'
+            '    "challenges.cloudflare.com"',
             domains_text,
         )
         self.assertIn(

@@ -1487,6 +1487,40 @@ class WorkBuddyKeepaliveTests(unittest.TestCase):
         self.assertIn(
             "ExecStartPre=/usr/local/libexec/cpa-admission-cn-integrity-check", source
         )
+        self.assertIn(
+            r"TRAE_RATELIMIT_PATTERN='exceeded the rate limit|error code=4011|\bcode[=:]4011\b'",
+            source,
+        )
+
+    def test_http_error_body_is_preserved_for_rate_limit_detection(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        from unittest import mock
+
+        err = urllib.error.HTTPError(
+            "http://127.0.0.1:8317/v8/management/plugins",
+            500,
+            "Internal Server Error",
+            email.message.Message(),
+            io.BytesIO(b'{"error":"upstream 429 rate limit exceeded"}'),
+        )
+        fake_opener = mock.MagicMock()
+        fake_opener.open.side_effect = err
+        with mock.patch.object(self.mod, "_loopback_opener", return_value=fake_opener):
+            status, payload = self.mod.default_mgmt_request(
+                "http://127.0.0.1:8317",
+                "SECRET",
+                "POST",
+                "/v8/management/plugins",
+                {"auth_index": "idx-a"},
+                5.0,
+            )
+        self.assertEqual(status, 500)
+        self.assertIn("rate limit", str(payload.get("error", "")))
+        self.assertTrue(
+            self.mod._is_rate_limited(status, "unknown", str(payload.get("error", "")))
+        )
 
 
 if __name__ == "__main__":

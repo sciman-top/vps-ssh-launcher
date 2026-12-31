@@ -2652,6 +2652,29 @@ class CpaPolicyProbeTests(unittest.TestCase):
         self.assertTrue(issues)
         self.assertIn("probe_lint_rules", issues[0])
 
+    def test_probe_lint_reports_undefined_required_helper_call_without_crashing(
+        self,
+    ) -> None:
+        issues = self._policy()["lint_source"](
+            "def main():\n    return validate_config()\n", ["F"]
+        )
+        self.assertTrue(issues)
+        self.assertIn("validate_config() is called but never defined", issues[0])
+
+    def test_admission_config_rejects_non_positive_rate_guard_fields(self) -> None:
+        policy = self._policy()
+        admission = json.loads(
+            (Path(__file__).parents[1] / "scripts/remote/cpa-admission.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        bad = json.loads(json.dumps(admission))
+        bad["lanes"][0]["requests_per_minute"] = 0
+        bad["lanes"][4]["min_interval_seconds"] = -1
+        issues = policy["_admission_config_issues"](policy["ROUTE_MANIFEST"], bad)
+        self.assertTrue(any("requests_per_minute" in item for item in issues))
+        self.assertTrue(any("min_interval_seconds" in item for item in issues))
+
 
 if __name__ == "__main__":
     unittest.main()

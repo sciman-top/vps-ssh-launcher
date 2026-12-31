@@ -1552,6 +1552,22 @@ class RenderAndMainTests(unittest.TestCase):
         self.assertEqual(payload["hours"], 24.0)
         self.assertIsNone(payload["client_catalog"])
 
+    def test_catalog_routable_names_includes_codex_and_claude_api_key_routes(
+        self,
+    ) -> None:
+        from scripts.cpa_admission_risk_audit import catalog_routable_names
+
+        routes = routes_manifest()
+        routes["codex_api_key_routes"] = [
+            {"models": [{"name": "gpt-6.3-api", "alias": "gpt-6.3-api"}]}
+        ]
+        routes["claude_api_key_routes"] = [
+            {"models": [{"name": "claude-sonnet-api", "alias": "claude-sonnet-api"}]}
+        ]
+        routable = catalog_routable_names(routes)
+        self.assertIn("gpt-6.3-api", routable)
+        self.assertIn("claude-sonnet-api", routable)
+
 
 if __name__ == "__main__":
     unittest.main()

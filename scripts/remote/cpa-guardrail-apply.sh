@@ -2008,7 +2008,10 @@ managed_patterns = [
         "replacement": "You are a coding assistant",
     },
     {
-        "pattern": r"(?i)\Ayou are (?:an? )?(?:zcode|codebuddy|workbuddy)\b",
+        "pattern": (
+            r"(?i)\Ayou are (?:an? )?(?:zcode|(?:codebuddy|workbuddy)"
+            r"(?:[ \t]+code)?)\b"
+        ),
         "replacement": "You are a coding assistant",
     },
     {

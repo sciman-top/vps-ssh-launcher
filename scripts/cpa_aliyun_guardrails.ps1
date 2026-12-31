@@ -683,8 +683,8 @@ echo "workbuddy_failover_probe_401_auths_7d=${WB_PROBE_401_AUTHS}"
 # upstream rate-limit / protocol-enforcement rejection, NOT token expiry, so
 # repeated re-login does not clear it. Reported here as observe-only (same
 # posture as the ban-signal block above). Zero upstream requests.
-TRAwerke_RATELIMIT_PATTERN='exceeded the rate limit|error code=4011|4011'
-TRA_RATELIMIT_LINES="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -i 'traework' | grep -iE "$TRAwerke_RATELIMIT_PATTERN" || true)"
+TRAE_RATELIMIT_PATTERN='exceeded the rate limit|error code=4011|\bcode[=:]4011\b'
+TRA_RATELIMIT_LINES="$(cpa_ban_evidence_168h cli-proxy-api-cn | grep -i 'traework' | grep -iE "$TRAE_RATELIMIT_PATTERN" || true)"
 if [ -n "$TRA_RATELIMIT_LINES" ]; then
   TRAE_RATELIMIT_7D="$(printf '%s\n' "$TRA_RATELIMIT_LINES" | wc -l | tr -d '[:space:]')"
   TRAE_RATELIMIT_LAST="$(printf '%s\n' "$TRA_RATELIMIT_LINES" | grep -oE '^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|\[2026-[0-9-]+ [0-9:]+\]' | tail -1)"

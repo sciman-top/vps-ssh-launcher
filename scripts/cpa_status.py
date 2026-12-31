@@ -421,11 +421,12 @@ def _match_route_credentials(
     only the first strategy: the manifest's oauth_settings provides the real
     model->provider-family linkage and is used as the fallback.
     """
+    active_files = [entry for entry in files if entry.get("disabled") is not True]
     if kind == "oauth":
         target = route_name
         matched = [
             entry
-            for entry in files
+            for entry in active_files
             if _entry_stem(entry.get("name")) == target
             or target in str(entry.get("name", ""))
         ]
@@ -443,13 +444,13 @@ def _match_route_credentials(
         if family:
             return [
                 entry
-                for entry in files
+                for entry in active_files
                 if str(entry.get("provider", "")).lower() == family.lower()
             ]
         return []
     return [
         entry
-        for entry in files
+        for entry in active_files
         if str(entry.get("provider", "")).lower() == provider.lower()
     ]
 
@@ -499,67 +500,94 @@ def _core_verdict(
 ) -> tuple[str | None, str]:
     if not credentials:
         return None, ""
+    total = len(credentials)
+    target_models = {model, source_model}
+    model_views: list[dict[str, Any]] = []
+    quota_views: list[dict[str, Any]] = []
+    other_cred_views: list[dict[str, Any]] = []
+    blocked_indices: set[int] = set()
+    errored = 0
+    for idx, entry in enumerate(credentials):
+        entry_model_views = [
+            view
+            for view in _cooldown_views(entry)
+            if str(view.get("model_key", "")) in target_models
+            and isinstance(view.get("remaining_seconds"), int)
+            and int(view.get("remaining_seconds", 0)) > 0  # type: ignore[arg-type]
+        ]
+        if entry_model_views:
+            model_views.extend(entry_model_views)
+            blocked_indices.add(idx)
+        entry_cred_views = [
+            view
+            for view in _cooldown_views(entry)
+            if str(view.get("scope", "")) == "credential"
+            and isinstance(view.get("remaining_seconds"), int)
+            and int(view.get("remaining_seconds", 0)) > 0  # type: ignore[arg-type]
+        ]
+        if entry_cred_views:
+            blocked_indices.add(idx)
+            for view in entry_cred_views:
+                if str(view.get("reason", "")) in ("credential_quota", "quota"):
+                    quota_views.append(view)
+                else:
+                    other_cred_views.append(view)
+        status = str(entry.get("status", "")).lower()
+        if status == "error" or entry.get("unavailable") is True:
+            errored += 1
+            blocked_indices.add(idx)
+
+    # In a multi-credential pool, if at least one active credential remains
+    # unblocked for this model, report degraded capacity rather than an outage.
+    if total > 1 and blocked_indices and len(blocked_indices) < total:
+        return (
+            VERDICT_CRED_DEGRADED,
+            f"{len(blocked_indices)}/{total} credential(s) unavailable or cooling",
+        )
+
     # CooldownSnapshotForAuth emits only *unexpired* timers, so any view here
     # is an active block. Model-scoped views name the blocked model directly.
-    for view in _cooldown_views_for_model(credentials, {model, source_model}):
+    if model_views:
+        view = model_views[0]
         remaining = view.get("remaining_seconds")
         reason = mask_text(view.get("reason"), 60)
-        if isinstance(remaining, int) and remaining > 0:
-            retry_at = view.get("retry_at")
-            return VERDICT_COOLING_MODEL, (
-                f"credential cooldown remaining={remaining}s reason={reason} "
-                f"retry_at={retry_at}"
-            )
+        retry_at = view.get("retry_at")
+        return VERDICT_COOLING_MODEL, (
+            f"credential cooldown remaining={remaining}s reason={reason} "
+            f"retry_at={retry_at}"
+        )
     # Credential-wide views block every model the credential serves. Quota
     # reasons read as QUOTA; every other reason is a credential outage.
-    credential_views = [
-        view
-        for entry in credentials
-        for view in _cooldown_views(entry)
-        if str(view.get("scope", "")) == "credential"
-        and isinstance(view.get("remaining_seconds"), int)
-        and int(view.get("remaining_seconds", 0)) > 0  # type: ignore[arg-type]
-    ]
-    if credential_views:
-        quota_views = [
-            view
-            for view in credential_views
-            if str(view.get("reason", "")) in ("credential_quota", "quota")
-        ]
-        if quota_views:
-            longest = max(
-                quota_views, key=lambda view: int(view.get("remaining_seconds", 0))
-            )
-            return VERDICT_QUOTA, (
-                f"{len(quota_views)}/{len(credentials)} credential(s) exhausted, "
-                f"remaining={longest.get('remaining_seconds')}s "
-                f"retry_at={longest.get('retry_at')}"
-            )
+    if quota_views:
         longest = max(
-            credential_views, key=lambda view: int(view.get("remaining_seconds", 0))
+            quota_views, key=lambda view: int(view.get("remaining_seconds", 0))
+        )
+        return VERDICT_QUOTA, (
+            f"{len(quota_views)}/{total} credential(s) exhausted, "
+            f"remaining={longest.get('remaining_seconds')}s "
+            f"retry_at={longest.get('retry_at')}"
+        )
+    if other_cred_views:
+        longest = max(
+            other_cred_views, key=lambda view: int(view.get("remaining_seconds", 0))
         )
         return VERDICT_CRED_ERROR, (
             f"credential cooldown remaining={longest.get('remaining_seconds')}s "
             f"reason={mask_text(longest.get('reason'), 60)} "
             f"retry_at={longest.get('retry_at')}"
         )
-    errored = 0
-    for entry in credentials:
-        status = str(entry.get("status", "")).lower()
-        if status == "error" or entry.get("unavailable") is True:
-            errored += 1
-    if errored and errored == len(credentials):
+    if errored and errored == total:
         messages = [
             mask_text(entry.get("status_message"), 60) or "no message"
             for entry in credentials
         ]
-        return VERDICT_CRED_ERROR, f"{errored}/{len(credentials)} error: " + "; ".join(
+        return VERDICT_CRED_ERROR, f"{errored}/{total} error: " + "; ".join(
             sorted(set(messages))
         )
     if errored:
         return (
             VERDICT_CRED_DEGRADED,
-            f"{errored}/{len(credentials)} credential(s) error",
+            f"{errored}/{total} credential(s) error",
         )
     return None, ""
 
@@ -1269,9 +1297,9 @@ def _make_handler(cache: _SnapshotCache) -> type[BaseHTTPRequestHandler]:
     return StatusHandler
 
 
-def _host_document_loader() -> dict[str, Any]:
+def _host_document_loader(layout: str = DEFAULT_LAYOUT) -> dict[str, Any]:
     """On-host document source: in-process collection, no SSH involved."""
-    return synthesize(collect_surfaces())
+    return synthesize(collect_surfaces(layout))
 
 
 def serve(
@@ -1470,7 +1498,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # On-host daemon: no local adapter imports (they do not exist on the
         # host), loopback-only guard stays; nginx's basic-auth shell provides
         # the operator-facing gate.
-        return serve(None, args.port, loader=_host_document_loader)
+        return serve(
+            None,
+            args.port,
+            loader=lambda: _host_document_loader(layout),
+        )
 
     _make_streams_lossy_safe()
 

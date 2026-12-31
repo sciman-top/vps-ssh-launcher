@@ -671,7 +671,12 @@ def _retired_catalog_names(routes: dict[str, Any]) -> set[str]:
             alias = model.get("alias")
             if isinstance(alias, str) and alias and alias not in provider_retired:
                 retired.discard(alias)
-    for key in ("oauth_routes", "plugin_routes"):
+    for key in (
+        "oauth_routes",
+        "plugin_routes",
+        "codex_api_key_routes",
+        "claude_api_key_routes",
+    ):
         for route in routes.get(key) or []:
             if not isinstance(route, dict):
                 continue
@@ -717,7 +722,12 @@ def _catalog_set(
                 names.add(alias)
     if provider_only:
         return names
-    for key in ("oauth_routes", "plugin_routes"):
+    for key in (
+        "oauth_routes",
+        "plugin_routes",
+        "codex_api_key_routes",
+        "claude_api_key_routes",
+    ):
         for route in routes.get(key) or []:
             if not isinstance(route, dict):
                 continue

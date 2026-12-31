@@ -281,9 +281,20 @@ _SUPPORTED_LANES = frozenset((*_LEAK_CHECKS_BY_LANE, "chatgpt-oauth", "claude-oa
 _NON_CLAUDE_ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version"})
 
 _CLIENT_ATTRIBUTION_HEADERS = (
+    "cf-connecting-ip",
+    "cf-ipcountry",
+    "cf-ray",
+    "cf-visitor",
     "http-referer",
     "origin",
     "referer",
+    "sec-ch-ua",
+    "sec-fetch-",
+    "true-client-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-cockpit-instance-id",
+    "x-original-forwarded-for",
     "x-title",
 )
 

@@ -487,8 +487,25 @@ def summarize(
             )
 
     groups: dict[str, list[dict[str, Any]]] = {}
+    lane_admit_times: dict[str, list[datetime]] = {}
+    lane_models_seen: dict[str, set[str]] = {}
+    lane_has_consumer_signal: dict[str, bool] = {}
     for record in records:
         groups.setdefault(f"{record['lane']}/{record['model']}", []).append(record)
+        if not record.get("probe"):
+            lane_name = str(record["lane"])
+            lane_models_seen.setdefault(lane_name, set()).add(str(record["model"]))
+            if record.get("admission_ts") is not None:
+                lane_admit_times.setdefault(lane_name, []).append(
+                    record["admission_ts"]
+                )
+            if record.get("protocol_result") in (
+                "completed",
+                "capacity",
+                "client_disconnect",
+                "upstream_error",
+            ):
+                lane_has_consumer_signal[lane_name] = True
 
     lanes: list[dict[str, Any]] = []
     for name in sorted(groups):
@@ -984,6 +1001,33 @@ def summarize(
                     "prompt-prefix stability and session affinity before changing "
                     "cache keys"
                 )
+    # Multi-model lanes share one credential pool and RPM budget; check
+    # aggregated per-lane 60s admission burst so concurrent traffic spread
+    # across sibling models (e.g. 4x -wb or 4x -trae models) cannot hide
+    # under single-model peaks.
+    _lane_burst_thresholds = (
+        ("workbuddy-oauth", 13, "community 14003 range (13-19 rpm)"),
+        ("traework-oauth", 10, "lane 10 rpm budget (4011 risk)"),
+        ("antigravity-oauth", 12, "lane 12 rpm budget"),
+        ("zhipu-coding-plan", 30, "lane 30 rpm budget"),
+    )
+    for lane_name, threshold, label in _lane_burst_thresholds:
+        admit_times = lane_admit_times.get(lane_name)
+        if not admit_times:
+            continue
+        lane_peak = _peak_in_window(admit_times, 60)
+        if lane_peak < threshold:
+            continue
+        if lane_name == "workbuddy-oauth" and (
+            not lane_has_consumer_signal.get(lane_name)
+            or len(lane_models_seen.get(lane_name, ())) < 2
+        ):
+            continue
+        warnings.append(
+            f"{lane_name}/* lane_admit_peak_60s={lane_peak} across "
+            f"{len(lane_models_seen.get(lane_name, ()))} model(s) reached "
+            f"{label}; reduce concurrent multi-model bursts"
+        )
     return {
         "window_hours": window_hours,
         "records": len(records),
@@ -1388,8 +1432,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--journal-unit",
         type=_journal_unit,
-        default="cpa-admission",
-        help="remote service unit (use cpa-admission-cn for Aliyun)",
+        default=None,
+        help="remote service unit (defaults to cpa-admission-cn for aliyun, else cpa-admission)",
     )
     parser.add_argument("--hours", type=float, default=24.0)
     parser.add_argument("--json", action="store_true")
@@ -1432,9 +1476,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
 
     if args.ssh_profile and not args.remote:
+        journal_unit = args.journal_unit or (
+            "cpa-admission-cn" if args.ssh_profile == "aliyun" else "cpa-admission"
+        )
         try:
             returncode, output, remote_stderr = _analyse_remotely(
-                args.ssh_profile, args.hours, args.journal_unit
+                args.ssh_profile, args.hours, journal_unit
             )
         except ValueError as exc:
             # The staged payload can exceed the one-argv transport budget. That

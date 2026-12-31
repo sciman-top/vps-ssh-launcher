@@ -12943,3 +12943,158 @@ def test_deep_audit_20261218_header_cache_and_lane_preservation() -> None:
         assert "User-Agent" not in filter_headers(
             {"User-Agent": extra_ua}, "zhipu-coding-plan"
         )
+
+
+def test_request_guard_broker_acquire_does_not_self_deadlock_when_socket_is_none(
+    tmp_path: Path,
+) -> None:
+    broker_cls = MODULE["RequestGuardBroker"]
+    broker = broker_cls(tmp_path / "requests.lock")
+    # Without reviewed launcher context, acquire() must return None cleanly
+    # (setting ENOENT) rather than deadlocking by re-acquiring its own Lock.
+    result: list[Any] = []
+    done = threading.Event()
+
+    def run_acquire() -> None:
+        result.append(broker.acquire())
+        done.set()
+
+    worker = threading.Thread(target=run_acquire, daemon=True)
+    worker.start()
+    assert done.wait(timeout=3.0), "RequestGuardBroker.acquire() deadlocked"
+    assert result == [None]
+    assert broker.last_error == errno.ENOENT
+
+
+def test_chat_completions_sse_captures_final_empty_delta_finish_reason() -> None:
+    probe_cls = MODULE["StreamErrorProbe"]
+    cfg = config()
+    # Real OpenAI/GLM/WorkBuddy/Trae SSE streams deliver text chunks first and
+    # emit finish_reason on a trailing empty-delta chunk.
+    for finish_reason in ("stop", "length", "content_filter"):
+        probe = probe_cls(
+            4096, lane(cfg, "zhipu-coding-plan"), path="/v1/chat/completions"
+        )
+        probe.feed(
+            b'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}\n\n'
+        )
+        probe.feed(
+            f'data: {{"choices":[{{"delta":{{}},"finish_reason":"{finish_reason}"}}]}}\n\n'.encode()
+        )
+        probe.feed(b"data: [DONE]\n\n")
+        probe.finish()
+        assert probe.output_finish_reason == finish_reason
+
+    # Pure tool-call stream emits finish_reason=tool_calls without visible text.
+    tool_probe = probe_cls(
+        4096, lane(cfg, "zhipu-coding-plan"), path="/v1/chat/completions"
+    )
+    tool_probe.feed(
+        b'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1"}]},"finish_reason":null}]}\n\n'
+    )
+    tool_probe.feed(
+        b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+    )
+    tool_probe.feed(b"data: [DONE]\n\n")
+    tool_probe.finish()
+    assert tool_probe.output_finish_reason == "tool_calls"
+
+
+def test_deep_audit_protocol_envelopes_headers_and_passthrough_billing_strip() -> None:
+    capacity_scope = MODULE["capacity_scope"]
+    oauth_risk_signal = MODULE["oauth_risk_signal"]
+    antigravity_risk_signal = MODULE["antigravity_risk_signal"]
+    filter_headers = MODULE["filter_upstream_request_headers"]
+    neutralize = MODULE["neutralize_agent_identity_text"]
+    cfg = config()
+
+    # 1. Bare Trae JSON 4011/9074 and WorkBuddy 6008/14003 route to lane capacity.
+    trae_lane = lane(cfg, "traework-oauth")
+    wb_lane = lane(cfg, "workbuddy-oauth")
+    assert capacity_scope(200, b'{"code":4011,"msg":"busy"}', None, trae_lane) == "lane"
+    assert (
+        capacity_scope(200, b'{"code":9074,"message":"overloaded"}', None, trae_lane)
+        == "lane"
+    )
+    assert (
+        capacity_scope(200, b'{"code":6008,"msg":"Credits exhausted."}', None, wb_lane)
+        == "lane"
+    )
+    assert (
+        capacity_scope(200, b'{"code":14003,"msg":"too fast"}', None, wb_lane) == "lane"
+    )
+
+    # 2. ChatGPT top-level {"detail": ...} restriction is detected.
+    assert oauth_risk_signal(
+        "chatgpt-oauth",
+        403,
+        b'{"detail":{"code":"account_deactivated","message":"Account deactivated"}}',
+    ) == ("account_restricted", None)
+
+    # 3. Antigravity prose-wrapped upstream 403 and location refusals are caught.
+    wrapped_tos = (
+        b'upstream 403: {"error":{"code":403,"status":"PERMISSION_DENIED",'
+        b'"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+        b'"reason":"TOS_VIOLATION"}]}}'
+    )
+    assert antigravity_risk_signal(502, wrapped_tos) == ("account_restricted", None)
+    location_body = (
+        b'{"error":{"code":400,"status":"FAILED_PRECONDITION",'
+        b'"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+        b'"reason":"UNSUPPORTED_LOCATION"}]}}'
+    )
+    assert antigravity_risk_signal(400, location_body) == (
+        "authentication_required",
+        None,
+    )
+
+    # 4. CDN/proxy, Client Hint/Fetch Metadata, cockpit instance headers and
+    # lane-less undici UA are stripped.
+    cleaned_headers = filter_headers(
+        {
+            "CF-Connecting-IP": "1.2.3.4",
+            "Sec-CH-UA": '"Chromium";v="130"',
+            "Sec-Fetch-Site": "same-origin",
+            "X-Cockpit-Instance-Id": "inst-123",
+            "User-Agent": "undici",
+            "Authorization": "Bearer ok",
+        },
+        None,
+    )
+    assert set(cleaned_headers) == {"Authorization"}
+
+    # 5. Lane-less passthrough strips per-turn dynamic billing header in
+    # system/developer roles for prompt-cache stability while keeping identity
+    # prose and untouched whitespace parts intact.
+    passthrough_body = json.dumps(
+        {
+            "model": "gpt-6.2-astra",
+            "input": [
+                {
+                    "role": "developer",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "x-anthropic-billing-header: cc_version=2.1.354; cch=abc;\n"
+                                "<billing-header> </billing-header>\n"
+                                "You are Claude Code, Anthropic's official CLI for Claude."
+                            ),
+                        },
+                        {"type": "input_text", "text": "   "},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": "x-anthropic-billing-header: keep-in-user",
+                },
+            ],
+        }
+    ).encode("utf-8")
+    out_bytes, stats = neutralize("/v1/responses", passthrough_body, None)
+    parsed = json.loads(out_bytes)
+    assert stats == {"developer_parts": 1}
+    assert "x-anthropic-billing-header" not in parsed["input"][0]["content"][0]["text"]
+    assert "You are Claude Code" in parsed["input"][0]["content"][0]["text"]
+    assert parsed["input"][0]["content"][1]["text"] == "   "
+    assert parsed["input"][1]["content"] == "x-anthropic-billing-header: keep-in-user"

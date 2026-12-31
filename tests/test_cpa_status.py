@@ -1130,6 +1130,62 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cpa_status._parse_document("")
 
+    def test_multi_credential_partial_cooldown_degrades_and_ignores_disabled(
+        self,
+    ) -> None:
+        doc = surfaces(
+            auth_files={
+                "files": [
+                    oauth_entry(name="chatgpt-plus-oauth-1.json"),
+                    oauth_entry(
+                        name="chatgpt-plus-oauth-2.json",
+                        cooldowns=[
+                            {
+                                "scope": "credential",
+                                "reason": "credential_quota",
+                                "remaining_seconds": 1800,
+                                "retry_at": "2026-11-14T00:30:00Z",
+                            }
+                        ],
+                    ),
+                    oauth_entry(
+                        name="chatgpt-plus-oauth-disabled.json",
+                        disabled=True,
+                        status="error",
+                        unavailable=True,
+                    ),
+                ]
+            },
+        )
+        row = model_row(cpa_status.synthesize(doc, now=1000.0), "gpt-6-astra")
+        self.assertEqual(row["verdict"], "CRED_DEGRADED")
+        self.assertIn("1/2 credential(s)", row["detail"])
+
+    def test_remote_serve_passes_selected_layout_to_loader(self) -> None:
+        captured: list[str] = []
+
+        def fake_collect(layout: str = cpa_status.DEFAULT_LAYOUT) -> dict[str, Any]:
+            captured.append(layout)
+            return surfaces(layout=layout)
+
+        def fake_serve(
+            profile: str | None,
+            port: int,
+            host: str = "127.0.0.1",
+            loader: Any = None,
+        ) -> int:
+            assert loader is not None
+            loader()
+            return 0
+
+        with (
+            mock.patch.object(cpa_status, "collect_surfaces", side_effect=fake_collect),
+            mock.patch.object(cpa_status, "serve", side_effect=fake_serve),
+        ):
+            rc = cpa_status.main(["--remote-serve", "--layout", "aliyun"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(captured, ["aliyun"])
+
 
 if __name__ == "__main__":
     unittest.main()
