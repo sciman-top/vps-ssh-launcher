@@ -2,7 +2,17 @@
 
 ## traework 插件补丁（当前代）
 
-现役 = `traework-provider 1.0.10-hardened.1`（2026-12-30 部署，binary
+现役 = `traework-provider 1.0.11-hardened.1`（2026-12-31 部署，binary
+`03c38c47c31f64ea06c46a5189776f8ee04f8e4490b434af9aaa0d1f5c94c4e2`）：上游
+`traework-provider-v1.0.11`（`bcaf7a20`，460 KiB 请求体预算 + U002 请求级 400
+封装）+ 两枚既有 hardened 补丁（`v1.0.6` session-affinity、`v1.0.9` ping/raw
+headers，干净套用）+ 新增
+`traework-v1.0.11-hardened-no-pseudo-gate-without-retry.patch`（零重试预算
+`ctx.Budget <= 0` 时禁用缓冲伪完成闸门与丢弃，防止长输入短答被误判为
+`pool exhausted` 并误记账号失败）。台账见
+[2026-12-31 trae 修复回执](../../docs/change-evidence/20261231-aliyun-traework-v1011-pseudo-gate-fix.md)。
+
+历史上一代 = `traework-provider 1.0.10-hardened.1`（2026-12-30 部署，binary
 `2615460bbc11382e1378159f32d2727f086a0aa4b60db5bd62aff9b9dab2ecc6`）：上游
 `traework-provider-v1.0.10`（`2bd36486` agent-v3 主通道修复 Trae 4011/U002）+
 **下方两枚 hardened 补丁原样套用、零移植**（`git apply --check` 对 v1.0.10 干净
