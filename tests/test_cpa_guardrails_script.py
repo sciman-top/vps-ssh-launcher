@@ -1842,6 +1842,16 @@ docker() {{
                 ]
                 expected.setdefault("oauth", {}).setdefault("providers", {}).setdefault(
                     "antigravity", {}
+                )["refresh-mode"] = policy["EXPECTED_CONFIG_PATHS"][
+                    ("oauth", "providers", "antigravity", "refresh-mode")
+                ]
+                expected.setdefault("oauth", {}).setdefault("providers", {}).setdefault(
+                    "antigravity", {}
+                )["gzip-request-min-bytes"] = policy["EXPECTED_CONFIG_PATHS"][
+                    ("oauth", "providers", "antigravity", "gzip-request-min-bytes")
+                ]
+                expected.setdefault("oauth", {}).setdefault("providers", {}).setdefault(
+                    "antigravity", {}
                 )["connection-pool"] = {
                     "enabled": policy["EXPECTED_CONFIG_PATHS"][
                         (

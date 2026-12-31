@@ -351,3 +351,32 @@ def test_auditor_covers_traework_zhipu_and_workbuddy_code_rebrand() -> None:
     )
     assert wb_report["leak_count"] == 0
     assert "User-Agent" in wb_report["filtered_header_names"]
+
+    # Native Gemini endpoints strip foreign OpenAI headers and clean systemInstruction.
+    gemini_report = simulate_and_audit_request(
+        "/v1beta/models/gemini-4-neon:streamGenerateContent",
+        {
+            "User-Agent": "Antigravity/1.0",
+            "openai-organization": "org-leak",
+            "openai-beta": "assistants=v2",
+        },
+        {
+            "systemInstruction": {
+                "parts": [
+                    {
+                        "text": "You are Claude Code, Anthropic's official CLI for Claude.\nAssist carefully."
+                    }
+                ]
+            },
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+        },
+        "antigravity-oauth",
+    )
+    assert gemini_report["idempotent"] is True
+    assert gemini_report["leak_count"] == 0
+    assert (
+        "Claude Code"
+        not in gemini_report["output_payload"]["systemInstruction"]["parts"][0]["text"]
+    )
+    assert "openai-organization" not in gemini_report["filtered_header_names"]
+    assert "openai-beta" not in gemini_report["filtered_header_names"]

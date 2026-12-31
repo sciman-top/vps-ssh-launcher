@@ -305,6 +305,8 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
         "x-anthropic-",
         "x-claude-",
         "x-codebuddy-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-trae-",
@@ -314,6 +316,9 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "antigravity-oauth": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
@@ -328,9 +333,14 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "workbuddy-oauth": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-trae-",
@@ -340,9 +350,14 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "workbuddy-intl-oauth": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-trae-",
@@ -352,10 +367,15 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "traework-oauth": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-codebuddy-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-workbuddy-",
@@ -365,10 +385,15 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "zcode-start-plan": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-codebuddy-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-trae-",
@@ -378,10 +403,15 @@ _FORBIDDEN_HEADERS_BY_LANE: dict[str, tuple[str, ...]] = {
     ),
     "zhipu-coding-plan": (
         *_CLIENT_ATTRIBUTION_HEADERS,
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
         "x-anthropic-",
         "x-app",
         "x-claude-",
         "x-codebuddy-",
+        "x-gemini-",
+        "x-goog-",
         "x-opencode-",
         "x-stainless-",
         "x-trae-",
@@ -857,6 +887,50 @@ def _extract_auditable_text_blocks(payload: dict[str, Any]) -> list[tuple[str, s
                         blocks.append(
                             (f"{list_key}[{m_idx}]({role})[{p_idx}]", part["text"])
                         )
+    gemini_containers: list[tuple[str, dict[str, Any]]] = [("", payload)]
+    if isinstance(payload.get("request"), dict):
+        gemini_containers.append(("request.", payload["request"]))
+    for prefix, container in gemini_containers:
+        for sys_key in ("systemInstruction", "system_instruction"):
+            sys_val = container.get(sys_key)
+            if isinstance(sys_val, str):
+                blocks.append((f"{prefix}{sys_key}", sys_val))
+            elif isinstance(sys_val, dict) and isinstance(sys_val.get("parts"), list):
+                for p_idx, part in enumerate(sys_val["parts"]):
+                    if (
+                        isinstance(part, dict)
+                        and isinstance(part.get("text"), str)
+                        and not part.get("thought")
+                        and "thoughtSignature" not in part
+                        and "thought_signature" not in part
+                    ):
+                        blocks.append(
+                            (f"{prefix}{sys_key}.parts[{p_idx}]", part["text"])
+                        )
+        contents = container.get("contents")
+        if isinstance(contents, list):
+            for c_idx, item in enumerate(contents):
+                if not isinstance(item, dict):
+                    continue
+                role = item.get("role")
+                if role not in (None, "user"):
+                    continue
+                parts = item.get("parts")
+                if isinstance(parts, list):
+                    for p_idx, part in enumerate(parts):
+                        if (
+                            isinstance(part, dict)
+                            and isinstance(part.get("text"), str)
+                            and not part.get("thought")
+                            and "thoughtSignature" not in part
+                            and "thought_signature" not in part
+                        ):
+                            blocks.append(
+                                (
+                                    f"{prefix}contents[{c_idx}](user).parts[{p_idx}]",
+                                    part["text"],
+                                )
+                            )
     return blocks
 
 
@@ -988,6 +1062,24 @@ def compare_management_memory_policy(
             (
                 ("oauth", "providers", "antigravity", "per-credential-daily-cap"),
                 ("antigravity", "per-credential-daily-cap"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.refresh-mode",
+            expected_paths[("oauth", "providers", "antigravity", "refresh-mode")],
+            (
+                ("oauth", "providers", "antigravity", "refresh-mode"),
+                ("antigravity", "refresh-mode"),
+            ),
+        ),
+        (
+            "oauth.providers.antigravity.gzip-request-min-bytes",
+            expected_paths[
+                ("oauth", "providers", "antigravity", "gzip-request-min-bytes")
+            ],
+            (
+                ("oauth", "providers", "antigravity", "gzip-request-min-bytes"),
+                ("antigravity", "gzip-request-min-bytes"),
             ),
         ),
         (

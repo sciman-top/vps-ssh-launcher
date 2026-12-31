@@ -1602,6 +1602,10 @@ if aliyun_cn_env_path.is_file():
             "disable-cooling": False,
             "support-prompt-cache-key": False,
             "connection-pool": {},
+            "headers": {
+                "x-session-id": "$CPA-SESSION-ID",
+                "x-client-request-id": "$X-Client-Request-Id",
+            },
             "models": [
                 {
                     "name": "glm-5.3-flash",
@@ -1973,6 +1977,10 @@ antigravity_provider_after["skip-refresh-on-tos-violation"] = True
 # attempts so heavy days spread across the pool instead of concentrating on one
 # account. Pinned in cpa_policy.py so -Apply preserves it and doctor catches drift.
 antigravity_provider_after["per-credential-daily-cap"] = 150
+# v8.1.43 lazy refresh eliminates idle background /token polls from the VPS IP;
+# gzip-request-min-bytes=1024 compresses large context uploads with 415 fallback.
+antigravity_provider_after["refresh-mode"] = "lazy"
+antigravity_provider_after["gzip-request-min-bytes"] = 1024
 # Per-credential isolated HTTP/1.1 connection pool for Antigravity
 # (v8.0.79 antigravity_executor.go scopes transports by auth.ID). Enabling
 # avoids paying a fresh cross-ocean TCP+TLS handshake on every turn without

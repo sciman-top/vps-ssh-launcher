@@ -13098,3 +13098,174 @@ def test_deep_audit_protocol_envelopes_headers_and_passthrough_billing_strip() -
     assert "You are Claude Code" in parsed["input"][0]["content"][0]["text"]
     assert parsed["input"][0]["content"][1]["text"] == "   "
     assert parsed["input"][1]["content"] == "x-anthropic-billing-header: keep-in-user"
+
+
+def test_deep_audit_r3_workbuddy_11140_antigravity_prose_and_native_gemini() -> None:
+    oauth_risk_signal = MODULE["oauth_risk_signal"]
+    antigravity_risk_signal = MODULE["antigravity_risk_signal"]
+    antigravity_envelope = MODULE["antigravity_envelope"]
+    antigravity_envelope_scope = MODULE["antigravity_envelope_scope"]
+    capacity_scope = MODULE["capacity_scope"]
+    filter_headers = MODULE["filter_upstream_request_headers"]
+    neutralize = MODULE["neutralize_agent_identity_text"]
+    ag_config = lane(config(), "antigravity-oauth")
+
+    # 1. Wrapped WorkBuddy 11140 must latch durable account_restricted.
+    wb_wrapped_11140 = json.dumps(
+        {
+            "error": {
+                "type": "server_error",
+                "code": "internal_server_error",
+                "message": 'upstream 403: {"code":11140,"msg":"request illegal"}',
+            }
+        }
+    ).encode("utf-8")
+    assert oauth_risk_signal("workbuddy-oauth", 403, wb_wrapped_11140) == (
+        "account_restricted",
+        None,
+    )
+
+    # 2. Non-streaming HTTP 200 answer merely mentioning RESOURCE_EXHAUSTED
+    # must NOT trip the Antigravity capacity breaker, whereas HTTP 200 error
+    # envelopes and non-2xx wrappers still must.
+    normal_200 = json.dumps(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "gRPC returns RESOURCE_EXHAUSTED when rate-limited.",
+                    }
+                }
+            ]
+        }
+    ).encode("utf-8")
+    assert capacity_scope(200, normal_200, None, ag_config) is None
+    error_200 = json.dumps(
+        {
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "message": "quota hit",
+            }
+        }
+    ).encode("utf-8")
+    assert capacity_scope(200, error_200, None, ag_config) == "lane"
+    assert (
+        capacity_scope(429, b"upstream 429: RESOURCE_EXHAUSTED", None, ag_config)
+        == "lane"
+    )
+
+    # 3. Prose-wrapped Cloud Code 429 preserves envelope scope.
+    wrapped_ag_429 = (
+        b'upstream 429: {"error":{"code":429,"status":"RESOURCE_EXHAUSTED",'
+        b'"message":"rate limit","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",'
+        b'"domain":"cloudcode-pa.googleapis.com","reason":"RATE_LIMIT_EXCEEDED"}]}}'
+    )
+    assert antigravity_envelope(wrapped_ag_429) is not None
+    assert antigravity_envelope_scope(wrapped_ag_429, "gemini-4-neon") == "account"
+
+    # 4. Upstream v8.1.24+ terminal Antigravity 403 reasons latch restriction.
+    for reason in ("AI_POLICY_REQUIRED", "UNSUPPORTED_CLIENT"):
+        body = json.dumps(
+            {
+                "error": {
+                    "code": 403,
+                    "status": "PERMISSION_DENIED",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                            "reason": reason,
+                        }
+                    ],
+                }
+            }
+        ).encode("utf-8")
+        assert antigravity_risk_signal(403, body) == ("account_restricted", None)
+
+    # 5. Native Gemini :generateContent / :streamGenerateContent cleans
+    # systemInstruction and handoff contents while preserving thoughtSignature.
+    gemini_payload = {
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": "You are Claude Code, Anthropic's official CLI for Claude.\nHelp the user."
+                },
+                {
+                    "text": "You are Claude Code, kept because thoughtSignature is immutable.",
+                    "thought": True,
+                    "thoughtSignature": "sig-abc",
+                },
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": "You are Claude Code in ordinary user text -- keep verbatim."
+                    }
+                ],
+            }
+        ],
+    }
+    cleaned_body, stats = neutralize(
+        "/v1beta/models/gemini-4-neon:streamGenerateContent",
+        json.dumps(gemini_payload).encode("utf-8"),
+        "antigravity-oauth",
+    )
+    parsed_gemini = json.loads(cleaned_body)
+    assert stats == {"system_parts": 1}
+    assert "Claude Code" not in parsed_gemini["systemInstruction"]["parts"][0]["text"]
+    assert "Help the user." in parsed_gemini["systemInstruction"]["parts"][0]["text"]
+    assert (
+        parsed_gemini["systemInstruction"]["parts"][1]["thoughtSignature"] == "sig-abc"
+    )
+    assert (
+        "You are Claude Code" in parsed_gemini["systemInstruction"]["parts"][1]["text"]
+    )
+    assert "ordinary user text" in parsed_gemini["contents"][0]["parts"][0]["text"]
+
+    # 6. Cross-ecosystem Google & OpenAI SDK headers are stripped on foreign lanes
+    # while session affinity headers remain intact.
+    codex_headers = filter_headers(
+        {
+            "x-goog-api-client": "gl-python/3.12",
+            "x-gemini-session": "g1",
+            "x-session-id": "sess-1",
+            "x-client-request-id": "req-1",
+            "openai-beta": "assistants=v2",
+        },
+        "chatgpt-oauth",
+    )
+    assert "x-goog-api-client" not in codex_headers
+    assert "x-gemini-session" not in codex_headers
+    assert "x-session-id" in codex_headers
+    assert "x-client-request-id" in codex_headers
+    assert "openai-beta" in codex_headers
+
+    ag_headers = filter_headers(
+        {
+            "openai-beta": "responses=v1",
+            "openai-organization": "org-1",
+            "openai-project": "proj-1",
+            "x-goog-api-client": "antigravity/1.0",
+            "x-session-id": "sess-2",
+        },
+        "antigravity-oauth",
+    )
+    assert "openai-beta" not in ag_headers
+    assert "openai-organization" not in ag_headers
+    assert "openai-project" not in ag_headers
+    assert "x-goog-api-client" in ag_headers
+    assert "x-session-id" in ag_headers
+
+    wb_headers = filter_headers(
+        {
+            "openai-organization": "org-1",
+            "x-goog-api-client": "gl-node/22",
+            "x-session-id": "sess-3",
+        },
+        "workbuddy-oauth",
+    )
+    assert set(wb_headers) == {"x-session-id"}

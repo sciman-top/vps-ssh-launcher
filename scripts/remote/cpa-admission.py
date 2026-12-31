@@ -105,6 +105,8 @@ _CHATGPT_OAUTH_STRIPPED_HEADER_PREFIXES = (
     "x-anthropic-",
     "x-claude-",
     "x-codebuddy-",
+    "x-gemini-",
+    "x-goog-",
     "x-opencode-",
     "x-stainless-",
     "x-trae-",
@@ -115,6 +117,17 @@ _NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES = (
     "x-anthropic-",
     "x-claude-",
     "x-stainless-",
+)
+_NON_GOOGLE_CROSS_ECOSYSTEM_PREFIXES = (
+    "x-gemini-",
+    "x-goog-",
+)
+_NON_OPENAI_EXACT_FINGERPRINT_HEADERS = frozenset(
+    {
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
+    }
 )
 _NON_WORKBUDDY_AGENT_PREFIXES = (
     "x-codebuddy-",
@@ -299,6 +312,7 @@ def filter_upstream_request_headers(
         elif lane_name == "antigravity-oauth":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or lower in _NON_OPENAI_EXACT_FINGERPRINT_HEADERS
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
@@ -314,9 +328,11 @@ def filter_upstream_request_headers(
         elif lane_name in {"workbuddy-oauth", "workbuddy-intl-oauth"}:
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or lower in _NON_OPENAI_EXACT_FINGERPRINT_HEADERS
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_GOOGLE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_WORKBUDDY_STRIPPED_AGENT_PREFIXES)
             ):
                 continue
@@ -329,9 +345,11 @@ def filter_upstream_request_headers(
         elif lane_name == "zcode-start-plan":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or lower in _NON_OPENAI_EXACT_FINGERPRINT_HEADERS
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_GOOGLE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_WORKBUDDY_AGENT_PREFIXES)
             ):
                 continue
@@ -344,9 +362,11 @@ def filter_upstream_request_headers(
         elif lane_name == "zhipu-coding-plan":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or lower in _NON_OPENAI_EXACT_FINGERPRINT_HEADERS
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_GOOGLE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_WORKBUDDY_AGENT_PREFIXES)
                 or lower.startswith("x-zcode-")
             ):
@@ -358,9 +378,11 @@ def filter_upstream_request_headers(
         elif lane_name == "traework-oauth":
             if (
                 lower in _NON_CLAUDE_EXACT_FINGERPRINT_HEADERS
+                or lower in _NON_OPENAI_EXACT_FINGERPRINT_HEADERS
                 or _is_non_claude_anthropic_fingerprint_header(lower)
                 or lower.startswith(_NON_CLAUDE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_NON_CODEX_CROSS_ECOSYSTEM_PREFIXES)
+                or lower.startswith(_NON_GOOGLE_CROSS_ECOSYSTEM_PREFIXES)
                 or lower.startswith(_TRAEWORK_STRIPPED_AGENT_PREFIXES)
             ):
                 continue
@@ -805,6 +827,8 @@ STANDING_RESTRICTION_REASONS = (
     "TOS_VIOLATION_CONTACT_SUPPORT",
     "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
     "POLICY_VIOLATION",
+    "AI_POLICY_REQUIRED",
+    "UNSUPPORTED_CLIENT",
     "SERVICE_DISABLED",
     "ACCOUNT_DISABLED",
     "ACCOUNT_SUSPENDED",
@@ -1889,7 +1913,9 @@ def oauth_risk_signal(
             message = str(error.get("message", "")).lower()
             if any(marker in message for marker in STANDING_RESTRICTION_MARKERS):
                 hold = "account_restricted"
-            if lane_name in WORKBUDDY_LANES and code == 11140:
+            if lane_name in WORKBUDDY_LANES and (
+                code == 11140 or upstream_code == 11140
+            ):
                 hold = "account_restricted"
         return hold, None
     if lane_name != "claude-oauth":
@@ -2286,7 +2312,7 @@ def antigravity_envelope(body: bytes) -> dict[str, Any] | None:
     twin pinned by the upstream credits-fallback suite) with exactly one
     google.rpc ErrorInfo detail on the cloudcode-pa domain.
     """
-    errors = protocol_errors(body)
+    errors = protocol_errors(body, "antigravity-oauth")
     if len(errors) != 1 or not isinstance(errors[0], dict):
         return None
     error = errors[0]
@@ -2443,13 +2469,18 @@ def capacity_scope(
     # no error entry at all and the dump above is empty. Scan the raw body
     # alongside the dump so every wrapper shape reaches the exemptions below.
     raw_text = error_text + body_prefix.decode("utf-8", errors="replace").lower()
+    antigravity_marker_haystack = (
+        raw_text if (errors or not (200 <= status < 300)) else error_text
+    )
     if config.get("name") == "antigravity-oauth" and any(
-        marker in raw_text for marker in GEMINI_CAPACITY_MARKERS
+        marker in antigravity_marker_haystack for marker in GEMINI_CAPACITY_MARKERS
     ):
         # RESOURCE_EXHAUSTED is Google's own quota verdict and appears in no
         # other marker list, so it must reach the ladder before the routing/
         # auth exemptions below can interpret a 400-shaped wrapper as "not
-        # capacity" and forward it.
+        # capacity" and forward it. On HTTP 2xx with no extracted protocol
+        # error object, never scan arbitrary model prose so an answer merely
+        # mentioning RESOURCE_EXHAUSTED cannot trip the lane breaker.
         return "lane"
     # A response that carries both a model-specific marker and a
     # credential/account marker must stay lane-scoped.  Narrowing it to the
@@ -4461,6 +4492,9 @@ def neutralize_agent_identity_text(
                     isinstance(part, dict)
                     and isinstance(part.get("text"), str)
                     and part.get("type") in (None, "text", "input_text")
+                    and not part.get("thought")
+                    and "thoughtSignature" not in part
+                    and "thought_signature" not in part
                 ):
                     original_text = part["text"]
                     updated_text = swap(original_text, role)
@@ -4564,6 +4598,48 @@ def neutralize_agent_identity_text(
         for message in messages:
             if isinstance(message, dict) and message.get("role") == "user":
                 message["content"] = rewrite_content(message.get("content"), "user")
+    elif route.lower().endswith((":generatecontent", ":streamgeneratecontent")):
+        containers = [payload]
+        wrapped_request = payload.get("request")
+        if isinstance(wrapped_request, dict):
+            containers.append(wrapped_request)
+        for container in containers:
+            if "system" in roles:
+                for sys_key in ("systemInstruction", "system_instruction"):
+                    if sys_key not in container:
+                        continue
+                    sys_val = container.get(sys_key)
+                    if isinstance(sys_val, str):
+                        rewritten_sys = swap(sys_val, "system")
+                        if (
+                            rewritten_sys != sys_val
+                            and rewritten_sys
+                            and is_blank_text(rewritten_sys)
+                        ):
+                            container.pop(sys_key, None)
+                        elif rewritten_sys == "" and sys_val != "":
+                            container.pop(sys_key, None)
+                        else:
+                            container[sys_key] = rewritten_sys
+                    elif isinstance(sys_val, dict) and isinstance(
+                        sys_val.get("parts"), list
+                    ):
+                        had_parts = bool(sys_val["parts"])
+                        rewritten_parts = rewrite_content(sys_val["parts"], "system")
+                        if had_parts and not rewritten_parts:
+                            container.pop(sys_key, None)
+                        else:
+                            sys_val["parts"] = rewritten_parts
+            if "user" in roles:
+                contents = container.get("contents")
+                if isinstance(contents, list):
+                    for item in contents:
+                        if (
+                            isinstance(item, dict)
+                            and item.get("role") in (None, "user")
+                            and isinstance(item.get("parts"), list)
+                        ):
+                            item["parts"] = rewrite_content(item["parts"], "user")
     else:
         return body, {}
 

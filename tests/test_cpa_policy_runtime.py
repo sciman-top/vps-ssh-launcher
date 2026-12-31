@@ -590,6 +590,8 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             '"disable-cooling": False',
             '"support-prompt-cache-key": False',
             '"connection-pool": {}',
+            '"x-session-id": "$CPA-SESSION-ID"',
+            '"x-client-request-id": "$X-Client-Request-Id"',
         ):
             self.assertIn(expected, slot_header)
 
@@ -600,6 +602,7 @@ class CpaPolicyRuntimeTests(ScriptValidationMixin, unittest.TestCase):
             "openai-compatibility.aliyun-cn-cpa.disable-cooling must be False",
             "openai-compatibility.aliyun-cn-cpa.support-prompt-cache-key must be False",
             "openai-compatibility.aliyun-cn-cpa.connection-pool must be enabled",
+            "openai-compatibility.aliyun-cn-cpa.headers must be absent or exact ",
         ):
             self.assertIn(expected, policy_source)
 
@@ -2674,6 +2677,27 @@ class CpaPolicyProbeTests(unittest.TestCase):
         issues = policy["_admission_config_issues"](policy["ROUTE_MANIFEST"], bad)
         self.assertTrue(any("requests_per_minute" in item for item in issues))
         self.assertTrue(any("min_interval_seconds" in item for item in issues))
+
+    def test_runtime_safety_override_issues_reject_explicit_unsafe_values(self) -> None:
+        policy = self._policy()
+        check = policy["_runtime_safety_override_issues"]
+        self.assertEqual(check({}), [])
+        bad_cfg = {
+            "oauth": {
+                "providers": {
+                    "codex": {"header-defaults": {"user-agent": "custom-ua/1.0"}},
+                    "antigravity": {"signature-cache-enabled": False},
+                }
+            },
+            "server": {"kv-store": {"disabled": True}},
+            "requests": {"passthrough-headers": True},
+        }
+        issues = check(bad_cfg)
+        self.assertEqual(len(issues), 4)
+        self.assertTrue(any("header-defaults.user-agent" in item for item in issues))
+        self.assertTrue(any("signature-cache-enabled" in item for item in issues))
+        self.assertTrue(any("server.kv-store.disabled" in item for item in issues))
+        self.assertTrue(any("requests.passthrough-headers" in item for item in issues))
 
 
 if __name__ == "__main__":

@@ -661,6 +661,8 @@ class TestCpaRequest429Defense(unittest.TestCase):
             "antigravity": {
                 "tos-pause-window": "2h",
                 "per-credential-daily-cap": 150,
+                "refresh-mode": "lazy",
+                "gzip-request-min-bytes": 1024,
                 "connection-pool": {
                     "enabled": True,
                     "idle-conn-timeout": "30s",

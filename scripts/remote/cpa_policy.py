@@ -110,14 +110,14 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # The v8.0.72+ ToS pool pause (upstream #7515) is the in-service ban-response
     # control declared in docs/runbooks/cpa-ban-throttle-incident-response.md:
     # a 403 TOS_VIOLATION disables the offending credential and pauses the whole
-    # antigravity pool for this window. CPA treats an absent key as this
-    # default, so pinning it does not change behaviour -- it makes the
-    # declared posture machine-visible. Without the pin, a management-UI
-    # reserialization, an -Apply projection that drops the key, or an operator
-    # shortening the window would silently remove the only reviewed response
-    # to a pool-level enforcement signal, and no doctor/apply check would say so.
-    # Deliberately not zero: see the runbook's early-release procedure, which
-    # flips the value in place under incident control instead of editing it.
+    # antigravity pool for this window. Upstream CLIProxyAPI v8.1.43 defaults an
+    # absent key to "0" (disabled), so pinning "2h" is an active safety control,
+    # not merely documentation. Without the pin, a management-UI reserialization,
+    # an -Apply projection that drops the key, or an operator shortening the
+    # window would silently disable the only reviewed response to a pool-level
+    # enforcement signal, and no doctor/apply check would say so. Deliberately
+    # not zero: see the runbook's early-release procedure, which flips the value
+    # in place under incident control instead of editing it.
     ("oauth", "providers", "antigravity", "tos-pause-window"): "2h",
     # Stop periodic background OAuth /token refreshes for Antigravity
     # credentials already suspended with 403 TOS_VIOLATION so suspended
@@ -129,6 +129,13 @@ EXPECTED_CONFIG_PATHS: dict[tuple[str, ...], Any] = {
     # -Apply preserves the cap and doctor fails closed if it drifts to 0 or
     # disappears during management-UI reserialization.
     ("oauth", "providers", "antigravity", "per-credential-daily-cap"): 150,
+    # v8.1.43 lazy OAuth refresh: refresh Antigravity access tokens on demand
+    # instead of firing periodic background /token polls from the VPS IP for
+    # idle accounts.
+    ("oauth", "providers", "antigravity", "refresh-mode"): "lazy",
+    # v8.1.43 gzip request compression (>=1 KiB) trims cross-ocean upload TTFB
+    # on large coding contexts, with upstream automatic 415 fallback.
+    ("oauth", "providers", "antigravity", "gzip-request-min-bytes"): 1024,
     # Per-credential isolated HTTP/1.1 connection pool for Antigravity
     # (internal/runtime/executor/antigravity_executor.go). Upstream defaults
     # `enabled` to false (fresh TCP+TLS handshake per request); enabling with
@@ -460,6 +467,58 @@ CODEX_CLOAKING_LEGACY_PATHS = (
     ("oauth", "providers", "codex", "disable-codex-cloaking"),
     ("codex", "disable-codex-cloaking"),
 )
+
+
+CODEX_HEADER_DEFAULTS_UA_PATHS = (
+    ("oauth", "providers", "codex", "header-defaults", "user-agent"),
+    ("upstream", "codex", "header-defaults", "user-agent"),
+    ("codex", "header-defaults", "user-agent"),
+)
+
+EXPECTED_ALIYUN_CN_DELEGATION_HEADERS = {
+    "x-session-id": "$CPA-SESSION-ID",
+    "x-client-request-id": "$X-Client-Request-Id",
+}
+
+
+def _lookup_path(config: Any, path: tuple[str, ...]) -> Any:
+    node: Any = config
+    for key in path:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node
+
+
+def _runtime_safety_override_issues(config: Any) -> list[str]:
+    """Fail closed on explicit unsafe overrides while staying compatible when omitted."""
+    issues: list[str] = []
+    for path in CODEX_HEADER_DEFAULTS_UA_PATHS:
+        node = _lookup_path(config, path)
+        if isinstance(node, str) and node.strip():
+            issues.append(
+                f"{'.'.join(path)} must be empty/unset "
+                "(a non-empty override replaces official Codex client User-Agent even with disable-codex-cloaking=true)"
+            )
+    if (
+        _lookup_path(
+            config, ("oauth", "providers", "antigravity", "signature-cache-enabled")
+        )
+        is False
+    ):
+        issues.append(
+            "oauth.providers.antigravity.signature-cache-enabled=False; expected unset or True "
+            "(disabling thoughtSignature cache breaks multi-turn Antigravity thinking stability)"
+        )
+    if _lookup_path(config, ("server", "kv-store", "disabled")) is True:
+        issues.append(
+            "server.kv-store.disabled=True; expected unset or False "
+            "(disabling kv-store drops persisted cooldowns, session affinity, and signature cache)"
+        )
+    if _lookup_path(config, ("requests", "passthrough-headers")) is True:
+        issues.append(
+            "requests.passthrough-headers=True; expected unset or False "
+            "(passthrough-headers leaks arbitrary downstream client headers to upstream providers)"
+        )
+    return issues
 
 
 def _codex_cloaking_issues(config: Any) -> list[str]:
@@ -2487,6 +2546,7 @@ def validate_config(
             if not _same_value(actual, expected):
                 issues.append(f"upstream.codex.{key}={actual!r}; expected {expected!r}")
     issues.extend(_codex_cloaking_issues(config))
+    issues.extend(_runtime_safety_override_issues(config))
 
     oauth_block = config.get("oauth")
     oauth_exclusions = (
@@ -2899,6 +2959,15 @@ def validate_config(
                 if not isinstance(cn_pool, dict) or cn_pool.get("enabled") is False:
                     issues.append(
                         "openai-compatibility.aliyun-cn-cpa.connection-pool must be enabled"
+                    )
+                cn_headers = item.get("headers")
+                if (
+                    cn_headers is not None
+                    and cn_headers != EXPECTED_ALIYUN_CN_DELEGATION_HEADERS
+                ):
+                    issues.append(
+                        "openai-compatibility.aliyun-cn-cpa.headers must be absent or exact "
+                        f"{EXPECTED_ALIYUN_CN_DELEGATION_HEADERS!r}"
                     )
                 cn_keys = item.get("keys")
                 if (

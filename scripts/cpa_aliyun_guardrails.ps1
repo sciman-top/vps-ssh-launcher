@@ -398,6 +398,7 @@ if isinstance(trae_cfg, dict) and trae_cfg.get("enabled") is True:
     if (
         trae_cfg.get("scheduler_mode") != "session"
         or trae_cfg.get("retry_on_4xx") != 0
+        or trae_cfg.get("active_ping_enabled") is not False
     ):
         issues.append("traework-provider")
     print(
@@ -889,6 +890,7 @@ trae.update({
     "retry_on_4xx": 0,
     "checkin_auto": True,
     "token_keepalive": True,
+    "active_ping_enabled": False,
 })
 
 routes_manifest = json.loads(Path("/opt/cliproxyapi-cn/cpa_provider_routes.json").read_text(encoding="utf-8"))
