@@ -1,7 +1,7 @@
 # AGENTS.md - vps-ssh-launcher
 **项目契约**: 2.0
 **全局规则复核**: 9.95
-**最后更新**: 2026-12-23
+**最后更新**: 2026-12-31
 
 ## 1. 当前落点与目标归宿
 - source of truth：`vps_ssh_launcher/`、`scripts/`、`tests/`、`README.md`、`docs/runbooks/` 与 `scripts/run_gates.ps1` 门禁结果；运行态 SSH 配置真源在仓外用户数据根（Windows `%APPDATA%\vps-ssh-launcher`，其他平台 `~/.config/vps-ssh-launcher`）的 `target.json`，仓库根不保存连接配置。
@@ -16,6 +16,7 @@
 - 远端维护脚本（`scripts/firewall_baseline.ps1`、`scripts/google_ipv4_routing.ps1`、`scripts/vasma_kernel_update_cron.ps1`、`scripts/system_maintenance_cron.ps1`、`scripts/proxy_hardening_drift.ps1`、`scripts/proxy_lane_acceptance.ps1`、`scripts/proxy_hardening_lane_recover.ps1` 等）默认只读，`-Apply` 才写远端；定时任务落 `/etc/cron.d`（不写 root crontab）并共用 `/run/vps-ssh-launcher-maintenance.lock`。
 - 硬化与换芯不变量：幂等、备份优先、失败回滚；不改上游 vasma 源码，不轮换 REALITY 密钥、UUID、Hysteria2 密码或证书；双核/防漂移/换芯细节见 [proxy-camouflage-lanes.md](docs/runbooks/proxy-camouflage-lanes.md) 与 [kernel-core-manual-rollback.md](docs/runbooks/kernel-core-manual-rollback.md)。
 - claude lane 开关权属用户：`-QuarantineClaudeOAuth` 须带 `-QuarantineUserDirective`；仅在事件 runbook 执法或账号信号下急停并报备，不得凭条款预防性关闭。
+- ChatGPT/Codex OAuth 单账号不变量（用户裁决固化，2026-12-31）：即使未来重新登录 ChatGPT/Codex，也始终只使用单个 OAuth 账号，不扩多账号池；后续审查与维护不得再以“Codex 多账号”为前提提议放宽单号门禁（如 `FAIL_MULTIPLE_ACTIVE_FILES`）、修改 `codex` 裸 429 `action: "stop"` 或改造 Codex 多号关联头。
 - 真实主链：“本地配置解析 -> SSH 连接 -> 只读诊断 -> 单机授权 apply -> 自动/人工复验 -> 下一台放行”；禁止把批量入口当默认路径。
 
 ## B. 执行与风险边界
