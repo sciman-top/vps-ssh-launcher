@@ -111,7 +111,10 @@ v26.10.17 随 x/net 升级修复并包含于现网 26.10.31，但 #7296（XHTTP 
   发往本机公网地址的跃点探针做同路径 hairpin。systemd oneshot 负责开机重放，drift
   比较完整规则文件，并把 `nft -j` 实时 INPUT 规则与契约逐条比对；除 policy drop 外，
   TCP/UDP 端口集合、规则顺序和任何额外 accept 规则也必须完全一致，避免“规则文件没变、
-  但 live 表多放行 22 端口”仍报 applied。
+  但 live 表多放行 22 端口”仍报 applied。`zz` 的单域名证书 `zz.sciman.top` 走
+  Let's Encrypt HTTP-01 standalone 续签，默认被 `vps_launcher_guard` 丢弃 `tcp/80`；
+  `scripts/v2ray_agent_renewtls_cron.ps1` 仅在 `zz` 续签窗口按 handle 临时放行
+  `tcp dport 80`，并在返回与 `status_on_exit` `trap` 中精确删除，不得永久开放 80 端口。
 
 所有入口都使用 `/run/vps-ssh-launcher-maintenance.lock`，Apply 前先备份，失败时
 尝试恢复并输出 `ROLLBACK_VERIFIED` 或 `ROLLBACK_FAILED`。不应并行执行它们，也不应

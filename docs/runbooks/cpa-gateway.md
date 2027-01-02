@@ -1908,3 +1908,20 @@ owner=nobody、group=nogroup、mode=0600，父目录 0700，再启动服务并�
 
 初始化状态不复制任何 OAuth token；缺失或损坏状态由服务拒绝启动。正常运行前的
 write-ahead、流式信号到达即锁存和持久化失败停流对两个 provider 同样成立。
+
+## `bwg` admission 换代事务契约
+
+`cpa_bwg_guardrails.ps1 -Apply` 校验的是 `HEAD` 已提交哈希；当 `cpa-admission.py`
+代际变化时，bulk `-Apply` 会按设计报 `REFUSE admission_pin_transition_pending` 并拒绝
+捎带写入。须走带备份与失败回滚的原子换代事务，在同一事务内同步更新：
+
+1. `/opt/cliproxyapi/cpa-admission.py`
+2. `/opt/cliproxyapi/cpa-admission.json`
+3. `/etc/vps-ssh-launcher/cpa-admission.sha256`
+4. `/opt/cliproxyapi/cpa_request_guard.py` 与 `/usr/local/libexec/cpa_request_guard.py`：
+   **必须**将 `scripts/remote/cpa_request_guard.py` 中的 `__SOURCE_SHA256__` 替换为新版
+   `cpa-admission.py` 的 SHA-256 后再写入，禁止直接拷贝未渲染模板。
+
+完整性校验脚本实际位于 `/usr/local/libexec/cpa-admission-integrity-check`（不在
+`/usr/local/sbin/`）；通过后再重启 `cpa-admission.service` 并复验 `/healthz` 与 strict
+doctor（`ADMISSION_INTEGRITY_OK`、`DOCTOR_CONTRACT_OK`）。
