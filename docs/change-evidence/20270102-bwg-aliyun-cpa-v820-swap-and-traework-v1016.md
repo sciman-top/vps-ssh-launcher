@@ -37,9 +37,12 @@
 ## 五、验收
 
 - 单发探针（一发零重试）：BWG `glm-5.3-flash` 200/stop/body_match；Aliyun `deepseek-v4.1-flash-trae`+`glm-5.3-flash-wb` 200/stop/body_match（换芯后），插件升级后 `deepseek/glm/kimi/minimax` 四个 `-trae` 模型 200/stop/body_match（Max 上下文默认路径无权益报错）。
-- `ALIYUN_CPA_OBSERVE=OK`：目录 9/9、`plugin_freshness traework installed=1.0.16-hardened.1 upstream=1.0.16 state=OK`（DRIFT 清零）、WB×3/Trae×3 会话全存活、`credential_ban_signals_7d=0`、`trae_ratelimit_4011_lines_7d=0`、admission integrity OK；`wb_sweep=NO_DATA` 为容器重建后已知瞬态（下个整点自愈）。
+- **跨机委派路径受控实战**：`--profile bwg` 单发 `glm-5.3-flash-wb`（BWG 8318 → Aliyun CN，双端 v8.2.0）→ 200/stop/body_match，BWG admission `lane_admit workbuddy-oauth waited_ms=6`。
+- **长输入短回复伪闸门回归**：`deepseek-v4.1-flash-trae` 单发 23,825 字符提示词（>20000 阈值，1.0.11 事故触发形态）→ 200/`PONG`/1586ms——no-pseudo-gate 叠层在 1.0.16 基底实战成立。（首发 60,854 字符超 Win32 单参数 32K 上限未达线，属本会话操作失误，非探针失败。）
+- 投影：两次换芯 `config_unchanged=1`（无需重投影）；`cpa_bwg_guardrails.ps1 -AuditProjection` → `CPA_PROJECTION_AUDIT=PASS evidence=filesystem_projection`；aliyun `-Observe` projection-hashes 全 MATCH。
+- `ALIYUN_CPA_OBSERVE=OK`：目录 9/9、`plugin_freshness traework installed=1.0.16-hardened.1 upstream=1.0.16 state=OK`（DRIFT 清零）、WB×3/Trae×3 会话全存活、`credential_ban_signals_7d=0`、`trae_ratelimit_4011_lines_7d=0`、admission integrity OK；`wb_sweep` 重建后短暂 `NO_DATA`，次轮整点已 `OK`（瞬态自愈核销）。
 - BWG `-Observe`：唯一红 = `runtime_binary_hash`（doctor 钉值仍指已提交的 v8.1.41 值——12-31 批即存在的欠账），本批更新 `scripts/remote/fork-binary.sha256` 后翻 MATCH；其余段全绿。
-- 门禁：`test_daily_cap_message_is_pinned`（README 解析链）与 keepalive/429 测试腿绿；Full gates 见提交。
+- 门禁：`test_daily_cap_message_is_pinned`（README 解析链）与 keepalive/429 测试腿绿；Full gates 2258 passed + 1 环境性失败（`test_proxy_tls_contract` 并行时序，单测/全文件复跑绿、与本批零交集）；CI `cf0ff8c6` success。
 
 ## 六、本批仓内修复清单
 
