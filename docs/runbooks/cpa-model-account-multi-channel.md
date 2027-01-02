@@ -3,6 +3,37 @@
 > [!IMPORTANT]
 > **长期不变量（用户裁决固化，2026-12-31）**：**ChatGPT / Codex OAuth 即使未来重新登录，也始终只保留单个账号（绝不扩多账号池）**；Antigravity 若重登亦维持单活跃账号。后续任何审查、排障或升级评估**不得**再以“Codex 多账号”为前提反复提议放宽 `FAIL_MULTIPLE_ACTIVE_FILES` 单号门禁、改动 `codex` 裸 429 `action: "stop"` 或做 Codex 多账号跨号头隔离改造。
 
+## 2027-01-02 换芯 v8.2.0 + traework 1.0.16 后的多账号就绪度复核
+
+换芯与插件升级的实施细节见
+[2027-01-02 回执](../change-evidence/20270102-bwg-aliyun-cpa-v820-swap-and-traework-v1016.md)；
+本节只记对"多账号防封/限流/缓存/指纹"判读有影响的增量与剩余缺口。
+
+- **各车道姿态（当日验收）**：双机 `v8.2.0` fork；Aliyun WB CN×3 + Trae CN×3 全
+  active（traework 升至 `1.0.16-hardened.1`，`plugin_freshness=OK`），目录 9/9、
+  零封号信号、`4011=0`；BWG 零 OAuth 凭据（12-31 deprecated cleanup 后常态）。
+  Codex/Antigravity 重登前的全部准备面就绪。
+- **指纹面增量**：codex cloak 常量与 `models.json` 数据面（我方 hunk 补上游漏改）
+  统一到 `0.180.0`——Codex 车道重登时出站 UA 与官方 0.180.0 对齐；doctor 的
+  `client_version` 探针同步升 0.180.0。traework 1.0.12–16 上游把请求形态对齐官方
+  客户端（去上下文裁剪、Max 上下文/协议字段对齐），窄带通道风控面收窄。
+- **限流/封号面增量**：Antigravity 瞬态 404 从"12h 模型冷却+可持久锁"改为微重试
+  +递增退避（重登 Antigravity 时的可用性正向）；其余不变量照旧——车道帽不随账号
+  数放大、`max-retry-credentials=1`、插件 `retry_on_4xx=0`、WB/Trae 6h 滑动粘性、
+  Antigravity 1 活跃 + 余 disabled。
+- **缓存面**：跨机 session 亲和（BWG 委派槽注入会话头）+ 插件粘性不变，是命中率
+  的根；`traework 1.0.16` 仍未声明 `SessionBindingRestorer`（#9130 恢复收益继续
+  待插件侧 opt-in）——容器重建后活跃会话照旧冷一轮，属已知成本。Codex 跨模型
+  切换丢会话亲和的上游 #9416/#9421 仍 open：同一 Codex 线程内少切模型。
+- **加号清单不变**（见 12-18 节）：每加一个 WB/Trae 账号先 `-Observe` 看
+  `catalog_contract undeclared`，新名字报用户裁决；一号一主机
+  （`credential_placement foreign=none` 门禁在）。
+- **剩余缺口**：① CPAMC 面板存量 basic auth 401 待用户自验，且 `/v0/management`
+  已随 v8.2.0 移除——旧版面板需换 v8-aware 版本；② 参考仓登记真源
+  `sciman-top/cpa-multi-plugins` 404，manifest 上游字段改登记待用户裁决（审读已
+  走公有 `luode0320/cpa-workbuddy-plugin`）；③ Antigravity 404 微重试为上游行
+  为、车道零凭据未做独立验收（latent）。
+
 ## 2026-12-30 复核：现网验收、上游 v8.1.38–v8.1.41 增量与换芯就绪度
 
 只读复核（本地 2026-12-30 20:53–20:58 +08；双机各 1–2 次合并只读探针，零生成探针、零部署、

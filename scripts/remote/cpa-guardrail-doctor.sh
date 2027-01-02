@@ -1975,7 +1975,7 @@ unset MODEL_CATALOG
 echo "==client-model-context=="
 CLIENT_MODEL_CATALOG=$(curl --noproxy '*' -fsS --max-time 20 \
   -H "Authorization: Bearer $KEY" \
-  "http://127.0.0.1:8317/v1/models?client_version=0.154.0" || true)
+  "http://127.0.0.1:8317/v1/models?client_version=0.180.0" || true)
 if [ -n "$CLIENT_MODEL_CATALOG" ]; then
   if printf '%s' "$CLIENT_MODEL_CATALOG" | python3 -c '
 import json

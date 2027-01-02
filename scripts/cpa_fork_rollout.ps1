@@ -458,7 +458,7 @@ printf '%s\n' "$OLD_ID" >"$BK/image-id"
 printf '%s\n' "$OLD_IMAGE" >"$BK/image-ref"
 printf '%s\n' "$NEW_ID" >"$BK/target-image-id"
 printf '%s\n' "$OLD_BINARY_SHA" >"$BK/old-binary-sha"
-sha256sum "$DIR"/auth/*.json >"$BK/credentials.sha256"
+sha256sum "$DIR"/auth/*.json >"$BK/credentials.sha256" 2>/dev/null || true
 dump_auth_disabled_map "$BK/auth-disabled-pre.json"
 chmod 600 "$BK"/*
 cmp -s "$BK/compose.yml" "$COMPOSE" || { log 'BACKUP_COMPOSE_DIFFERS'; exit 10; }
@@ -559,7 +559,7 @@ log 'READINESS_OK'
 [ "$(sha_of "$DIR/config.yaml")" = "$CONFIG_SHA" ] || { log 'CONFIG_SHA_DRIFT'; exit 10; }
 dump_auth_disabled_map "$BK/auth-disabled-post.json"
 cmp -s "$BK/auth-disabled-pre.json" "$BK/auth-disabled-post.json" || { log 'AUTH_DISABLED_SET_CHANGED'; exit 10; }
-sha256sum "$DIR"/auth/*.json >"$BK/credentials-post.sha256"
+sha256sum "$DIR"/auth/*.json >"$BK/credentials-post.sha256" 2>/dev/null || true
 if cmp -s "$BK/credentials.sha256" "$BK/credentials-post.sha256"; then
   log 'AUTH_BYTES_UNCHANGED'
 else
@@ -754,7 +754,7 @@ printf '%s\n' "$OLD_ID" >"$BK/image-id"
 printf '%s\n' "$OLD_IMAGE" >"$BK/image-ref"
 printf '%s\n' "$NEW_ID" >"$BK/target-image-id"
 printf '%s\n' "$OLD_BINARY_SHA" >"$BK/old-binary-sha"
-sha256sum "$DIR"/auth/*.json >"$BK/credentials.sha256"
+sha256sum "$DIR"/auth/*.json >"$BK/credentials.sha256" 2>/dev/null || true
 dump_auth_disabled_map "$BK/auth-disabled-pre.json"
 chmod 600 "$BK"/*
 log "BACKUP_READY dir=$BK"
@@ -842,7 +842,7 @@ log 'READINESS_OK'
 [ "$(sha_of "$DIR/config.yaml")" = "$CONFIG_SHA" ] || { log 'CONFIG_SHA_DRIFT'; exit 10; }
 dump_auth_disabled_map "$BK/auth-disabled-post.json"
 cmp -s "$BK/auth-disabled-pre.json" "$BK/auth-disabled-post.json" || { log 'AUTH_DISABLED_SET_CHANGED'; exit 10; }
-sha256sum "$DIR"/auth/*.json >"$BK/credentials-post.sha256"
+sha256sum "$DIR"/auth/*.json >"$BK/credentials-post.sha256" 2>/dev/null || true
 if cmp -s "$BK/credentials.sha256" "$BK/credentials-post.sha256"; then
   log 'AUTH_BYTES_UNCHANGED'
 else

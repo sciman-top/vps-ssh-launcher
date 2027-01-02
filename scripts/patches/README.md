@@ -2,30 +2,78 @@
 
 ## traework 插件补丁（当前代）
 
-现役 = `traework-provider 1.0.11-hardened.1`（2026-12-31 部署，binary
+现役 = `traework-provider 1.0.16-hardened.1`（2027-01-02 部署，binary
+`06d964b38b3c8d2d69184a1103933cba3ba24441c608124c621b48b9974b4177`）：上游
+`traework-provider-v1.0.16`（`a6001c4`；v1.0.12–16 = 移除上下文裁剪与转录截断、
+默认开启 Max 上下文并对齐 `create_agent_task __max` 会话协议字段、超 768 KiB
+请求体去重 variables 重复副本、user_input 256 KiB 准入红线去重收紧——全是
+请求形态对齐官方客户端的修复）+ `v1.0.6` session-affinity（原样套用）+
+移植补丁 `traework-v1.0.16-hardened-ping-and-raw-headers.patch`（自 v1.0.9 版
+移植：上游 v1.0.13 在 `defaultTraeConfig` 字面量与 `applyConfigLines` 两处插入
+`max_mode_enabled`/`MaxModeEnabled`，两处 hunk 随之重排——结构体字面量按
+gofmt 对齐到 `ActivePingEnabled` 最长键、parse cases 插到 `max_mode_enabled`
+之后）+ `v1.0.11` no-pseudo-gate-without-retry（原样套用，含 2 条回归测试）。
+构建走 `scripts/cpa_plugin_build.ps1`（`-ModuleSubdir traework`，LF 树，
+gofmt/vet/test 全过）。**插件未声明 `SessionBindingRestorer`**（#9130 host 侧
+能力仍无插件侧 opt-in，容器重建活跃会话照旧冷一轮）。台账见
+[2027-01-02 换芯与插件回执](../../docs/change-evidence/20270102-bwg-aliyun-cpa-v820-swap-and-traework-v1016.md)。
+
+历史上一代 = `traework-provider 1.0.11-hardened.1`（2026-12-31 部署，binary
 `03c38c47c31f64ea06c46a5189776f8ee04f8e4490b434af9aaa0d1f5c94c4e2`）：上游
 `traework-provider-v1.0.11`（`bcaf7a20`，460 KiB 请求体预算 + U002 请求级 400
-封装）+ 两枚既有 hardened 补丁（`v1.0.6` session-affinity、`v1.0.9` ping/raw
-headers，干净套用）+ 新增
+封装）+ `v1.0.6` session-affinity、`v1.0.9` ping/raw headers（均干净套用）+
 `traework-v1.0.11-hardened-no-pseudo-gate-without-retry.patch`（零重试预算
-`ctx.Budget <= 0` 时禁用缓冲伪完成闸门与丢弃，防止长输入短答被误判为
-`pool exhausted` 并误记账号失败）。台账见
+`ctx.Budget <= 0` 时禁用缓冲伪完成闸门与丢弃）。台账见
 [2026-12-31 trae 修复回执](../../docs/change-evidence/20261231-aliyun-traework-v1011-pseudo-gate-fix.md)。
-
-历史上一代 = `traework-provider 1.0.10-hardened.1`（2026-12-30 部署，binary
-`2615460bbc11382e1378159f32d2727f086a0aa4b60db5bd62aff9b9dab2ecc6`）：上游
-`traework-provider-v1.0.10`（`2bd36486` agent-v3 主通道修复 Trae 4011/U002）+
-**下方两枚 hardened 补丁原样套用、零移植**（`git apply --check` 对 v1.0.10 干净
-通过，gofmt 门=相对上游自带 8 个脏文件零新增，vet/test 全过）。台账见
-[2026-12-30 trae 修复回执](../../docs/change-evidence/20261230-aliyun-traework-v1010-agentv3-fix.md)。
 
 ## CPA 当前补丁
 
-`cpa-v8.1.41-daily-cap-overload-retry.patch`（sha `d44ef426f24656ac5e5189ff3eb595c96de832821e4b4eb97c6b8812f1ca69f3`）
-基于上游 `v8.1.41` / `ca3da71e2d62c4a08c41539b24cbb854a0c85db5`，是这一代 fork
-二进制的**现役构建输入**（2026-12-30 换芯；叠层身份不变：
+`cpa-v8.2.0-daily-cap-overload-retry.patch`（sha `c42ef1ff7dbe2c55cd0d6009e7d021a25e66af54cb942a70ef79d8a6fae05a30`）
+基于上游 `v8.2.0` / `96d7d7bb7bbfbd0501eb384e91cca9237ca26ac6`，是这一代 fork
+二进制的**现役构建输入**（2027-01-02 换芯；叠层身份不变：
 `daily-cap+overload-retry+hold-bound`。生产在役的是哪一版以
 `scripts/remote/fork-binary.sha256` 与最新换芯回执为准）。
+移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：v8.1.43→
+v8.2.0 与 13 文件叠层交叠 2 个（`antigravity_executor_execute.go`/
+`antigravity_executor_stream.go`，上游 49b2593c6 瞬态 404 微重试与叠层
+daily-cap 守卫不同区域），`MERGE_CLEAN` + `REPRO_IDENTICAL` + `OVERLAY_VET_OK`
+（4 包）；合并树全量仅 `internal/home` 时序抖动（`FLAKY_ISOLATED_OK` 串行复跑
+绿）；纯净 v8.2.0 基线 `rc=1 fails=2 baseline_only=true`
+（`internal/registry`+`internal/runtime/executor`——上游 `c56f8f375` 把 cloak
+常量与测试断言升到 `codex-tui/0.180.0` 却漏改数据文件
+`internal/registry/models/models.json`，4 处 `gpt-5.6-luna` 条目仍钉
+`0.154.0`，`PRISTINE_CONTAINED` 不阻断）。
+**本代叠层新增一枚 hunk**（总 14 文件）：`models.json` 4 处 cloak
+`0.154.0→0.180.0`，把上游漏改的 per-model UA 覆盖钉到与常量一致（否则运行时
+luna 出站 UA 仍是 0.154.0，指纹刷新不落地）；上游修复数据文件后下代去化。
+本地 WSL（`go1.26.10 linux/amd64`）编译二进制
+`72371952f3a09416b289dc10fdda7f479ec2f0800f7c079a0196e77f13c50d0e`，派生镜像
+`cli-proxy-api-fork:v8.2.0-daily-cap-overload-retry-hold-bound`
+（`sha256:33ab0a833db99dbf49df1829fe131b93dc1ecb88d449b622dfdb102a2d3613f4`，
+base `eceasy/cli-proxy-api:v8.2.0@sha256:00fd104c…`）。台账见
+[2027-01-02 换芯与插件回执](../../docs/change-evidence/20270102-bwg-aliyun-cpa-v820-swap-and-traework-v1016.md)。
+
+上游 v8.2.0 吸收面（11 commits/101 文件）：**内建 `/v0/management` 端点退役**
+（唯一 breaking；本仓 `cpa_status.py`/keepalive 已于 12-24 迁
+`/v8/management`，doctor 的 `client_version` 探针同步升 `0.180.0`）；codex cloak
+默认 `0.154.0→0.180.0`（常量+我方数据面 hunk）；**Antigravity 瞬态 404/gRPC-5
+NOT_FOUND 从 12h 模型冷却改为微重试+递增退避**（49b2593c6，并修重启后持锁）；
+claude 连续性前置修复、codex/gemini compaction 摘要先校验再发 usage、
+pluginhost 静态 executor 模型优先级刷新重仲裁；`pluginabi`/`pluginapi` 零 diff
+（现役插件零重建）。
+
+`cpa-v8.1.43-daily-cap-overload-retry.patch`（sha `d44ef426f24656ac5e5189ff3eb595c96de832821e4b4eb97c6b8812f1ca69f3`）
+基于上游 `v8.1.43` / `c4aacbfdb7c41613685b4f5be3c5f8c1686c6708`（**已被 v8.2.0
+版取代，留作溯源对照**；2026-12-31 换芯）：13 文件叠层与 `v8.1.41..43` 增量
+零重叠，导出补丁与输入逐字节同 sha；binary
+`a2652868fe8e41fd366579081e2076a517eedf2b876412861be6faff784a8c67`，镜像
+`sha256:d9834567…`，base `eceasy:v8.1.43@sha256:f81318c6…`。台账见
+[2026-12-31 换芯回执](../../docs/change-evidence/20261231-bwg-aliyun-cpa-v8143-swap.md)。
+
+`cpa-v8.1.41-daily-cap-overload-retry.patch`（sha `d44ef426f24656ac5e5189ff3eb595c96de832821e4b4eb97c6b8812f1ca69f3`）
+基于上游 `v8.1.41` / `ca3da71e2d62c4a08c41539b24cbb854a0c85db5`（**已被 v8.1.43
+版取代，留作溯源对照**；2026-12-30 换芯；叠层身份不变：
+`daily-cap+overload-retry+hold-bound`）。
 移植走 `scripts/cpa_fork_port.ps1 -FullPristineGate`（新鲜 tag 纪律）：v8.1.38–41
 四个 tag（12-25/27/28/30）与 13 文件叠层交叠 3 个（`config_types.go`/
 `config_v8.go`/`antigravity_executor_stream.go`），全部 `Auto-merging` 零冲突
@@ -394,9 +442,10 @@ Aliyun 现役 `workbuddy-provider.so`（`1.2.2-hardened.1`，sha `6d8c1aa4707c20
 `workbuddy-v1.0.2-hardened-session-generation.patch`（**已被上一项取代，留作溯源对照**）
 基于 `d535d5c`（v1.0.2 + PR#5），对应上一代生产件 `1.0.2-hardened.3`（sha `68a862cf…`）。
 
-## Trae 插件现役补丁
+## Trae 插件历史判据（现行代见顶部「traework 插件补丁（当前代）」）
 
-Aliyun 现役 `traework-provider.so`（`1.0.9-hardened.1`，2026-12-22 上线）由**单层补丁**叠在纯净 LF `traework-provider-v1.0.9`（`7320ef9e`，上游 4011 修复=改走 `/api/ide/v2/llm_raw_chat` + `__dev` 模型名映射）上构成：
+以下为 v1.0.9 时代（2026-12-22 上线）的层构成与门禁判据记录，现行代已迭代至
+1.0.16-hardened.1；`-race` 基线判据与 LF 构建纪律仍然有效：
 
 1. `traework-v1.0.6-hardened-session-affinity.patch`（sha `cdb0d07e50aeb2083d384504dc0a686f7816aa295d7bb55cc469b462422ce430`）
    ——6h 滑动会话粘性（对 `v1.0.6`/`v1.0.8`/`v1.0.9` 均 `git apply --check` 零冲突）。
