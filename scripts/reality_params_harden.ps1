@@ -116,7 +116,7 @@ weak_lines() {
     run_helper scan "$XRAY_CONF" | while IFS= read -r line; do
         [ -n "$line" ] || continue
         case "$line" in
-            *min_client_ver=*max_time_diff=0) ;;
+            *' min_client_ver= max_time_diff=0') ;;
             *) printf '%s\n' "$line" ;;
         esac
     done

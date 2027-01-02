@@ -79,9 +79,11 @@ echo UNEXPECTED_CONTINUATION
 CANDIDATE=''
 REPLACED=0
 BACKUP_DIR=''
+LOCK_HELD=1
 log() {{ echo "$*"; }}
 write_status() {{ echo "STATUS=$1/$2"; }}
 {handlers}
+LOCK_HELD=1
 kill -{signal} $$
 echo UNEXPECTED_CONTINUATION
 """

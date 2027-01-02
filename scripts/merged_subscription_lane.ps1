@@ -512,7 +512,7 @@ listening_tcp="$(ss -Hltn 2>/dev/null | awk '$4 !~ /^(127\.0\.0\.1|\[::1\]|::1)/
 listening_udp="$(ss -Hlun 2>/dev/null | awk '$4 !~ /^(127\.0\.0\.1|\[::1\]|::1)/ {print $4}' || true)"
 dead=0
 for port in $dead_ports; do
-    if ! printf '%s\n' "$listening_tcp$listening_udp" | grep -qE ":$port\$"; then
+    if ! printf '%s\n%s\n' "$listening_tcp" "$listening_udp" | grep -qE ":$port\$"; then
         echo "dead_port=$port" >&2
         dead=1
     fi
@@ -535,7 +535,7 @@ fi
 echo "merged_sub_published=${published:-0} token_len=${#TOKEN}"
 
 match=0
-want="$(printf '%s' "$facts" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["links"]))' | sed "s/#bwg-/#${NAME_PREFIX}-/g" | base64 -w0)"
+want="$(printf '%s' "$facts" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["links"]))' | sed -E "s/#[a-z]+-/#${NAME_PREFIX}-/" | base64 -w0)"
 preview_served="$(base64 -d < "$TARGET" 2>/dev/null | grep -cE '^(vless|hysteria2)://' || true)"
 preview_http="$(curl -sS -m 8 --cacert "$CA_BUNDLE" --resolve "__DIRECT_HOST__:__DIRECT_PORT__:127.0.0.1" -o /dev/null -w '%{http_code}' \
     "https://__DIRECT_HOST__:__DIRECT_PORT__/s/merged/$TOKEN" 2>/dev/null || true)"
@@ -614,7 +614,7 @@ chmod 755 "$MERGED_DIR"
 # path below only guards the window after the write).
 tmp_target="$(mktemp "$MERGED_DIR/.merged.XXXXXX")"
 if printf '%s' "$facts" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["links"]))' \
-    | sed "s/#[a-z]*-/#${NAME_PREFIX}-/g" | base64 -w0 > "$tmp_target"; then
+    | sed -E "s/#[a-z]+-/#${NAME_PREFIX}-/" | base64 -w0 > "$tmp_target"; then
     chmod 644 "$tmp_target"
     mv -f -- "$tmp_target" "$TARGET"
 else

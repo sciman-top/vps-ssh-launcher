@@ -66,7 +66,8 @@ function Invoke-LocalStep {
   param(
     [Parameter(Mandatory = $true)][string]$Name,
     [Parameter(Mandatory = $true)][string]$Path,
-    [string[]]$Arguments = @()
+    [string[]]$Arguments = @(),
+    [switch]$ContinueOnFailure
   )
 
   $started = [DateTime]::UtcNow
@@ -96,6 +97,10 @@ function Invoke-LocalStep {
       duration_seconds = [Math]::Round(($finished - $started).TotalSeconds, 2)
   })
   if ($code -ne 0) {
+    if ($ContinueOnFailure) {
+      $script:exitCode = 1
+      return
+    }
     throw "Step $Name failed with exit code $code."
   }
 }
@@ -164,9 +169,10 @@ try {
   $probeArgs = @("-Profile", "aliyun", "-Config", $launcherConfig)
   $cpaArgs = @("-Profile", "aliyun", "-Config", $launcherConfig, "-Observe")
 
-  Invoke-LocalStep -Name "cpa-aliyun-observe-pre" -Path $cpaScript -Arguments $cpaArgs
-  Invoke-LocalStep -Name "system-maintenance-read" -Path $systemScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "aliyun-host-tuning-read" -Path $tuningScript -Arguments $probeArgs
+  $observeContinue = ($Mode -eq "Observe")
+  Invoke-LocalStep -Name "cpa-aliyun-observe-pre" -Path $cpaScript -Arguments $cpaArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "system-maintenance-read" -Path $systemScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "aliyun-host-tuning-read" -Path $tuningScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
 
   if ($Mode -eq "RunNow") {
     Invoke-RemoteStep -Name "system-maintenance-run-now" `

@@ -132,7 +132,10 @@ class ZzSubscriptionRepublishTests(unittest.TestCase):
             text,
         )
         self.assertIn('printf \'%s%s\\n\' "$email" "$salt" | md5sum', text)
-        self.assertIn('printf \'%s\\n\' "$(base64 -w0 "$target")" > "$served"', text)
+        self.assertIn(
+            'printf \'%s\\n\' "$(base64 -w0 "$target")" > "$tmp_served"', text
+        )
+        self.assertIn('mv -f -- "$tmp_served" "$served"', text)
         self.assertIn('base64 -d < "$served"', text)
         self.assertIn('"${PROFILE}_sub_local=', text)
         self.assertIn("VASMA_SUB_VERIFY_FAILED", text)

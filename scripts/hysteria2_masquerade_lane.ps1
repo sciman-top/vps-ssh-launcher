@@ -154,6 +154,12 @@ if [ "$base_present" != "yes" ]; then
     write_status failed 4
     exit 4
 fi
+udp_port_listening() {
+    local port="$1" dump
+    dump="$(ss -lun 2>/dev/null || true)"
+    printf '%s\n' "$dump" | grep -q ":${port} "
+}
+
 if [ "$masquerade_set" = "yes" ] && [ "$log_pinned" = "yes" ]; then
     if ! service_manager >/dev/null; then
         echo 'SERVICE_MANAGER_UNSUPPORTED' >&2
@@ -170,7 +176,7 @@ if [ "$masquerade_set" = "yes" ] && [ "$log_pinned" = "yes" ]; then
         write_status failed 5
         exit 5
     fi
-    if ! ss -lun 2>/dev/null | grep -q ':443 '; then
+    if ! udp_port_listening 443; then
         echo 'BASE_HY2_PORT_NOT_LISTENING' >&2
         write_status failed 5
         exit 5
@@ -207,14 +213,14 @@ chmod 700 "$backup_dir"
 service_active_before=0
 if service_is_active; then service_active_before=1; fi
 base_listening_before=0
-if ss -lun 2>/dev/null | grep -q ':443 '; then base_listening_before=1; fi
+if udp_port_listening 443; then base_listening_before=1; fi
 # Derive the obfs lane's actual port from its projected fragment instead of
 # assuming the 8444 default: hysteria2_obfs_lane takes -Port and the rollback
 # gate must verify the port that lane actually uses (2026-11-02 review).
 OBFS_FRAGMENT="$SB_SOURCE_DIR/98_vps_ssh_launcher_hysteria2_obfs.json"
 obfs_port="$(python3 -c "import json,sys;print((json.load(open(sys.argv[1])).get('inbounds') or [{}])[0].get('listen_port',''))" "$OBFS_FRAGMENT" 2>/dev/null || true)"
 obfs_listening_before=0
-if [ -n "$obfs_port" ] && ss -lun 2>/dev/null | grep -q ":$obfs_port "; then obfs_listening_before=1; fi
+if [ -n "$obfs_port" ] && udp_port_listening "$obfs_port"; then obfs_listening_before=1; fi
 cp -a "$BASE_FRAGMENT" "$backup_dir/06_hysteria2_inbounds.json"
 if [ -f "$LOG_FRAGMENT" ]; then cp -a "$LOG_FRAGMENT" "$backup_dir/log-fragment.json"; else : > "$backup_dir/log-fragment.absent"; fi
 if [ -f "$SB_CONF_DIR/config.json" ]; then
@@ -257,11 +263,11 @@ rollback() {
         fi
     fi
     if [ "$base_listening_before" -eq 1 ] &&
-       ! ss -lun 2>/dev/null | grep -q ':443 '; then
+       ! udp_port_listening 443; then
         rollback_failed=1
     fi
     if [ "$obfs_listening_before" -eq 1 ] &&
-       ! ss -lun 2>/dev/null | grep -q ":$obfs_port "; then
+       ! udp_port_listening "$obfs_port"; then
         rollback_failed=1
     fi
     if [ "$rollback_failed" -eq 0 ]; then
@@ -333,9 +339,9 @@ if ! service_restart; then
 fi
 sleep 1
 service_is_active || { echo 'SINGBOX_SERVICE_INACTIVE' >&2; rollback; }
-ss -lun 2>/dev/null | grep -q ':443 ' || { echo 'BASE_HY2_PORT_NOT_LISTENING' >&2; rollback; }
+udp_port_listening 443 || { echo 'BASE_HY2_PORT_NOT_LISTENING' >&2; rollback; }
 if [ "$obfs_listening_before" -eq 1 ] &&
-   ! ss -lun 2>/dev/null | grep -q ":$obfs_port "; then
+   ! udp_port_listening "$obfs_port"; then
     echo 'OBFS_PORT_NOT_LISTENING' >&2
     rollback
 fi

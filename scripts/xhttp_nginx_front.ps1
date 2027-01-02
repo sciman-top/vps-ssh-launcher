@@ -270,7 +270,7 @@ decoys_ok() {
     local code sha decoy
     decoy="$(sha256sum "$NGINX_ROOT/index.html" 2>/dev/null | awk '{print $1}')"
     [ -n "$decoy" ] || return 1
-    code="$(curl -sk -m 8 -o "$TMP_BODY" -w '%{http_code}' \
+    code="$(curl -s -m 8 -o "$TMP_BODY" -w '%{http_code}' \
         --resolve "$2:$1:127.0.0.1" "https://$2:$1/" 2>/dev/null || true)"
     sha="$(sha256sum "$TMP_BODY" 2>/dev/null | awk '{print $1}')"
     [ "$code" = '200' ] && [ "$sha" = "$decoy" ]

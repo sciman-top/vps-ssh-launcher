@@ -54,14 +54,16 @@ cleanup() {
     if [ -n "$CANDIDATE" ] && [ -e "$CANDIDATE" ]; then
         rm -f -- "$CANDIDATE"
     fi
-    if [ "$code" -eq 0 ]; then result=success; fi
-    if [ "$code" -eq 10 ]; then result=unverified; fi
-    if [ "$code" -eq 75 ]; then result=busy; fi
-    write_status "$result" "$code"
+    if [ "$LOCK_HELD" = '1' ]; then
+        if [ "$code" -eq 0 ]; then result=success; fi
+        if [ "$code" -eq 10 ]; then result=unverified; fi
+        if [ "$code" -eq 75 ]; then result=busy; fi
+        write_status "$result" "$code"
+    fi
     return "$code"
 }
+LOCK_HELD=0
 trap cleanup EXIT
-write_status running 0
 
 rollback() {
     local rc="$1"
@@ -144,6 +146,8 @@ if ! flock -n 9; then
     log "DEFERRED_BUSY lock=$LOCK_FILE"
     exit 75
 fi
+LOCK_HELD=1
+write_status running 0
 
 service_manager() {
     if command -v systemctl >/dev/null 2>&1; then

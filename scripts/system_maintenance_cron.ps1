@@ -188,8 +188,6 @@ status_on_exit() {
   write_status "`$result" "`$code"
   exit "`$code"
 }
-trap status_on_exit EXIT
-write_status running 0
 
 log() { echo "[`$(date '+%Y-%m-%d %H:%M:%S')] `$*" >> "`$LOG"; }
 
@@ -296,6 +294,8 @@ if ! flock -n 9; then
   log "DEFERRED_BUSY: another maintenance/update job is already running"
   exit 75
 fi
+trap status_on_exit EXIT
+write_status running 0
 
 if ! command -v apt-get >/dev/null 2>&1; then
   log "ERROR: apt-get not available; wrapper only supports apt-based hosts"
@@ -458,7 +458,7 @@ if [ "`$fail" -eq 0 ]; then
   fi
   rm -f "`$APT_PURGE_SIM_TMP"
 fi
-# Defined before its call site: the wrapper runs with `set -Eeuo pipefail`, so a
+# Defined before its call site: the wrapper runs with `set -uo pipefail`, so a
 # function referenced above its own definition is "command not found" (exit 127)
 # and fails the whole monthly run. This block used to sit after `exit`, which is
 # why the first docker host failed every month while bash -n stayed green.
@@ -537,11 +537,12 @@ prune_verified_build_artifacts() {
   log "INFO: disk-hygiene scope=build_artifacts min_age_days=`$min_days removed=`$removed"
 }
 prune_verified_backup_retention() {
-  # Keep the newest 2 copies of each managed backup prefix and only prune older
-  # copies aged > 14 days so recent rollback material always stays intact.
+  # Keep the newest 8 copies of each managed backup prefix (aligned with the
+  # core-update wrapper keep_8 policy) and only prune older copies aged > 14
+  # days so recent rollback material always stays intact.
   local backups_dir="`${MAINT_BACKUPS_DIR:-/var/backups}"
   local min_days="`${MAINT_BACKUP_MIN_AGE_DAYS:-14}"
-  local keep=2 removed=0 prefix idx path
+  local keep=8 removed=0 prefix idx path
   [ -d "`$backups_dir" ] || { log "INFO: disk-hygiene scope=backup_retention removed=0"; return 0; }
   for prefix in 'v2ray-agent-core-update.*' 'nginx-camouflage.*'; do
     idx=0
@@ -569,7 +570,7 @@ prune_verified_docker_build_and_old_cpa_images() {
   fi
   docker builder prune -af --filter "until=336h" >>"`$LOG" 2>&1 || true
   local active_ids repo keep=2 idx ref img_id removed=0
-  active_ids="`$(docker ps -a --format '{{.Image}}' 2>/dev/null | xargs -r -n1 docker image inspect --format '{{.Id}}' 2>/dev/null | sort -u || true)"
+  active_ids="`$(docker ps -a -q 2>/dev/null | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null | sort -u || true)"
   for repo in 'cli-proxy-api-fork' 'eceasy/cli-proxy-api'; do
     idx=0
     while IFS=' ' read -r ref img_id; do

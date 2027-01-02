@@ -123,17 +123,19 @@ def _resolve_script_sha256(cli_value: str | None) -> str | None:
     return normalized
 
 
-def _verify_install_script_sha256(expected: str) -> None:
+def _verify_install_script_sha256(expected: str) -> bytes:
     try:
-        actual = hashlib.sha256(INSTALL_SCRIPT.read_bytes()).hexdigest()
+        payload = INSTALL_SCRIPT.read_bytes()
     except OSError as exc:
         raise ValueError(
             "Unable to read /etc/v2ray-agent/install.sh for verification."
         ) from exc
+    actual = hashlib.sha256(payload).hexdigest()
     if actual != expected:
         raise ValueError(
             "install.sh SHA-256 does not match the supplied pin; refusing execution."
         )
+    return payload
 
 
 def _resolve_expect_timeout(cli_value: int | None) -> int:
@@ -302,17 +304,31 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: install.sh not found")
         return 1
 
+    staged_script: Path | None = None
+    exec_script = INSTALL_SCRIPT
     if script_sha256 is not None:
         try:
-            _verify_install_script_sha256(script_sha256)
+            verified_bytes = _verify_install_script_sha256(script_sha256)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
+        import tempfile
+
+        fd, tmp_name = tempfile.mkstemp(prefix="v2ray-agent-verified-", suffix=".sh")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(verified_bytes)
+            os.chmod(tmp_name, 0o700)
+        except Exception:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+        staged_script = Path(tmp_name)
+        exec_script = staged_script
 
     try:
         child = pexpect.spawn(
             "/bin/bash",
-            [str(INSTALL_SCRIPT)],
+            [str(exec_script)],
             timeout=SPAWN_TIMEOUT,
             encoding="utf-8",
             env=cast(
@@ -326,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
     except Exception as exc:
+        if staged_script is not None:
+            staged_script.unlink(missing_ok=True)
         print(
             f"ERROR: unable to start installer: {type(exc).__name__}", file=sys.stderr
         )
@@ -353,6 +371,8 @@ def main(argv: list[str] | None = None) -> int:
         if child.isalive():
             _terminate_child(child)
         child.close()
+        if staged_script is not None:
+            staged_script.unlink(missing_ok=True)
 
     print("\n=== Transcript omitted (redaction-first) ===")
     exit_code = cast(int | None, child.exitstatus)

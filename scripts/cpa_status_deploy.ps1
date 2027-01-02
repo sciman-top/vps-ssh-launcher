@@ -91,7 +91,9 @@ exit 0
   $sourceText = [IO.File]::ReadAllText($sourcePath)
   $sourceSha = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sourceText))
   $push = (
-    "umask 022; printf %s '$sourceSha' | base64 -d > '$remoteFile' && " +
+    "umask 022; tmp_src=`$(mktemp '$remoteDir/.cpa_status.XXXXXX') && " +
+    "printf %s '$sourceSha' | base64 -d > `"`$tmp_src`" && " +
+    "chmod 644 `"`$tmp_src`" && mv -f -- `"`$tmp_src`" '$remoteFile' && " +
     "sha256sum '$remoteFile' | cut -d' ' -f1"
   )
   $result = Invoke-Remote -Command $push -Capture
@@ -138,15 +140,18 @@ WantedBy=multi-user.target
     "systemctl restart cpa-status.service"
   )
   Invoke-Remote -Command $install | Out-Null
-  Start-Sleep -Seconds 2
-  # The health probe must also prove the restarted daemon serves the new
-  # bytes: /json alone succeeded against the previous process too, which is
-  # exactly how the stale-daemon deploy looked healthy.
-  $health = Invoke-Remote -Capture -Command (
-    "systemctl is-active cpa-status.service && " +
-    "curl -fsS http://127.0.0.1:$servicePort/json | head -c 40 && echo && " +
-    "sha256sum '$remoteFile' | cut -d' ' -f1"
-  )
+  # Bounded retry loop so a slightly slow Python startup does not fail the
+  # deploy, while still proving the restarted daemon serves the new bytes.
+  $health = $null
+  for ($attempt = 1; $attempt -le 5; $attempt++) {
+    Start-Sleep -Seconds 1
+    $health = Invoke-Remote -Capture -Command (
+      "systemctl is-active cpa-status.service && " +
+      "curl -fsS http://127.0.0.1:$servicePort/json | head -c 40 && echo && " +
+      "sha256sum '$remoteFile' | cut -d' ' -f1"
+    )
+    if ($health.ExitCode -eq 0) { break }
+  }
   $state = ($health.Lines | Select-Object -First 1)
   if ($health.ExitCode -ne 0) {
     throw "service health check failed: $($health.Lines -join '; ')"
@@ -161,7 +166,7 @@ WantedBy=multi-user.target
 
 function Add-NginxLocation {
   $pythonSnippet = @'
-import pathlib, re, sys, time
+import os, pathlib, re, shutil, sys, time
 path = pathlib.Path("/etc/nginx/conf.d/cpamc-management.conf")
 text = path.read_text(encoding="utf-8")
 fragment = (
@@ -193,7 +198,12 @@ if "/cpa-status/" in text:
         print("FRAGMENT_SHAPE_UNKNOWN")
         sys.exit(1)
     backup.write_text(text, encoding="utf-8", newline="\n")
-    path.write_text(new_text, encoding="utf-8", newline="\n")
+    tmp_conf = path.with_suffix(".conf.tmp")
+    tmp_conf.write_text(new_text, encoding="utf-8", newline="\n")
+    st = path.stat()
+    shutil.copymode(path, tmp_conf)
+    os.chown(tmp_conf, st.st_uid, st.st_gid)
+    tmp_conf.replace(path)
     print("REPLACED")
 else:
     marker = "    # default deny"
@@ -201,7 +211,12 @@ else:
         print("MARKER_MISSING")
         sys.exit(1)
     backup.write_text(text, encoding="utf-8", newline="\n")
-    path.write_text(text.replace(marker, fragment + "\n" + marker, 1), encoding="utf-8", newline="\n")
+    tmp_conf = path.with_suffix(".conf.tmp")
+    tmp_conf.write_text(text.replace(marker, fragment + "\n" + marker, 1), encoding="utf-8", newline="\n")
+    st = path.stat()
+    shutil.copymode(path, tmp_conf)
+    os.chown(tmp_conf, st.st_uid, st.st_gid)
+    tmp_conf.replace(path)
     print("INSERTED")
 '@
   $snippetB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pythonSnippet))
@@ -255,7 +270,7 @@ function Invoke-StatusRollback {
   $result = Invoke-Remote -Capture -Command (
     "rm -f '$unitPath'; systemctl daemon-reload; " +
     "LATEST=`$(ls -1t /etc/nginx/conf.d/cpamc-management.conf.bak.* 2>/dev/null | head -1); " +
-    "if [ -n `"`$LATEST`" ]; then cp -a `"`$LATEST`" $nginxConf; nginx -t && systemctl reload nginx; fi; " +
+    "if [ -n `"`$LATEST`" ]; then cp -a `"`$LATEST`" $nginxConf; nginx -t && systemctl reload nginx || { echo ROLLBACK_NGINX_FAILED >&2; exit 1; }; fi; " +
     "rm -rf '$remoteDir'; echo ROLLED_BACK"
   )
   if ($result.ExitCode -ne 0) {

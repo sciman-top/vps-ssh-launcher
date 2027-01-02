@@ -344,7 +344,8 @@ fi
 # port is dual-stack, an IPv4-only alt vhost would send alt-name clients to
 # the [::] default_server and get ssl_reject_handshake.
 ALT_V6_LISTEN=""
-if ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qx "\[::\]:$ALT_PORT"; then
+alt_tcp_dump="$(ss -Hltn 2>/dev/null || true)"
+if printf '%s\n' "$alt_tcp_dump" | awk '{print $4}' | grep -qx "\[::\]:$ALT_PORT"; then
     ALT_V6_LISTEN="    listen [::]:$ALT_PORT ssl;"
 fi
 TMPV="$(mktemp "$NGINX_CONF_D/.alt-sni.XXXXXX")"
@@ -390,7 +391,8 @@ if [ -n "$standby_port" ]; then
     # replaced, and removes the file only when it genuinely did not exist.
     if [ -f "$STANDBY_VHOST" ]; then cp -a "$STANDBY_VHOST" "$BACKUP/$(basename "$STANDBY_VHOST")"; fi
     STANDBY_V6_LISTEN=""
-    if ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qx "\[::\]:$standby_port"; then
+    standby_tcp_dump="$(ss -Hltn 2>/dev/null || true)"
+    if printf '%s\n' "$standby_tcp_dump" | awk '{print $4}' | grep -qx "\[::\]:$standby_port"; then
         STANDBY_V6_LISTEN="    listen [::]:$standby_port ssl;"
     fi
     TMPV_SUB="$(mktemp "$NGINX_CONF_D/.alt-sni-sub.XXXXXX")"

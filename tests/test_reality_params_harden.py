@@ -59,9 +59,10 @@ class RealityParamsHardenTests(ScriptValidationMixin, unittest.TestCase):
 
     def test_hardened_pattern_requires_the_empty_ver_before_the_zero_diff(self) -> None:
         # The helper prints "port=N min_client_ver= max_time_diff=0". A pattern
-        # anchored on the wrong side (max_time_diff=0 before min_client_ver=)
-        # matched every line and reported "hardened" for the unhardened host.
-        self.assertIn("*min_client_ver=*max_time_diff=0)", self.text)
+        # with "*" right after "min_client_ver=" matched non-empty versions such
+        # as "min_client_ver=1.8.2 max_time_diff=0" and reported hardened.
+        self.assertIn("*' min_client_ver= max_time_diff=0')", self.text)
+        self.assertNotIn("*min_client_ver=*max_time_diff=0)", self.text)
         self.assertNotIn("*max_time_diff=0*min_client_ver=)", self.text)
 
     def test_invalid_config_is_an_error_not_a_noop(self) -> None:

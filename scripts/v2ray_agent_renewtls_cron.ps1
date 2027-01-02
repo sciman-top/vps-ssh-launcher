@@ -67,13 +67,14 @@ write_status() {
 
 status_on_exit() {
     local code="$?" result=failed
+    if declare -F cleanup_acme_nft >/dev/null 2>&1; then
+        cleanup_acme_nft
+    fi
     if [ "$code" -eq 0 ]; then result=success; fi
     if [ "$code" -eq 75 ]; then result=busy; fi
     write_status "$result" "$code"
     exit "$code"
 }
-trap status_on_exit EXIT
-write_status running 0
 
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -81,6 +82,8 @@ if ! flock -n 9; then
         "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG_FILE"
     exit 75
 fi
+trap status_on_exit EXIT
+write_status running 0
 # acme.sh returns 2 for a normal renewal skip, and nonzero errors must
 # survive the legacy RenewTLS backstop and the EXIT heartbeat.
 ACME_HOME="/root/.acme.sh"
@@ -91,6 +94,7 @@ if [ ! -x "$ACME_HOME/acme.sh" ] || [ ! -f "$GATEWAY_CERT" ]; then
     printf 'RENEWTLS_FAILED stage=prerequisite\n' >> "$LOG_FILE"
     exit 4
 fi
+__ACME_PRE__
 renew_rc=0
 "$ACME_HOME/acme.sh" --renew -d '__ACME_DOMAIN__' --ecc >> "$LOG_FILE" 2>&1 || renew_rc=$?
 case "$renew_rc" in
@@ -98,6 +102,7 @@ case "$renew_rc" in
     *) printf 'RENEWTLS_FAILED stage=acme exit=%s\n' "$renew_rc" >> "$LOG_FILE"; exit "$renew_rc" ;;
 esac
 /bin/bash /etc/v2ray-agent/install.sh RenewTLS >> "$LOG_FILE" 2>&1
+__ACME_POST__
 openssl x509 -in "$GATEWAY_CERT" -noout -checkend 604800 >> "$LOG_FILE" 2>&1
 
 __RELOAD_SECTION__
@@ -261,8 +266,31 @@ elif [ "$loaded_ok" -eq 0 ] || [ "$core_ok" -eq 0 ] || [ "$core_fresh" -eq 0 ] |
 fi
 '@
 
+$zzAcmePre = @'
+# zz renews via HTTP-01 standalone while vps_launcher_guard drops inbound
+# tcp/80 by default. Open tcp/80 only for the duration of the renewal call and
+# always remove the exact rule handle on return or exit.
+acme_nft_handle=""
+cleanup_acme_nft() {
+    if [ -n "${acme_nft_handle:-}" ]; then
+        nft delete rule inet vps_launcher_guard input handle "$acme_nft_handle" >/dev/null 2>&1 || true
+        acme_nft_handle=""
+    fi
+}
+if command -v nft >/dev/null 2>&1 && nft list chain inet vps_launcher_guard input >/dev/null 2>&1; then
+    if ! nft list chain inet vps_launcher_guard input 2>/dev/null | grep -Eq 'tcp dport (\{[^}]*\b80\b[^}]*\}|80) accept'; then
+        acme_nft_out="$(nft -e -a add rule inet vps_launcher_guard input tcp dport 80 accept comment '"acme-http01-temp"' 2>/dev/null || true)"
+        acme_nft_handle="$(printf '%s\n' "$acme_nft_out" | awk '/# handle [0-9]+$/ {print $NF; exit}')"
+    fi
+fi
+'@
+$zzAcmePost = @'
+cleanup_acme_nft
+'@
+$acmePre = if ($Profile -eq "zz") { $zzAcmePre -replace "`r`n", "`n" -replace "`r", "`n" } else { "" }
+$acmePost = if ($Profile -eq "zz") { $zzAcmePost -replace "`r`n", "`n" -replace "`r", "`n" } else { "" }
 $reloadSection = if ($Profile -eq "zz") { $zzReloadSection } else { $bwgReloadSection }
-$wrapperText = $commonText.Replace("__CERT_PATH__", $tls.CertPath).Replace("__ACME_DOMAIN__", $tls.AcmeDomain).Replace("__RELOAD_SECTION__", ($reloadSection -replace "`r`n", "`n").Replace("`r", "`n")).Replace("`r`n", "`n").Replace("`r", "`n")
+$wrapperText = $commonText.Replace("__CERT_PATH__", $tls.CertPath).Replace("__ACME_DOMAIN__", $tls.AcmeDomain).Replace("__ACME_PRE__", $acmePre).Replace("__ACME_POST__", $acmePost).Replace("__RELOAD_SECTION__", ($reloadSection -replace "`r`n", "`n").Replace("`r", "`n")).Replace("`r`n", "`n").Replace("`r", "`n")
 $wrapperBytes = [Text.Encoding]::UTF8.GetBytes($wrapperText)
 $wrapperBase64 = [Convert]::ToBase64String($wrapperBytes)
 $wrapperSha256 = ([BitConverter]::ToString([Security.Cryptography.SHA256]::HashData($wrapperBytes))).Replace("-", "").ToLowerInvariant()

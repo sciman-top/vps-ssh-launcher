@@ -63,7 +63,8 @@ class Hysteria2MasqueradeLaneTests(ScriptValidationMixin, unittest.TestCase):
         # never assumed: hysteria2_obfs_lane takes -Port and the rollback gate
         # must verify the port that lane actually uses.
         self.assertIn("98_vps_ssh_launcher_hysteria2_obfs.json", text)
-        self.assertIn('grep -q ":$obfs_port "', text)
+        self.assertIn('udp_port_listening "$obfs_port"', text)
+        self.assertNotIn("ss -lun 2>/dev/null | grep -q", text)
         self.assertNotIn("grep -q ':8444 '", text)
         self.assertIn(
             'cmp -s "$backup_dir/config.json" "$SB_CONF_DIR/config.json"', text

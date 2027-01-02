@@ -511,7 +511,7 @@ for path in glob.glob(os.path.join(xray_dir, '*.json')):
             continue
         port = str(ib.get('port'))
         ids = ids_of(rs.get('shortIds'))
-        if 'short' in short_id_problems(ids):
+        if short_id_problems(ids):
             short_len.append(port)
         if str(rs.get('minClientVer') or '').strip():
             minver.append(port)
@@ -519,7 +519,7 @@ for path in glob.glob(os.path.join(xray_dir, '*.json')):
             diff = int(rs.get('maxTimeDiff') or 0)
         except (TypeError, ValueError):
             diff = 1
-        if diff > 0:
+        if diff != 0:
             maxdiff.append(port)
 
 for path in glob.glob(os.path.join(sb_dir, '*.json')):
@@ -532,7 +532,7 @@ for path in glob.glob(os.path.join(sb_dir, '*.json')):
         reality = (ib.get('tls') or {}).get('reality') or {}
         if not reality:
             continue
-        if 'short' in short_id_problems(ids_of(reality.get('short_id'))):
+        if short_id_problems(ids_of(reality.get('short_id'))):
             short_len.append(str(ib.get('listen_port')))
 
 print('short=' + ','.join(short_len))
@@ -544,17 +544,23 @@ PY_REALITY_PARAMS
 reality_param() {
     printf '%s\n' "$reality_params" | sed -n "s/^$1=//p"
 }
-echo "reality_shortid_short=$(reality_param short)"
-echo "reality_minclientver=$(reality_param minver)"
-echo "reality_maxtimediff=$(reality_param maxdiff)"
-if [ -n "$(reality_param short)" ]; then
-    drift+=('reality-shortid')
-fi
-# minClientVer / maxTimeDiff have their own lane: they are cleared by
-# reality_params_harden.ps1, while shortIds stay in the subscription and need
-# a coordinated republish, so the two must not collapse into one verdict.
-if [ -n "$(reality_param minver)" ] || [ -n "$(reality_param maxdiff)" ]; then
+if [ "$reality_params" = 'invalid' ]; then
+    echo 'reality_params=invalid'
     drift+=('reality-params')
+    drift+=('reality-shortid')
+else
+    echo "reality_shortid_short=$(reality_param short)"
+    echo "reality_minclientver=$(reality_param minver)"
+    echo "reality_maxtimediff=$(reality_param maxdiff)"
+    if [ -n "$(reality_param short)" ]; then
+        drift+=('reality-shortid')
+    fi
+    # minClientVer / maxTimeDiff have their own lane: they are cleared by
+    # reality_params_harden.ps1, while shortIds stay in the subscription and need
+    # a coordinated republish, so the two must not collapse into one verdict.
+    if [ -n "$(reality_param minver)" ] || [ -n "$(reality_param maxdiff)" ]; then
+        drift+=('reality-params')
+    fi
 fi
 
 echo '==reality-target=='
@@ -1380,7 +1386,7 @@ PY
     echo "$fragment_state"
     if [ "$fragment_state" != 'obfs_contract=ok' ]; then
         drift+=('hysteria2-obfs')
-    elif ! ss -lun 2>/dev/null | grep -q ":$OBFS_PORT "; then
+    elif ! obfs_udp_dump="$(ss -lun 2>/dev/null || true)" || ! printf '%s\n' "$obfs_udp_dump" | grep -q ":$OBFS_PORT "; then
         echo 'obfs=fragment-present-not-listening'
         drift+=('hysteria2-obfs')
     else

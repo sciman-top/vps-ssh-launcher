@@ -167,9 +167,19 @@ if opts.get("max-file") != "3":
     changed = True
 
 if changed:
+    import os
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    if p.exists():
+        st = p.stat()
+        os.chmod(tmp, st.st_mode & 0o777)
+        os.chown(tmp, st.st_uid, st.st_gid)
+    else:
+        os.chmod(tmp, 0o644)
     tmp.replace(p)
     print("CHANGED")
 else:

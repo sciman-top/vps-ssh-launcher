@@ -147,7 +147,7 @@ state_rc=0
 contract_ok || state_rc=$?
 if [ "$state_rc" -eq 0 ]; then
     echo 'firewall_baseline=applied'
-    write_status noop 0
+    if [ "$APPLY" = '1' ]; then write_status noop 0; fi
     exit 0
 fi
 echo "firewall_baseline=drift reason=contract_$state_rc"

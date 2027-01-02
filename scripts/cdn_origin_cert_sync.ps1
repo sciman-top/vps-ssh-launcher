@@ -151,7 +151,7 @@ write_status() {
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf -- "$WORK"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT HUP INT TERM
 
 printf '%s' "$CERT_B64" | base64 -d > "$WORK/cert.pem"
 printf '%s' "$KEY_B64" | base64 -d > "$WORK/key.pem"
@@ -211,6 +211,8 @@ rollback() {
     trap - ERR HUP INT TERM
     set +e
     local failed=0
+    [ -n "${tmp_cert:-}" ] && rm -f -- "$tmp_cert" || true
+    [ -n "${tmp_key:-}" ] && rm -f -- "$tmp_key" || true
     if [ -f "$backup_dir/cert" ]; then cp -a "$backup_dir/cert" "$TARGET_CERT" || failed=1; else rm -f -- "$TARGET_CERT" || failed=1; fi
     if [ -f "$backup_dir/key" ]; then cp -a "$backup_dir/key" "$TARGET_KEY" || failed=1; else rm -f -- "$TARGET_KEY" || failed=1; fi
     if ! nginx -t >/dev/null 2>&1; then failed=1; fi
@@ -228,8 +230,14 @@ trap 'rollback 129' HUP
 trap 'rollback 130' INT
 trap 'rollback 143' TERM
 
-install -m 644 "$WORK/cert.pem" "$TARGET_CERT"
-install -m 600 "$WORK/key.pem" "$TARGET_KEY"
+tmp_cert="$(mktemp "$(dirname "$TARGET_CERT")/.cert-sync.XXXXXX")"
+tmp_key="$(mktemp "$(dirname "$TARGET_KEY")/.key-sync.XXXXXX")"
+install -m 644 "$WORK/cert.pem" "$tmp_cert"
+install -m 600 "$WORK/key.pem" "$tmp_key"
+mv -f -- "$tmp_cert" "$TARGET_CERT"
+tmp_cert=""
+mv -f -- "$tmp_key" "$TARGET_KEY"
+tmp_key=""
 nginx -t
 nginx -s reload
 

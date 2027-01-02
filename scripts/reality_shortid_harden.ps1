@@ -108,8 +108,26 @@ for path in sys.argv[1:]:
             rs['shortIds'] = kept
             touched = True
     if touched:
-        json.dump(data, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-        open(path, 'a', encoding='utf-8').write('\n')
+        import os
+        import shutil
+        tmp = path + '.shortid.tmp'
+        try:
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.write('\n')
+                fh.flush()
+                os.fsync(fh.fileno())
+            st = os.stat(path)
+            shutil.copymode(path, tmp)
+            if hasattr(os, 'chown'):
+                os.chown(tmp, st.st_uid, st.st_gid)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         changed += 1
         print(f"stripped path={path}")
 raise SystemExit(1 if changed else 0)
@@ -159,7 +177,8 @@ for path in sorted(glob.glob(os.path.join(root, '*.json'))):
     try:
         data = json.load(open(path, encoding='utf-8'))
     except Exception:
-        continue
+        print(f"strip path={path} state=invalid")
+        raise SystemExit(2)
     touched = False
     for ib in data.get('inbounds', []) or []:
         reality = ((ib.get('tls') or {}).get('reality')) or {}
@@ -173,8 +192,26 @@ for path in sorted(glob.glob(os.path.join(root, '*.json'))):
             reality['short_id'] = kept
             touched = True
     if touched:
-        json.dump(data, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-        open(path, 'a', encoding='utf-8').write('\n')
+        import os
+        import shutil
+        tmp = path + '.shortid.tmp'
+        try:
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.write('\n')
+                fh.flush()
+                os.fsync(fh.fileno())
+            st = os.stat(path)
+            shutil.copymode(path, tmp)
+            if hasattr(os, 'chown'):
+                os.chown(tmp, st.st_uid, st.st_gid)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         changed += 1
         print(f"stripped path={path}")
 raise SystemExit(1 if changed else 0)
@@ -282,6 +319,7 @@ rollback() {
     else
         echo "ROLLBACK_FAILED backup=$backup_dir" >&2
     fi
+    write_status failed "$rc"
     exit "$rc"
 }
 trap rollback ERR

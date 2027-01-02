@@ -849,7 +849,7 @@ GEMINI_CAPACITY_MARKERS = ("resource_exhausted",)
 # it may not park a name that a second provider also serves.
 POOLED_LANE_MODEL_COOLDOWN_SECONDS = 300
 
-ADMISSION_EARLY_PROBE_INTERVAL_SECONDS = 10.0
+ADMISSION_EARLY_PROBE_INTERVAL_SECONDS = 35.0
 ADMISSION_RESET_PROBE_INTERVAL_SECONDS = 300.0
 # Rolling window for the optional per-lane request-rate guard.
 ADMISSION_RPM_WINDOW_SECONDS = 60.0
@@ -2509,7 +2509,7 @@ def capacity_scope(
     # parks rode exactly this gap (a synthesized 503 + huge Retry-After
     # around a 400 whose model_not_found code the bare-quoted check could no
     # longer see).
-    if any(
+    if status == 503 and any(
         code in raw_text
         for code in (
             '"model_not_found"',

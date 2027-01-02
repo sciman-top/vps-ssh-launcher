@@ -340,7 +340,7 @@ done
 mutated=0
 rollback() {
   rc=$?
-  trap - EXIT
+  trap - EXIT HUP INT TERM
   if [ "$mutated" = 1 ]; then
     for name in "${NAMES[@]}"; do
       cp "$bk/$name" "$dir/plugins/.$name.rollback"
@@ -352,6 +352,9 @@ rollback() {
   exit "$rc"
 }
 trap rollback EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for name in "${NAMES[@]}"; do
   install -m 755 "$stage/$name" "$dir/plugins/.$name.new"
 done
@@ -367,15 +370,15 @@ for _ in $(seq 1 45); do
   log=$(docker logs --since "$pre" "$container" 2>&1 || true)
   matched=0
   for pat in "${PATTERNS[@]}"; do
-    printf '%s\n' "$log" | grep -Eq -- "$pat" && matched=$((matched + 1))
+    grep -Eq -- "$pat" <<< "$log" && matched=$((matched + 1)) || true
   done
   [ "$matched" = "$PLUGIN_COUNT" ] && break
   sleep 1
 done
 for pat in "${PATTERNS[@]}"; do
-  printf '%s\n' "$log" | grep -Eq -- "$pat" || { echo "REGISTRATION_MISSING pat=$pat"; exit 10; }
+  grep -Eq -- "$pat" <<< "$log" || { echo "REGISTRATION_MISSING pat=$pat"; exit 10; }
 done
-if printf '%s\n' "$log" | grep -Eiq 'panic:|fatal error|failed to load|exec format error'; then
+if grep -Eiq 'panic:|fatal error|failed to load|exec format error' <<< "$log"; then
   echo START_LOG_FAULT_PATTERN
   exit 10
 fi

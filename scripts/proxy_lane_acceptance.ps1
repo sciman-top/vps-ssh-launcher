@@ -1148,12 +1148,17 @@ with open(out, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
             "$SB_BINARY" run -c "$WORK/ho.json" >"$WORK/ho.log" 2>&1 &
-            PIDS+=("$!")
+            ho_pid=$!
+            PIDS+=("$ho_pid")
             sleep 4
             code="$(probe_via_socks "$hy2_obfs_socks_port")"
             if [ "$code" = '204' ]; then
                 record hysteria2-obfs 0 "port=$oport obfs=$otype"
             else
+                # Release the SOCKS port before starting the negative controls,
+                # otherwise both bind-fail and curl keeps probing the live ho.
+                kill "$ho_pid" 2>/dev/null || true
+                wait "$ho_pid" 2>/dev/null || true
                 # UDP has no TCP-style refusal on the server. Re-run without
                 # salamander and with a deliberately wrong password; if that
                 # also times out, a local QUIC/TLS failure or a UDP mapping

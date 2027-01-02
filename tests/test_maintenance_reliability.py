@@ -42,9 +42,9 @@ class MaintenanceReliabilityTests(ScriptValidationMixin, unittest.TestCase):
             ("write_singbox_wrapper", "sing-box", "verify_current_singbox"),
         ):
             wrapper = self._render_embedded_wrapper(source, name)
-            status = wrapper[wrapper.index("status_on_exit() {") :].split(
-                "write_status running 0", 1
-            )[0]
+            status = wrapper[wrapper.index("status_on_exit() {") :].split("log() {", 1)[
+                0
+            ]
             recovery = wrapper[wrapper.index("restore_binary() {") :].split(
                 'exec 9>"$LOCK_FILE"', 1
             )[0]
@@ -72,6 +72,7 @@ service_restart() {{ echo RESTART; }}
 service_is_active() {{ return 0; }}
 {verify}() {{ return 0; }}
 {status}
+trap status_on_exit EXIT
 {recovery}
 true
 kill -{signal} $$
@@ -263,6 +264,7 @@ echo UNEXPECTED_BACKUP
         wrapper = wrapper.replace(
             "__CERT_PATH__", "/etc/v2ray-agent/tls/fq.sciman.top.crt"
         ).replace("__ACME_DOMAIN__", "*.sciman.top")
+        wrapper = wrapper.replace("__ACME_PRE__", "").replace("__ACME_POST__", "")
         body = wrapper[wrapper.index("ACME_HOME=") :]
         a = body.index("verify_loaded_certificate() {")
         b = body.index("# Retry a previously failed reload", a)

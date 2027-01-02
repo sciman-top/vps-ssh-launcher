@@ -304,8 +304,6 @@ status_on_exit() {
   write_status "`$result" "`$code"
   exit "`$code"
 }
-trap status_on_exit EXIT
-write_status running 0
 
 log() { echo "[`$(date '+%Y-%m-%d %H:%M:%S')] `$*" >> "`$LOG"; }
 
@@ -413,6 +411,8 @@ if ! flock -n 9; then
   log "DEFERRED_BUSY: another maintenance/update job is already running"
   exit 75
 fi
+trap status_on_exit EXIT
+write_status running 0
 
 if ! find_vasma; then
   log "ERROR: /usr/bin/vasma or /usr/sbin/vasma not executable"
@@ -650,8 +650,6 @@ status_on_exit() {
   write_status "`$result" "`$code"
   exit "`$code"
 }
-trap status_on_exit EXIT
-write_status running 0
 
 log() { echo "[`$(date '+%Y-%m-%d %H:%M:%S')] `$*" >> "`$LOG"; }
 
@@ -713,6 +711,32 @@ restore_binary() {
   fi
 }
 
+restore_singbox_conf() {
+  local source_dir="`$1" target_dir="`$2" stage_dir failed_dir
+  [ -d "`$source_dir" ] || return 1
+  stage_dir="`$target_dir.rollback.`$`$"
+  failed_dir="`$target_dir.failed.`$`$"
+  rm -rf -- "`$stage_dir" "`$failed_dir"
+  if ! cp -a -- "`$source_dir" "`$stage_dir"; then
+    rm -rf -- "`$stage_dir"
+    return 1
+  fi
+  if [ -e "`$target_dir" ]; then
+    if ! mv -- "`$target_dir" "`$failed_dir"; then
+      rm -rf -- "`$stage_dir"
+      return 1
+    fi
+  fi
+  if ! mv -- "`$stage_dir" "`$target_dir"; then
+    if [ -e "`$failed_dir" ] && [ ! -e "`$target_dir" ]; then
+      mv -- "`$failed_dir" "`$target_dir" || true
+    fi
+    rm -rf -- "`$stage_dir"
+    return 1
+  fi
+  rm -rf -- "`$failed_dir"
+}
+
 recover_on_error() {
   local rc="`${1:-`$?}"
   trap - ERR HUP INT TERM
@@ -720,8 +744,7 @@ recover_on_error() {
   log "ERROR: vasma sing-box update failed with exit=`$rc; checking sing-box state"
   restored=0
   if [ "`$UPDATE_STARTED" = '1' ] && [ -n "`$BACKUP_DIR" ] && [ -f "`$BACKUP_DIR/sing-box" ] && [ -d "`$BACKUP_DIR/conf" ]; then
-    if rm -rf "`$SINGBOX_CONF_DIR" &&
-       cp -a "`$BACKUP_DIR/conf" "`$SINGBOX_CONF_DIR" &&
+    if restore_singbox_conf "`$BACKUP_DIR/conf" "`$SINGBOX_CONF_DIR" &&
        restore_binary "`$BACKUP_DIR/sing-box" "`$SINGBOX_BINARY"; then
       restored=1
       log "WARN: restored pre-update sing-box binary and configuration after failure"
@@ -761,6 +784,8 @@ if ! flock -n 9; then
   log "DEFERRED_BUSY: another maintenance/update job is already running"
   exit 75
 fi
+trap status_on_exit EXIT
+write_status running 0
 
 if ! find_vasma; then
   log "ERROR: /usr/bin/vasma or /usr/sbin/vasma not executable"
@@ -1006,8 +1031,7 @@ restore_singbox() {
     log "ERROR: sing-box rollback backup is missing"
     return 1
   fi
-  if ! rm -rf "`$SINGBOX_CONF_DIR" ||
-     ! cp -a "`$BACKUP_DIR/conf" "`$SINGBOX_CONF_DIR" ||
+  if ! restore_singbox_conf "`$BACKUP_DIR/conf" "`$SINGBOX_CONF_DIR" ||
      ! restore_binary "`$BACKUP_DIR/sing-box" "`$SINGBOX_BINARY"; then
     log "ERROR: restoring pre-update sing-box binary/configuration failed"
     return 1

@@ -121,7 +121,7 @@ if front_conf:
         if match:
             front_listen = int(match.group(1))
         if line.startswith('server_name '):
-            front_sni = line.split(None, 1)[1].rstrip(';')
+            front_sni = line.split(None, 1)[1].rstrip(';').split()[0]
         if line.startswith('location ^~ '):
             front_path = line.split(None, 2)[2].rstrip(' {')
         match = re.search(r'proxy_pass\s+http://127\.0\.0\.1:(\d+);', line)
@@ -269,6 +269,8 @@ rollback() {
     trap - ERR HUP INT TERM
     set +e
     local failed=0
+    [ -n "${tmp_target:-}" ] && rm -f -- "$tmp_target" || true
+    [ -n "${tmp_served:-}" ] && rm -f -- "$tmp_served" || true
     cp -a "$backup_dir/previous" "$target" || failed=1
     if [ -f "$backup_dir/served" ]; then
         cp -a "$backup_dir/served" "$served" || failed=1
@@ -288,11 +290,17 @@ trap 'rollback 129' HUP
 trap 'rollback 130' INT
 trap 'rollback 143' TERM
 
-printf '%s' "$want" > "$target"
-chmod 644 "$target"
+tmp_target="$(mktemp "$(dirname "$target")/.sub-local.XXXXXX")"
+printf '%s' "$want" > "$tmp_target"
+chmod 644 "$tmp_target"
+mv -f -- "$tmp_target" "$target"
+tmp_target=""
 mkdir -p "$SERVED_DIR"
-printf '%s\n' "$(base64 -w0 "$target")" > "$served"
-chmod 644 "$served"
+tmp_served="$(mktemp "$SERVED_DIR/.sub-served.XXXXXX")"
+printf '%s\n' "$(base64 -w0 "$target")" > "$tmp_served"
+chmod 644 "$tmp_served"
+mv -f -- "$tmp_served" "$served"
+tmp_served=""
 if [ "$(cat "$target")" != "$want" ] ||
    [ "$(base64 -d < "$served" 2>/dev/null || true)" != "$want" ]; then
     echo 'VASMA_SUB_WRITE_MISMATCH' >&2

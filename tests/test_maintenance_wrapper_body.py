@@ -150,11 +150,9 @@ def test_build_artifact_and_backup_retention_hygiene_behavior(tmp_path: Path) ->
     protected_key = root_dir / "wb-canonical-key"
     protected_key.mkdir()
 
-    # Backups: 3 copies of v2ray-agent-core-update.* all old -> newest 2 kept, oldest 1 pruned
-    b1 = backups_dir / "v2ray-agent-core-update.oldest"
-    b2 = backups_dir / "v2ray-agent-core-update.middle"
-    b3 = backups_dir / "v2ray-agent-core-update.newest"
-    for d in (b1, b2, b3):
+    # Backups: 9 copies of v2ray-agent-core-update.* all old -> newest 8 kept (aligned with core wrapper), oldest 1 pruned
+    backups = [backups_dir / f"v2ray-agent-core-update.{i:02d}" for i in range(9)]
+    for d in backups:
         d.mkdir()
 
     import os
@@ -166,9 +164,8 @@ def test_build_artifact_and_backup_retention_hygiene_behavior(tmp_path: Path) ->
     os.utime(old_tmp, (now - 20 * day, now - 20 * day))
     os.utime(protected_backup, (now - 40 * day, now - 40 * day))
     os.utime(protected_key, (now - 40 * day, now - 40 * day))
-    os.utime(b1, (now - 30 * day, now - 30 * day))
-    os.utime(b2, (now - 25 * day, now - 25 * day))
-    os.utime(b3, (now - 20 * day, now - 20 * day))
+    for i, d in enumerate(backups):
+        os.utime(d, (now - (30 - i) * day, now - (30 - i) * day))
 
     def extract_func(name: str) -> str:
         start = body.index(f"{name}() {{")
@@ -204,6 +201,6 @@ def test_build_artifact_and_backup_retention_hygiene_behavior(tmp_path: Path) ->
     assert new_build.exists()
     assert protected_backup.exists()
     assert protected_key.exists()
-    assert not b1.exists()
-    assert b2.exists()
-    assert b3.exists()
+    assert not backups[0].exists()
+    for kept in backups[1:]:
+        assert kept.exists()

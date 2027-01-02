@@ -31,7 +31,7 @@ class CpaStatusDeployScriptTests(unittest.TestCase):
 
     def test_push_backs_up_before_overwrite(self) -> None:
         backup_index = self.text.index("cp -a '$remoteFile' '$remoteFile.bak.")
-        push_index = self.text.index("base64 -d > '$remoteFile'")
+        push_index = self.text.index("mv -f -- `\"`$tmp_src`\" '$remoteFile'")
         self.assertLess(backup_index, push_index)
 
     def test_backup_stamp_is_expanded_by_the_remote_shell(self) -> None:

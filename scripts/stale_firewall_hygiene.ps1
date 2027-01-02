@@ -77,7 +77,11 @@ echo 'argo_service=inactive'
 # Capture ss output, then match the variable: under pipefail, grep -q on a
 # live pipe can SIGPIPE the writer and flip "port free" into "in use"
 # (253831a family).
-listen_state="$(ss -Hlntu 2>/dev/null || true)"
+if ! listen_state="$(ss -Hlntu 2>/dev/null)"; then
+    echo 'STALE_FIREWALL_TOOL_ERROR' >&2
+    write_status failed 3
+    exit 3
+fi
 if printf '%s\n' "$listen_state" | grep -Eq ':(3000[0-9]|30010|8080)\b'; then
     echo 'STALE_FIREWALL_PORT_IN_USE'
     write_status failed 4
@@ -111,7 +115,8 @@ if [ "$APPLY" != '1' ]; then
 fi
 
 if ! command -v iptables >/dev/null 2>&1 ||
-   ! command -v iptables-save >/dev/null 2>&1; then
+   ! command -v iptables-save >/dev/null 2>&1 ||
+   ! command -v iptables-restore >/dev/null 2>&1; then
     echo 'STALE_FIREWALL_IPTABLES_UNAVAILABLE'
     write_status failed 3
     exit 3
@@ -139,16 +144,9 @@ rollback() {
     else
         rm -f -- "$RULES_FILE" || failed=1
     fi
-    # Restore advertised connections only, leaving unrelated NEW packets to
-    # current firewall policy, so a backup rollback cannot widen INPUT.
-    # iptables-restore --noflush APPENDS, so every chain captured by the
-    # backup snapshot is flushed first within its own table; otherwise the
-    # restore would double every pre-existing rule (2026-11-02 review).
-    while read -r restore_table restore_chain; do
-        [ -n "$restore_chain" ] || continue
-        iptables -t "$restore_table" -F "$restore_chain" || failed=1
-    done < <(awk '/^\*/{t=substr($1,2)} /^:/{print t, substr($1,2)}' "$backup_dir/iptables.rules")
-    iptables-restore --noflush "$backup_dir/iptables.rules" || failed=1
+    # Full-table atomic restore avoids the transient flush window where
+    # live chains are empty before rules are replayed.
+    iptables-restore "$backup_dir/iptables.rules" || failed=1
     if [ "$failed" -eq 0 ]; then
         echo "ROLLBACK_VERIFIED backup=$backup_dir"
     else

@@ -225,12 +225,15 @@ restore_known_state() {
   set +e
   restore_failed=0
   restore_file() {
-    path="`$1"
-    name="`$2"
+    local path="`$1" name="`$2" stage
     if [ -f "`$BK/`$name.missing" ]; then
-      rm -f "`$path" || restore_failed=1
+      rm -f -- "`$path" || restore_failed=1
     else
-      cp -a "`$BK/`$name" "`$path" || restore_failed=1
+      stage="`$path.restore.`$`$"
+      if ! cp -a -- "`$BK/`$name" "`$stage" || ! mv -f -- "`$stage" "`$path"; then
+        rm -f -- "`$stage"
+        restore_failed=1
+      fi
     fi
   }
   generator_backup="`$BK/apply-google-ipv4-routing-config.sh"
@@ -263,6 +266,20 @@ restore_known_state() {
   set -e
   return "`$restore_failed"
 }
+on_apply_interrupt() {
+  local rc="`${1:-`$?}"
+  trap - ERR HUP INT TERM
+  if restore_known_state; then
+    echo "ROLLBACK_VERIFIED"
+  else
+    echo "ROLLBACK_FAILED" >&2
+  fi
+  exit "`$rc"
+}
+trap 'on_apply_interrupt `$?' ERR
+trap 'on_apply_interrupt 129' HUP
+trap 'on_apply_interrupt 130' INT
+trap 'on_apply_interrupt 143' TERM
 if [ -n "`$expected_generator_sha256" ]; then
   actual_generator_sha256="`$(sha256sum "`$generator_script" | awk '{print `$1}')"
   [ "`$actual_generator_sha256" = "`$expected_generator_sha256" ] || exit 48
@@ -408,6 +425,7 @@ fi
 if ! systemctl is-active --quiet xray ||
    ! /etc/v2ray-agent/xray/xray run -test -confdir /etc/v2ray-agent/xray/conf >/dev/null 2>&1 ||
    [ "`$marker_missing" -ne 0 ]; then
+  trap - ERR HUP INT TERM
   echo "POST_APPLY_VERIFICATION_FAILED" >&2
   if restore_known_state; then
     echo "ROLLBACK_VERIFIED"
@@ -416,6 +434,7 @@ if ! systemctl is-active --quiet xray ||
   fi
   exit 11
 fi
+trap - ERR HUP INT TERM
 while IFS= read -r old_backup; do
   [ "`$old_backup" = "`$BK" ] && continue
   rm -rf -- "`$old_backup" || echo "BACKUP_PRUNE_FAILED path=`$old_backup" >&2

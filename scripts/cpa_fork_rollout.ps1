@@ -491,7 +491,10 @@ rollback() {
   exit "$rc"
 }
 trap rollback EXIT
-trap 'exit $?' ERR HUP INT TERM
+trap 'exit $?' ERR
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 exec 8</run/cpa-admission/requests.lock
 flock -w 120 -x 8 || { log 'DRAIN_TIMEOUT'; exit 30; }
@@ -542,7 +545,7 @@ if printf '%s\n' "$START_LOG" | grep -q "plugin registered plugin_id=workbuddy-a
   log 'UNEXPECTED_INTL_PLUGIN_REGISTERED'
   exit 10
 fi
-if printf '%s\n' "$START_LOG" | grep -Eiq 'panic:|fatal error:|failed to load|exec format error|CONFIG_LOAD_FAILED'; then
+if grep -Eiq 'panic:|fatal error:|failed to load|exec format error|CONFIG_LOAD_FAILED' <<< "$START_LOG"; then
   log 'START_LOG_FAULT_PATTERN'
   exit 10
 fi
@@ -780,7 +783,10 @@ rollback() {
   exit "$rc"
 }
 trap rollback EXIT
-trap 'exit $?' ERR HUP INT TERM
+trap 'exit $?' ERR
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 exec 8<"$TRAFFIC_GUARD"
 flock -w 120 -x 8 || { log 'DRAIN_TIMEOUT'; exit 30; }
@@ -818,14 +824,14 @@ VERSION_OK=0
 PLUGIN_OK=0
 for _ in $(seq 1 30); do
   START_LOG=$(docker logs --since "$PRE_RESTART_TS" "$CONTAINER" 2>&1 || true)
-  printf '%s\n' "$START_LOG" | grep -q "CLIProxyAPI Version: ${UPSTREAM_TAG}" && VERSION_OK=1 || true
-  printf '%s\n' "$START_LOG" | grep -Eq "$PLUGIN_PATTERN" && PLUGIN_OK=1 || true
+  grep -q "CLIProxyAPI Version: ${UPSTREAM_TAG}" <<< "$START_LOG" && VERSION_OK=1 || true
+  grep -Eq "$PLUGIN_PATTERN" <<< "$START_LOG" && PLUGIN_OK=1 || true
   [ "$VERSION_OK" = 1 ] && [ "$PLUGIN_OK" = 1 ] && break
   sleep 1
 done
 [ "$VERSION_OK" = 1 ] || { log 'VERSION_LINE_MISSING'; printf '%s\n' "$START_LOG" | tail -20; exit 10; }
 [ "$PLUGIN_OK" = 1 ] || { log 'PLUGIN_REGISTRATION_MISSING'; printf '%s\n' "$START_LOG" | tail -20; exit 10; }
-if printf '%s\n' "$START_LOG" | grep -Eiq 'panic:|fatal error:|failed to load|exec format error|CONFIG_LOAD_FAILED'; then
+if grep -Eiq 'panic:|fatal error:|failed to load|exec format error|CONFIG_LOAD_FAILED' <<< "$START_LOG"; then
   log 'START_LOG_FAULT_PATTERN'
   exit 10
 fi

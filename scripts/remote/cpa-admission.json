@@ -226,6 +226,7 @@
         "quota exceeded",
         "usage limit",
         "usage_limit_reached",
+        "4011",
         "9074"
       ]
     }

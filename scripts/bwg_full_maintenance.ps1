@@ -67,7 +67,8 @@ function Invoke-LocalStep {
   param(
     [Parameter(Mandatory = $true)][string]$Name,
     [Parameter(Mandatory = $true)][string]$Path,
-    [string[]]$Arguments = @()
+    [string[]]$Arguments = @(),
+    [switch]$ContinueOnFailure
   )
 
   $started = [DateTime]::UtcNow
@@ -100,6 +101,10 @@ function Invoke-LocalStep {
       duration_seconds = [Math]::Round(($finished - $started).TotalSeconds, 2)
   })
   if ($code -ne 0) {
+    if ($ContinueOnFailure) {
+      $script:exitCode = 1
+      return
+    }
     throw "Step $Name failed with exit code $code."
   }
 }
@@ -196,16 +201,17 @@ try {
     $acceptArgs += @("-ObfsPasswordFile", $obfsPasswordFile)
   }
 
-  Invoke-LocalStep -Name "control-plane-plan" -Path $maintenanceScript -Arguments $maintenanceArgs
-  Invoke-LocalStep -Name "cpa-doctor-pre" -Path $cpaScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "v2ray-agent-read" -Path $v2rayScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "renewtls-read" -Path $renewTlsScript -Arguments $probeArgs
+  $observeContinue = ($Mode -eq "Observe")
+  Invoke-LocalStep -Name "control-plane-plan" -Path $maintenanceScript -Arguments $maintenanceArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "cpa-doctor-pre" -Path $cpaScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "v2ray-agent-read" -Path $v2rayScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "renewtls-read" -Path $renewTlsScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
   # Read-only mode of vasma_kernel_update_cron.ps1 inspects both xray and
   # sing-box wrappers, pin freshness, cron lines, and logs in one SSH pass.
-  Invoke-LocalStep -Name "vasma-kernel-read" -Path $vasmaScript -Arguments ($probeArgs + @("-Kernel", "xray"))
-  Invoke-LocalStep -Name "proxy-hardening-read" -Path $proxyDriftScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "system-maintenance-read" -Path $systemScript -Arguments $probeArgs
-  Invoke-LocalStep -Name "google-ipv4-read" -Path $googleScript -Arguments $probeArgs
+  Invoke-LocalStep -Name "vasma-kernel-read" -Path $vasmaScript -Arguments ($probeArgs + @("-Kernel", "xray")) -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "proxy-hardening-read" -Path $proxyDriftScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "system-maintenance-read" -Path $systemScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
+  Invoke-LocalStep -Name "google-ipv4-read" -Path $googleScript -Arguments $probeArgs -ContinueOnFailure:$observeContinue
 
   if ($Mode -eq "RunNow") {
     Invoke-RemoteStep -Name "system-maintenance-run-now" `

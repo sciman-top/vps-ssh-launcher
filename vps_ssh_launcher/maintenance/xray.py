@@ -221,6 +221,7 @@ rollback() {{
   else
     echo ROLLBACK_FAILED >&2
   fi
+  rm -f "$binary.new"
   rm -rf "$tmp_dir"
   exit "$rc"
 }}
@@ -235,15 +236,16 @@ backup_ready=1
 # operator where a truncated transaction stopped.
 echo ADAPTER_STAGE=download
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  --connect-timeout 15 --max-time 180 \
   "$archive_url" -o "$tmp_dir/xray.zip"
 printf '%s  %s\\n' "$expected_artifact_sha256" "$tmp_dir/xray.zip" | sha256sum --check --status
 echo ADAPTER_STAGE=install
 unzip -oq "$tmp_dir/xray.zip" -d "$tmp_dir/extracted"
 test -x "$tmp_dir/extracted/xray"
 install -m 0755 "$tmp_dir/extracted/xray" "$binary.new"
+"$binary.new" version | awk '/^Xray / {{print $2; exit}}' | grep -Fx "$version" >/dev/null
+"$binary.new" run -test -confdir "$confdir"
 mv -f "$binary.new" "$binary"
-"$binary" version | awk '/^Xray / {{print $2; exit}}' | grep -Fx "$version" >/dev/null
-"$binary" run -test -confdir "$confdir"
 echo ADAPTER_STAGE=verify
 if [ "$service_was_active" -eq 1 ]; then
   service_restart_attempted=1

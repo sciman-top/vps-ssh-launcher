@@ -208,6 +208,7 @@ for service in $expected_services; do
 done
 command -v python3 >/dev/null 2>&1 || (echo PYTHON3_REQUIRED_FOR_ROLLBACK_SNAPSHOT >&2; exit 50)
 docker compose -f "$compose_file" config --format json > "$backup_dir/rollback-compose.json"
+chmod 600 "$backup_dir/rollback-compose.json"
 python3 - "$backup_dir/rollback-compose.json" "$old_image_pairs" "$backup_dir/rollback-compose.yml" "$expected_pairs" <<'PY'
 import json
 import re

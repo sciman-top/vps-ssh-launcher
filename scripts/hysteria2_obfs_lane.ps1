@@ -482,6 +482,7 @@ rollback() {
     else
         echo "ROLLBACK_FAILED backup=$backup_dir" >&2
     fi
+    write_status failed "$rc"
     exit "$rc"
 }
 trap rollback ERR
@@ -491,11 +492,14 @@ trap 'rollback 130' INT
 trap 'rollback 143' TERM
 
 tmp_fragment="$(mktemp "$FRAGMENT.XXXXXX")"
-python3 - "$tmp_fragment" "$OBFS_PORT" "$OBFS_PASSWORD" "$base_auth_password" "$server_name" "$cert_path" "$key_path" <<'PY'
+VPS_OBFS_PASSWORD="$OBFS_PASSWORD" VPS_AUTH_PASSWORD="$base_auth_password" python3 - "$tmp_fragment" "$OBFS_PORT" "$server_name" "$cert_path" "$key_path" <<'PY'
 import json
+import os
 import sys
 
-out, port, obfs_password, auth_password, server_name, cert, key = sys.argv[1:8]
+out, port, server_name, cert, key = sys.argv[1:6]
+obfs_password = os.environ.get('VPS_OBFS_PASSWORD', '')
+auth_password = os.environ.get('VPS_AUTH_PASSWORD', '')
 if not auth_password or not obfs_password or auth_password == obfs_password:
     raise SystemExit('obfs and authentication passwords must be non-empty and distinct')
 node = {
@@ -523,7 +527,7 @@ with open(out, "w", encoding="utf-8") as handle:
     json.dump(node, handle, ensure_ascii=False, indent=2)
     handle.write("\n")
 PY
-chmod --reference="$SB_SOURCE_DIR" "$tmp_fragment" 2>/dev/null || chmod 644 "$tmp_fragment"
+chmod 600 "$tmp_fragment"
 mv -f -- "$tmp_fragment" "$FRAGMENT"
 tmp_fragment=""
 
@@ -553,11 +557,14 @@ if ! udp_port_listening "$base_port"; then
     echo 'BASE_HY2_PORT_LOST' >&2
     rollback
 fi
-if ! python3 - "$SB_CONF_DIR/config.json" "$OBFS_PORT" "$OBFS_PASSWORD" "$base_auth_password" "$server_name" <<'PY'
+if ! VPS_OBFS_PASSWORD="$OBFS_PASSWORD" VPS_AUTH_PASSWORD="$base_auth_password" python3 - "$SB_CONF_DIR/config.json" "$OBFS_PORT" "$server_name" <<'PY'
 import json
+import os
 import sys
 
-path, port, obfs_password, auth_password, server_name = sys.argv[1:6]
+path, port, server_name = sys.argv[1:4]
+obfs_password = os.environ.get('VPS_OBFS_PASSWORD', '')
+auth_password = os.environ.get('VPS_AUTH_PASSWORD', '')
 data = json.load(open(path, encoding='utf-8'))
 found = [
     ib for ib in data.get('inbounds', []) or []

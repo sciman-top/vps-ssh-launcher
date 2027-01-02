@@ -138,7 +138,7 @@ residue_find() {
            -o -iname 'Dockerfile' -o -iname 'manifest.json' \
            -o -iname 'precache-manifest.*' -o -iname '*.worker.js' \
            -o -iname '.DS_Store' -o -iname 'Thumbs.db' -o -name '._*' \
-           -o -iname '__MACOSX' -o -iname 'psd' -o -iname 'check' \) -print 2>/dev/null
+           -o -iname '__MACOSX' -o -iname 'psd' -o \( -type f -size 0 -name 'check' \) \) -print 2>/dev/null
 }
 
 residue_referenced() {
@@ -243,6 +243,7 @@ rollback() {
     local rc="${1:-1}"
     trap - ERR HUP INT TERM
     set +e
+    [ -n "${tmp_dpkg_exclude:-}" ] && rm -f -- "$tmp_dpkg_exclude" || true
     rollback_failed=0
     if [ "$backup_ready" -eq 1 ]; then
         if ! remove_unbacked_paths; then
@@ -329,7 +330,8 @@ backup_ready=1
 # the stock pages (the recurring monthly wipe vector). A dpkg.cfg.d fragment,
 # not a conffile, so package operations never overwrite it either.
 mkdir -p "$(dirname "$DPKG_EXCLUDE_CONF")"
-cat > "$DPKG_EXCLUDE_CONF" <<'DPKGCONF'
+tmp_dpkg_exclude="$(mktemp "$(dirname "$DPKG_EXCLUDE_CONF")/.vps-launcher-camouflage.XXXXXX")"
+cat > "$tmp_dpkg_exclude" <<'DPKGCONF'
 # Managed by vps-ssh-launcher scripts/nginx_camouflage_site.ps1.
 # Do not edit by hand; re-run the lane instead.
 # nginx package upgrades unpack stock pages into /usr/share/nginx/html and
@@ -339,6 +341,9 @@ path-exclude=/usr/share/nginx/html/index.html
 path-exclude=/usr/share/nginx/html/50x.html
 path-exclude=/usr/share/nginx/html/index.nginx-debian.html
 DPKGCONF
+chmod 644 "$tmp_dpkg_exclude"
+mv -f -- "$tmp_dpkg_exclude" "$DPKG_EXCLUDE_CONF"
+tmp_dpkg_exclude=""
 echo "DPKG_EXCLUDE_PROJECTED conf=$DPKG_EXCLUDE_CONF"
 
 # Quarantine stock nginx artifacts before the promotion. 50x.html is the
